@@ -250,7 +250,7 @@ v2 立项前置：技术负责人确认资源口径、补用户研究与指标�
 | F05 | 事件流接服务端写入 | `src/services/repository.js` / `C15 EventStream.vue` / `src/stores/mission.js` | B07（B09 审计为独立范围，见 :799） | `recordEvent` 由 v1 no-op 改为真实写入（`arch.md:253`）；时钟 `09:02` 起每条 +1 分钟的展示口径不变；写失败按 `retryable` 走失败策略· **已落地（2026-11-14）**：`store.pushLogPersist`/`flushLogs` 经 `MissionRepository.appendEvent` 写 B07 端点；createMission 时先把本地草稿事件按序补录后端使 seq 锁步对齐，刷新对账不丢事件 | B07 |
 | F06 | D1 只读议题模板消费 | `L06 Stage01Intake.vue` | B06 | 只拉取模板文本填充四字段与默认角色，**不触发 Agent 执行、不产生副作用**；拉取失败回落 v1 本地 fixture | B06 |
 | F07 | 错误模型与失败三级处置联动 | `src/domain/engine.js` / `C09 TaskRow.vue` | B04 | `retryable` 决定是否走重试 / 改派 / 转人工；`escalated` 终态语义与 FR-07 不变 | B04 |
-| F08 | 契约测试与 V8 事实快照扩展 | `tests/contract.spec.js` / `tests/fixtures.spec.js` | B05、B11 | 前端 fixture ↔ 服务端 seed 逐字比对；14 步自动链、拒绝路径、授权拦截在真实后端下可重放；**拒绝路径日志全文不得出现「发布完成」** | B11 |
+| F08 | 契约测试与 V8 事实快照扩展 | `frontend/tests/fixtures.spec.js`（fixtures↔prd）+ `backend/tests/test_fixtures_seed_contract.py`（fixtures↔seed 跨语言比对） | B05、B11 | 前端 fixture ↔ 服务端 seed 逐字比对；14 步自动链、拒绝路径、授权拦截在真实后端下可重放；**拒绝路径日志全文不得出现「发布完成」**；**已落地（2026-11-14）** | B11 |
 | F09 | 合规标注与隐私提示 | `L06` / `L01`（文案层） | B13 | 议题字段含个人信息时给出告知与留存说明；个人信息保护法 / GDPR 标注落库前置；不新增页面、不改视觉风格 | B13 |
 
 #### 9.1.3 前后端依赖映射
@@ -781,7 +781,7 @@ Joe 指令「根据测验结果，重新优化」→ 按**正向优化**处置�
 | **P1** | **B09 事件 / 授权审计 / 可撤销（append-only）** | B08 | F04 数据层落地处：`gate_approval` 记录 approve/reject/cancel/reopen/revoke，撤销回写任务状态；落地后 F04 的 `gateAudit` / `revokeGate` 接真实接口 |
 | **P2** | **B12 前后端联调与代理** | B06–B09、F01–F08 | 生产 Nginx 反代 + history fallback（F02 生产部分在此收口）；DoD「14 步自动链真实后端可重放」需 B08/B09 先成 |
 | **P2** | **F05 事件流接服务端写入** | B07（B09 审计独立，见 :799） | `recordEvent` 由 no-op 改真实写入；写失败走 retryable 失败策略 · **已落地（2026-11-14）** |
-| **P3** | **F08 契约测试与 V8 事实快照扩展** | B11 | 前端 fixture ↔ 服务端 seed 逐字比对、14 步链真实重放；依赖 B11 schema 护栏 |
+| **P3** | **F08 契约测试与 V8 事实快照扩展** | B11 | 前端 fixture ↔ 服务端 seed 逐字比对、14 步链真实重放；依赖 B11 schema 护栏 | **已落地（2026-11-14）** |
 | — | B10 / B13 / F09 | — | 最高风险 / 合规运维 / 合规标注，仍冻结；须单独 ADR + F04 可用性测试前置，不在本轮 |
 
 > **循环依赖已厘清**：F02 生产反代挂在 B12；B12 依赖 B08/B09；B08/B09 互不循环；B11 独立优先。建议排期顺序 **B11 → B08 + B09（并行）→ B12 → F05 → F08**。卡后端项在 Joe 拍板排期前不自行转排期、不自行扩大 DoD。
@@ -808,7 +808,7 @@ Joe 指令「后端任务排期」。核对 `backend/` 现状后，对 9.2 节�
 | **P2 收尾** | B11 行为测试（#99） | 14步链真实重放、FR-13 拦截、audit 禁改禁删、拒绝/Escape 无「发布完成」 · **已落地（2026-11-14）** | 依赖 B08/B09；`backend/tests/test_b08_b09_behavior.py` 4 异步用例全过 |
 | **P2** | F05 事件流真实写入 | 前端 `repository.js` recordEvent → POST /missions/{id}/events（端点 B07 已建）；依赖 B07 · **已落地（2026-11-14）** | 写失败走 retryable |
 | **P2** | B12 前后端联调 | 生产反代 + CORS + history fallback；14步真实重放 · **联调契约已验证（2026-11-14），本机 UI 重放待验收** | 依赖 B08/B09 |
-| **P3** | F08 契约测试扩展 | 前端 fixture ↔ seed 逐字比对；依赖 B11 | — |
+| **P3** | F08 契约测试扩展 | 前端 fixture ↔ seed 逐字比对；依赖 B11 | **已落地（2026-11-14）** |
 | 冻结 | B10/B13/F09 | — | 最高风险/合规，须单独 ADR + F04 可用性测试前置 |
 
 > **B11 与 B08/B09 的先后已厘清**：B11 分两段——P0 只搭「无行为测试」的护栏骨架（alembic check + seed 比对，仅需 B03/B05），B08/B09 落地后再补 P2 行为测试。故「B11 最先」指护栏脚手架，不与 9.2 B11 依赖列（B08/B09）冲突。卡后端项 Joe 拍板排期后启动，不自行扩大 DoD。
