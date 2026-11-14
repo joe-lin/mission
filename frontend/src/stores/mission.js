@@ -58,8 +58,9 @@ export const useMissionStore = defineStore('mission', {
     // —— F03 刷新对账复原态（纯前端状态机，不落 localStorage 快照）——
     recoveryStatus: 'idle', // idle | loading | error | ready | empty
 
-    // —— F04 Gate 2 授权审计（B09 数据层尚未落地；此处为 UI 壳占位，默认 null）——
-    gateAudit: null // { id, status, canRevoke } | null
+    // —— F04 Gate 2 授权审计（B09 端点已落地，由 loadGateAudit 拉取；null = 空态）——
+    // { id, status, canRevoke, history: [{ id, decision, decidedAt, actor, reason }] } | null
+    gateAudit: null
   }),
 
   getters: {
@@ -265,6 +266,37 @@ export const useMissionStore = defineStore('mission', {
       }
     },
 
+    // F04 · Tier B：拉取 B09 Gate 2 决策历史（只读，不写库）。
+    // 后端返回 append-only 数组，折叠成「当前生效决策 + 全量轨迹」，
+    // 保持 gateAudit 单对象契约（见 docs/usability-test-f04-gate2.md §11.2）。
+    async loadGateAudit(id) {
+      const target = id ?? this.missionId
+      if (target == null) return
+      try {
+        const rows = await MissionRepository.getGates(target)
+        if (!Array.isArray(rows) || !rows.length) {
+          this.gateAudit = null
+          return
+        }
+        const last = rows[rows.length - 1]
+        this.gateAudit = {
+          id: last.id,
+          status: last.decision,
+          canRevoke: last.decision === 'approved',
+          history: rows.map((r) => ({
+            id: r.id,
+            decision: r.decision,
+            decidedAt: r.decided_at || '',
+            actor: r.actor_ref || '',
+            reason: r.reason || ''
+          }))
+        }
+      } catch {
+        // 审计读取失败不打断主流程：保持空态，避免把对账 / 恢复变成失败。
+        this.gateAudit = null
+      }
+    },
+
     // B07：拉齐对账（服务端为事实源，不落 localStorage 快照）
     async reconcile(id) {
       try {
@@ -305,6 +337,8 @@ export const useMissionStore = defineStore('mission', {
         if (!m || !m.mission) { this.recoveryStatus = 'empty'; return }
         await this.reconcile(id)
         this.recoveryStatus = 'ready'
+        // 复原完成后刷新审计轨迹；hydrate 若在别处清空 gateAudit，这里也能补回。
+        await this.loadGateAudit(id)
       } catch (e) {
         this.error = e.message || '恢复议题失败'
         this.recoveryStatus = 'error'
@@ -318,7 +352,7 @@ export const useMissionStore = defineStore('mission', {
     },
 
     // ======================================================================
-    // F04 · Gate 2 授权撤销（UI 壳；B09 数据层落地后由 revokeGate 真实写库）
+    // F04 · Gate 2 授权撤销（UI 壳；B09 读端点已接，**写库仍未接**，见 §11.2 剩余缺口）
     // ======================================================================
     revokeGate() {
       this.dispatch('revoke-gate')

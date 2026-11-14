@@ -57,6 +57,23 @@
           </div>
         </dl>
 
+        <!-- F04 · Tier B：决策轨迹（append-only；B10 ADR §3 第 1 条「历史行不改」）。
+             仅接线后有 history 才渲染；audit=null 或旧单对象保持原「—」空态。 -->
+        <section v-if="audit?.history?.length" class="gate-audit" aria-label="授权决策轨迹">
+          <h3 class="audit-title serif">决策轨迹 · {{ audit.history.length }} 条（只追加）</h3>
+          <ol class="audit-list">
+            <li v-for="h in audit.history" :key="h.id" class="audit-item">
+              <span class="mono audit-id">#{{ h.id }}</span>
+              <span class="audit-decision" :data-decision="h.decision">
+                {{ DECISION_LABEL[h.decision] || h.decision }}
+              </span>
+              <span class="mono audit-time">{{ h.decidedAt }}</span>
+              <span v-if="h.actor" class="audit-actor">{{ h.actor }}</span>
+              <span v-if="h.reason" class="audit-reason">{{ h.reason }}</span>
+            </li>
+          </ol>
+        </section>
+
         <p v-if="gateDone" class="gate-revoked-note">
           该副作用已授权；撤销后将退回「待授权」状态，可重新提请。
         </p>
@@ -85,11 +102,21 @@ const props = defineProps({
   open: { type: Boolean, default: false },
   impact: { type: Object, default: null },
   task: { type: Object, default: null },
-  audit: { type: Object, default: null }, // F04：审计记录（B09 落地前为 null，显示「—」空态）
+  // F04：审计记录（B09 读端点已接；null 显示「—」空态，history 存在时渲染决策轨迹）
+  audit: { type: Object, default: null },
   gateDone: { type: Boolean, default: false }, // F04：已授权后弹层可展示撤销入口
   focusSeq: { type: Number, default: 0 } // store.gateFocusSeq 变化时把焦点移入弹层
 })
 const emit = defineEmits(['approve', 'reject', 'cancel', 'revoke'])
+
+// Gate 2 五态决策的展示文案（与后端 decision 取值一致，不参与状态判断）。
+const DECISION_LABEL = {
+  approved: '已授权',
+  rejected: '已拒绝并转人工',
+  cancelled: '已取消（待重新授权）',
+  reopened: '已重新提请',
+  revoked: '已撤销'
+}
 
 const dialogEl = ref(null)
 let lastActive = null
@@ -264,6 +291,34 @@ const onRevoke = () => emit('revoke')
   margin: 0 0 var(--s3);
   line-height: 1.6;
 }
+/* F04 · Tier B：决策轨迹（只追加，按 decided_at 顺序） */
+.gate-audit {
+  margin-top: var(--s4);
+  padding-top: var(--s3);
+  border-top: 1px solid var(--line);
+}
+.audit-title {
+  font-size: var(--fs-11);
+  font-weight: var(--fw-700);
+  color: var(--ink-soft);
+  margin: 0 0 var(--s2);
+}
+.audit-list { list-style: none; margin: 0; padding: 0; }
+.audit-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--s2);
+  padding: var(--s2) 0;
+  border-bottom: 1px solid var(--line);
+  font-size: var(--fs-11);
+  line-height: 1.6;
+}
+.audit-item:last-child { border-bottom: none; }
+.audit-id, .audit-time, .audit-actor, .audit-reason { color: var(--muted); }
+.audit-decision { color: var(--ink); font-weight: var(--fw-700); }
+.audit-decision[data-decision='rejected'],
+.audit-decision[data-decision='revoked'] { color: var(--bad); }
 @media (max-width: 640px) {
   .gate-foot { flex-direction: column-reverse; }
   .gate-foot :deep(.app-btn) { width: 100%; }

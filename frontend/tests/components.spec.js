@@ -240,6 +240,41 @@ describe('C13 · GateModal 审批弹层（FR-06 / FR-12 / FR-13 / R6 / R7 / R10�
     expect(have.text()).toContain('AUD-7F3A')
   })
 
+  it('F04 · Tier B：有 history 时按序渲染决策轨迹与中文决策词，且 6 行 impact-row 不变', () => {
+    const w = mount(GateModal, {
+      props: {
+        open: true,
+        impact,
+        audit: {
+          id: 'AUD-9', status: 'revoked', canRevoke: false,
+          history: [
+            { id: 8, decision: 'approved', decidedAt: '09:00', actor: 'joe', reason: '文案过审' },
+            { id: 9, decision: 'revoked', decidedAt: '09:05', actor: 'joe', reason: '' }
+          ]
+        }
+      },
+      ...teleportStub
+    })
+    expect(w.find('.gate-audit').exists()).toBe(true)
+    expect(w.findAll('.audit-item')).toHaveLength(2)
+    const text = w.text()
+    expect(text).toContain('决策轨迹 · 2 条（只追加）')
+    expect(text).toContain('已授权')
+    expect(text).toContain('已撤销')
+    expect(text).toContain('09:00')
+    expect(text).toContain('文案过审')
+    expect(w.findAll('.impact-row')).toHaveLength(6)
+  })
+
+  it('F04 · Tier B：无 history（旧单对象 / null）不渲染轨迹，保持原空态', () => {
+    const have = mount(GateModal, { props: { open: true, impact, audit: { id: 'AUD-7F3A' } }, ...teleportStub })
+    expect(have.find('.gate-audit').exists()).toBe(false)
+    expect(have.text()).toContain('AUD-7F3A')
+    const none = mount(GateModal, { props: { open: true, impact, audit: null }, ...teleportStub })
+    expect(none.find('.gate-audit').exists()).toBe(false)
+    expect(none.text()).toContain('—')
+  })
+
   it('F04 · 已授权（gateDone）底部显示「撤销授权 / 关闭」并 emit revoke', async () => {
     const w = mount(GateModal, { props: { open: true, impact, gateDone: true }, ...teleportStub })
     expect(w.text()).toContain('撤销授权')

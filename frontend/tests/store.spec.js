@@ -133,3 +133,76 @@ describe('F04 · revokeGate（UI 壳 + 状态恢复，数据层待 B09）', () =
     expect(s.events.some((e) => e.tx.includes('授权已撤销'))).toBe(true)
   })
 })
+
+// ============================================================================
+// F04 · Tier B 接线：GET /gates → gateAudit（docs/usability-test-f04-gate2.md §11）
+// ============================================================================
+describe('F04 · loadGateAudit（决策历史折叠）', () => {
+  const rows = [
+    { id: 11, decision: 'approved', decided_at: '2026-11-14 09:00', actor_ref: 'joe', reason: '文案已过审' },
+    { id: 12, decision: 'revoked', decided_at: '2026-11-14 09:05', actor_ref: 'joe', reason: '' }
+  ]
+
+  it('数组响应 → 折叠成当前生效决策 + 全量轨迹', async () => {
+    const s = useMissionStore()
+    stubFetch(async () => jsonOk(rows))
+    await s.loadGateAudit(7)
+    expect(s.gateAudit.id).toBe(12)
+    expect(s.gateAudit.status).toBe('revoked')
+    expect(s.gateAudit.canRevoke).toBe(false)
+    expect(s.gateAudit.history).toHaveLength(2)
+    expect(s.gateAudit.history[0]).toEqual({
+      id: 11, decision: 'approved', decidedAt: '2026-11-14 09:00', actor: 'joe', reason: '文案已过审'
+    })
+  })
+
+  it('末端为 approved → canRevoke=true', async () => {
+    const s = useMissionStore()
+    stubFetch(async () => jsonOk([rows[0]]))
+    await s.loadGateAudit(7)
+    expect(s.gateAudit.canRevoke).toBe(true)
+    expect(s.gateAudit.id).toBe(11)
+  })
+
+  it('空数组 / 非数组 / 请求失败 → 清空为 null，且不打断主流程', async () => {
+    const s = useMissionStore()
+    stubFetch(async () => jsonOk([]))
+    await s.loadGateAudit(7)
+    expect(s.gateAudit).toBeNull()
+
+    stubFetch(async () => jsonOk({ id: 7 }))
+    s.gateAudit = { id: 'stale' }
+    await s.loadGateAudit(7)
+    expect(s.gateAudit).toBeNull()
+
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('down') }))
+    s.gateAudit = { id: 'stale' }
+    await expect(s.loadGateAudit(7)).resolves.toBeUndefined()
+    expect(s.gateAudit).toBeNull()
+  })
+
+  it('无 id 且 missionId 为空 → 不发请求，保持原值', async () => {
+    const s = useMissionStore()
+    const spy = vi.fn(async () => jsonOk(rows))
+    stubFetch(spy)
+    s.gateAudit = { id: 'keep' }
+    await s.loadGateAudit()
+    expect(spy).not.toHaveBeenCalled()
+    expect(s.gateAudit).toEqual({ id: 'keep' })
+  })
+
+  it('resumeMission 成功后自动拉取审计（刷新可见）', async () => {
+    const s = useMissionStore()
+    stubFetch(async (url) => {
+      if (url.includes('/gates')) {
+        return jsonOk([{ id: 21, decision: 'approved', decided_at: '09:00', actor_ref: '', reason: '' }])
+      }
+      if (url.includes('/events')) return jsonOk({ id: 1 })
+      // 按 resumeMission 的真实契约给 mission 包裹（既有 F03 用例的 stub 缺此字段，见 §11.3）
+      return jsonOk({ mission: { id: 7, version: 3 }, event_logs: [] })
+    })
+    await s.resumeMission('7')
+    expect(s.recoveryStatus).toBe('ready')
+    expect(s.gateAudit?.id).toBe(21)
+  })
+})

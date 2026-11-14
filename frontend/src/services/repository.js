@@ -79,6 +79,11 @@ export const HttpBackendAdapter = {
   async appendEvent(id, entry) {
     const r = await request(`/missions/${id}/events`, { method: 'POST', body: JSON.stringify(entry) })
     return r.data
+  },
+  // F04 / B09：Gate 2 决策历史（append-only）；后端返回数组，非数组响应归零。
+  async getGates(id) {
+    const r = await request(`/missions/${id}/gates`)
+    return Array.isArray(r.data) ? r.data : []
   }
 }
 
@@ -116,6 +121,10 @@ export const LocalFixtureAdapter = {
   },
   async appendEvent() {
     return { id: 1, version: 1, seq: 1, tm: '09:02', kind: 'ok', tx: '本地事件' }
+  },
+  // 离线夹具不含 Gate 2 决策记录，保持审计空态（见 §11.2）。
+  async getGates() {
+    return []
   }
 }
 
