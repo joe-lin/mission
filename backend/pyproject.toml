@@ -66,5 +66,8 @@ packages = []
 # ── B11 契约测试配置（2026-11-14）──
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+# pytest-asyncio 1.5.0 要求显式声明异步 fixture 的事件循环作用域，否则发 PytestDeprecationWarning
+# 且未来版本默认行为会变；conftest 的 app_client 为 function 级异步 fixture，故设为 function。
+asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
 pythonpath = ["."]   # backend/ 为根，使 import settings / from models import Base / from app.main import app 解析（flat layout，对齐 alembic prepend_sys_path=.）

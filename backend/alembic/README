@@ -1,0 +1,13 @@
+Generic single-database configuration.
+
+versions/ 只放 `alembic revision --autogenerate` 的产物；
+禁止手写 CREATE TABLE / op.create_table / Base.metadata.create_all()。
+
+执行目录固定为后端根 backend/（三层根口径：mission/ 项目根、frontend/ 前端根、backend/ 后端根，见 A-PLAN.md 9.5 ⑤）。
+alembic.ini 的 prepend_sys_path=. 以 cwd 为基准，从项目根 mission/ 执行会找不到 settings / models：
+
+  cd mission/backend
+  alembic revision --autogenerate -m "0001_initial_schema"
+  alembic upgrade head
+
+settings.DB_URI 显式锚定 backend/.env 与 backend/mission.db，不依赖启动目录。
