@@ -265,7 +265,7 @@ v2 立项前置：技术负责人确认资源口径、补用户研究与指标�
 
 ---
 
-### 9.2 后端开发任务 list（B01–B13；B03/B05/B06/B07 已落地、B08/B09 已转排期 2026-11-13、B10–B13 仍为草案）
+### 9.2 后端开发任务 list（B01–B13；B03/B05/B06/B07/B08/B09 已落地、B10–B13 仍为草案）
 
 | ID | 组 | 任务 | 交付路径（建议） | 依赖 | DoD 要点 |
 |---|---|---|---|---|---|
@@ -276,8 +276,8 @@ v2 立项前置：技术负责人确认资源口径、补用户研究与指标�
 | B05 | 基建 | 独立幂等 seed 脚本与逐字校验 | `db/seed.py`（在 `alembic upgrade head` 之后执行） | B03 | `¥20,000` / `14 天` / `不做爬虫比价` / roles 4 位 / 4 条发言 / 共识 / P1–P5 / 8 条 EXEC_STEPS / 9 类枚举，**与 `prd.md` 第 2 节逐字一致**；STEP 7 白名单例外两条日志都入库；**seed 不写进 migration、不含任何建表语句**，按主键 upsert 幂等可重跑（9.5 ⑩ 已确认） |
 | B06 | API | D1 只读议题模板接口 | `app/api/v1/templates.py` | B04、B05 | 仅 `GET /api/v1/templates` 与 `GET /api/v1/templates/{code}`；**不提供任何写入端点**；只读、无副作用；返回统一包裹 · **已落地（2026-11-12）**；`topic_template` 种子已补（2026-11-13，B05 `seed.py` 增 1 条 `default`，四字段逐字取 prd 2.1），接口返回非空，前端模板下拉可用 |
 | B07 | API | 议题状态读写与会话重组 | `app/api/v1/mission.py` | B04、B05 | 单议题读写 + 一次拉齐 `mission / plan_item / task_runtime / event_log` 的重组端点；**不建状态快照表**（见 9.4）；`exec_step` 与 `gate_*` 字段语义对齐 `arch.md` 5.1 · **已落地（2026-11-12）** |
-| B08 | API | 执行推进、状态回写与失败处置 | `app/api/v1/execution.py` + `app/services/execution_service.py` | B07 | 8 步推进与三级失败处置；**服务端复刻 FR-13 / BR-13 授权拦截**：`level='external'` 且 `gate_done=0` 时只跳过该任务 `upd` 项、`exec_step++` 不阻断，并写 warn 日志；STEP 7 按 9.3.4 的 `exec_step.alt_log_text` 条件化（9.3.5 应用层规则） |
-| B09 | API | 事件、授权审计与可撤销 | `app/api/v1/events.py` / `app/services/audit.py` | B08 | `event_log` 追加、`gate_approval` 记录 approve / reject / cancel / reopen / revoke、`audit_log` **only-append 由应用层保证**（9.3.5：只暴露 INSERT、不暴露 UPDATE/DELETE、B11 断言；**不写数据库触发器**，因 autogenerate 不覆盖）；撤销后回写任务状态与日志，保证可追溯 |
+| B08 | API | 执行推进、状态回写与失败处置 | `app/api/v1/execution.py` + `app/services/execution_service.py` + `app/repositories/execution_repo.py` + `app/schemas/execution.py` | B07 | 8 步推进与三级失败处置；**服务端复刻 FR-13 / BR-13 授权拦截**：`level='external'` 且 `gate_done=0` 时只跳过该任务 `upd` 项、`exec_step++` 不阻断，并写 warn 日志；STEP 7 按 9.3.4 的 `exec_step.alt_log_text` 条件化（9.3.5 应用层规则）· **已落地（2026-11-14）**：advance 端点 + 服务 + 仓库 + schema 四件套齐备，临时 SQLite 真实验证三级失败/FR-13 拦截/STEP7 条件化/FR-06 no-op/audit 镜像全过；行为测试固化 `backend/tests/test_b08_b09_behavior.py`（4/4） |
+| B09 | API | 事件、授权审计与可撤销 | `app/api/v1/events.py` / `app/services/audit_service.py` / `app/repositories/audit_repo.py` / `app/schemas/gate.py` | B08 | `event_log` 追加、`gate_approval` 记录 approve / reject / cancel / reopen / revoke、`audit_log` **only-append 由应用层保证**（9.3.5：只暴露 INSERT、不暴露 UPDATE/DELETE、B11 断言；**不写数据库触发器**，因 autogenerate 不覆盖）；撤销后回写任务状态与日志，保证可追溯· **已落地（2026-11-14）**：五态决策全实现，revoke 为新增决策行（可追溯）、撤销后 `gate_done=0/gate_open=1`；`GET /missions/{id}/gates` 供 F04 前端 gateAudit 读取；audit_log 只 INSERT 验证通过 |
 | B10 | API | D4 真实 Agent 执行 / LLM 服务 | `app/services/agent_runner.py` / `app/services/llm_adapter.py` | B09 | **最高风险项**：任何真实副作用执行前必须校验授权记录 + 写审计 + 提供可撤销路径；**真实副作用清单、鉴权方案、个人信息 / GDPR 合规标注原在 ADR-012 中未指定，其授权/审计/撤销框架已于 2026-11-12 经 `signoff-b10-sideeffects-adr.md` 签字批准为 v2 立项前置**（ADR-012 数据表结构边界已于 v0.9 改写），其余具体落地待 B08–B13 评审推进 |
 | B11 | 验证 | 契约测试、schema 漂移检测与事实比对 | `backend/tests/*` | B03、B05、B08、B09 | pytest + httpx AsyncClient；**`alembic check` 零漂移**（model ↔ DB 一致）+ 改一个字段重跑 `--autogenerate` 只产生预期 diff；upgrade/downgrade 往返、外键 / CHECK / 唯一约束断言；`audit_log` 禁改禁删断言；seed ↔ `prd.md` 第 2 节逐字比对；拒绝 / Escape 路径事件流全文断言无「发布完成」 |
 | B12 | 集成 | 前后端联调与代理 | `vite.config.js` / 部署配置 | B06–B09、F01–F08 | `/api` proxy、CORS、history fallback；14 步自动链在真实后端下可重放且时序与 v1 一致；错误模型与失败策略联动 |
@@ -803,9 +803,9 @@ Joe 指令「后端任务排期」。核对 `backend/` 现状后，对 9.2 节�
 | 阶段 | 任务 | 落点 / 依赖 | 卡点 |
 |---|---|---|---|
 | **P0 脚手架** | B11 护栏基建 | 建 `backend/tests/`；pytest + httpx（TestClient/AsyncClient）；`alembic check` 零漂移 harness；seed ↔ `prd.md` §2 逐字比对。仅需 B03/B05，**可立即做** | **已解决**：`pytest-asyncio==1.5.0` 已装（Joe 2026-11-14 拍板），`asyncio_mode=auto` 已配；B11/B08/B09 异步用例可用 `@pytest.mark.asyncio`，零未决项 |
-| **P1 并行** | B08 执行推进 | `app/api/v1/execution.py` + `app/services/execution_service.py`；依赖 B07 | 服务端复刻 FR-13/BR-13：level='external'&&gate_done=0 只跳过该任务 upd 项、exec_step++ 不阻断、写 warn 日志；STEP7 alt_log_text 条件化 |
-| **P1 并行** | B09 事件/审计/撤销 | `app/api/v1/events.py` + `app/services/audit.py`；依赖 B08（数据语义），**可与 B08 并行起步** | audit_log only-append（只暴露 INSERT、不写触发器）；撤销回写任务状态与日志；落地后 F04 接真实接口 |
-| **P2 收尾** | B11 行为测试 | 14步链真实重放、FR-13 拦截、audit 禁改禁删、拒绝/Escape 无「发布完成」 | 依赖 B08/B09 |
+| **P1 并行** | B08 执行推进 | `app/api/v1/execution.py` + `app/services/execution_service.py`；依赖 B07 · **已落地（2026-11-14）** | 服务端复刻 FR-13/BR-13：level='external'&&gate_done=0 只跳过该任务 upd 项、exec_step++ 不阻断、写 warn 日志；STEP7 alt_log_text 条件化 |
+| **P1 并行** | B09 事件/审计/撤销 | `app/api/v1/events.py` + `app/services/audit_service.py`；依赖 B08（数据语义），**可与 B08 并行起步** · **已落地（2026-11-14）** | audit_log only-append（只暴露 INSERT、不写触发器）；撤销回写任务状态与日志；落地后 F04 接真实接口 |
+| **P2 收尾** | B11 行为测试（#99） | 14步链真实重放、FR-13 拦截、audit 禁改禁删、拒绝/Escape 无「发布完成」 · **已落地（2026-11-14）** | 依赖 B08/B09；`backend/tests/test_b08_b09_behavior.py` 4 异步用例全过 |
 | **P2** | F05 事件流真实写入 | 前端 `repository.js` recordEvent → POST /missions/{id}/events（端点 B07 已建）；依赖 B07 | 写失败走 retryable |
 | **P2** | B12 前后端联调 | 生产反代 + CORS + history fallback；14步真实重放 | 依赖 B08/B09 |
 | **P3** | F08 契约测试扩展 | 前端 fixture ↔ seed 逐字比对；依赖 B11 | — |

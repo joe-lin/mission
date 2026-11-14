@@ -16,7 +16,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
-from app.api.v1 import mission, templates
+from app.api.v1 import mission, templates, execution, events
 from app.core.errors import AppError
 from app.core.logging import RequestIDMiddleware, get_logger
 from app.core.responses import success
@@ -44,6 +44,8 @@ app.add_middleware(RequestIDMiddleware)
 
 app.include_router(templates.router, prefix="/api/v1")
 app.include_router(mission.router, prefix="/api/v1")
+app.include_router(execution.router, prefix="/api/v1")
+app.include_router(events.router, prefix="/api/v1")
 
 
 @app.get("/health")
