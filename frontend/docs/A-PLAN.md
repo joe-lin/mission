@@ -809,7 +809,7 @@ Joe 指令「后端任务排期」。核对 `backend/` 现状后，对 9.2 节�
 | **P2** | F05 事件流真实写入 | 前端 `repository.js` recordEvent → POST /missions/{id}/events（端点 B07 已建）；依赖 B07 · **已落地（2026-11-14）** | 写失败走 retryable |
 | **P2** | B12 前后端联调 | 生产反代 + CORS + history fallback；14步真实重放 · **联调契约已验证（2026-11-14），本机 UI 重放待验收** | 依赖 B08/B09 |
 | **P3** | F08 契约测试扩展 | 前端 fixture ↔ seed 逐字比对；依赖 B11 | **已落地（2026-11-14）** |
-| 冻结 | B10/B13/F09 | — | 最高风险/合规，须单独 ADR + F04 可用性测试前置；**ADR 草稿已出（2026-11-14）：`signoff-b10-landing-adr.md` / `signoff-b13-compliance-adr.md` / `signoff-f09-privacy-adr.md`，均 DRAFT 待 Joe 签字，本稿不批准放行** |
+| 冻结 | B10/B13/F09 | — | 最高风险/合规，须单独 ADR + F04 可用性测试前置；**B10 ADR 已签字（2026-11-14 Joe 接受维持冻结 + 4 项放行前置，`signoff-b10-landing-adr.md`）；B13/F09 ADR 仍 DRAFT 待签字（`signoff-b13-compliance-adr.md` / `signoff-f09-privacy-adr.md`）** |
 
 > **B11 与 B08/B09 的先后已厘清**：B11 分两段——P0 只搭「无行为测试」的护栏骨架（alembic check + seed 比对，仅需 B03/B05），B08/B09 落地后再补 P2 行为测试。故「B11 最先」指护栏脚手架，不与 9.2 B11 依赖列（B08/B09）冲突。卡后端项 Joe 拍板排期后启动，不自行扩大 DoD。
 
