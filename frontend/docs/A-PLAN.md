@@ -276,8 +276,8 @@ v2 立项前置：技术负责人确认资源口径、补用户研究与指标�
 | B05 | 基建 | 独立幂等 seed 脚本与逐字校验 | `db/seed.py`（在 `alembic upgrade head` 之后执行） | B03 | `¥20,000` / `14 天` / `不做爬虫比价` / roles 4 位 / 4 条发言 / 共识 / P1–P5 / 8 条 EXEC_STEPS / 9 类枚举，**与 `prd.md` 第 2 节逐字一致**；STEP 7 白名单例外两条日志都入库；**seed 不写进 migration、不含任何建表语句**，按主键 upsert 幂等可重跑（9.5 ⑩ 已确认） |
 | B06 | API | D1 只读议题模板接口 | `app/api/v1/templates.py` | B04、B05 | 仅 `GET /api/v1/templates` 与 `GET /api/v1/templates/{code}`；**不提供任何写入端点**；只读、无副作用；返回统一包裹 · **已落地（2026-11-12）**；`topic_template` 种子已补（2026-11-13，B05 `seed.py` 增 1 条 `default`，四字段逐字取 prd 2.1），接口返回非空，前端模板下拉可用 |
 | B07 | API | 议题状态读写与会话重组 | `app/api/v1/mission.py` | B04、B05 | 单议题读写 + 一次拉齐 `mission / plan_item / task_runtime / event_log` 的重组端点；**不建状态快照表**（见 9.4）；`exec_step` 与 `gate_*` 字段语义对齐 `arch.md` 5.1 · **已落地（2026-11-12）** |
-| B08 | API | 执行推进、状态回写与失败处置 | `routers/execution.py` | B07 | 8 步推进与三级失败处置；**服务端复刻 FR-13 / BR-13 授权拦截**：`level='external'` 且 `gate_done=0` 时只跳过该任务 `upd` 项、`exec_step++` 不阻断，并写 warn 日志；STEP 7 按 9.3.4 的 `exec_step.alt_log_text` 条件化（9.3.5 应用层规则） |
-| B09 | API | 事件、授权审计与可撤销 | `routers/events.py` / `services/audit.py` | B08 | `event_log` 追加、`gate_approval` 记录 approve / reject / cancel / reopen / revoke、`audit_log` **only-append 由应用层保证**（9.3.5：只暴露 INSERT、不暴露 UPDATE/DELETE、B11 断言；**不写数据库触发器**，因 autogenerate 不覆盖）；撤销后回写任务状态与日志，保证可追溯 |
+| B08 | API | 执行推进、状态回写与失败处置 | `app/api/v1/execution.py` + `app/services/execution_service.py` | B07 | 8 步推进与三级失败处置；**服务端复刻 FR-13 / BR-13 授权拦截**：`level='external'` 且 `gate_done=0` 时只跳过该任务 `upd` 项、`exec_step++` 不阻断，并写 warn 日志；STEP 7 按 9.3.4 的 `exec_step.alt_log_text` 条件化（9.3.5 应用层规则） |
+| B09 | API | 事件、授权审计与可撤销 | `app/api/v1/events.py` / `app/services/audit.py` | B08 | `event_log` 追加、`gate_approval` 记录 approve / reject / cancel / reopen / revoke、`audit_log` **only-append 由应用层保证**（9.3.5：只暴露 INSERT、不暴露 UPDATE/DELETE、B11 断言；**不写数据库触发器**，因 autogenerate 不覆盖）；撤销后回写任务状态与日志，保证可追溯 |
 | B10 | API | D4 真实 Agent 执行 / LLM 服务 | `app/services/agent_runner.py` / `app/services/llm_adapter.py` | B09 | **最高风险项**：任何真实副作用执行前必须校验授权记录 + 写审计 + 提供可撤销路径；**真实副作用清单、鉴权方案、个人信息 / GDPR 合规标注原在 ADR-012 中未指定，其授权/审计/撤销框架已于 2026-11-12 经 `signoff-b10-sideeffects-adr.md` 签字批准为 v2 立项前置**（ADR-012 数据表结构边界已于 v0.9 改写），其余具体落地待 B08–B13 评审推进 |
 | B11 | 验证 | 契约测试、schema 漂移检测与事实比对 | `backend/tests/*` | B03、B05、B08、B09 | pytest + httpx AsyncClient；**`alembic check` 零漂移**（model ↔ DB 一致）+ 改一个字段重跑 `--autogenerate` 只产生预期 diff；upgrade/downgrade 往返、外键 / CHECK / 唯一约束断言；`audit_log` 禁改禁删断言；seed ↔ `prd.md` 第 2 节逐字比对；拒绝 / Escape 路径事件流全文断言无「发布完成」 |
 | B12 | 集成 | 前后端联调与代理 | `vite.config.js` / 部署配置 | B06–B09、F01–F08 | `/api` proxy、CORS、history fallback；14 步自动链在真实后端下可重放且时序与 v1 一致；错误模型与失败策略联动 |
@@ -520,8 +520,9 @@ backend/
 | `python-dotenv` | `1.2.2` | v2 · 同上；`settings/__init__.py` 的 `load_dotenv()` 依赖 |
 | `aiosqlite` | `0.22.1` | v2 · 同上；Joe 21:45 告知已安装 |
 | `alembic` | `1.20.1` | v2 · 同上；`alembic --version` 已复核 |
-| `pytest` | `9.2.0` | v2 · 同上；`pytest-asyncio` 未安装，B11 异步用例须单独拍板 |
+| `pytest` | `9.2.0` | v2 · agentenv 实测；`pytest-asyncio` 已安装（1.5.0，2026-11-14 拍板），B11/B08/B09 异步用例可执行 |
 | `httpx` | `0.28.1` | v2 · 同上 |
+| `pytest-asyncio` | `1.5.0` | v2 · 测试；Joe 2026-11-14 拍板安装，agentenv 实测，`asyncio_mode=auto` 已配（backend/pyproject.toml [tool.pytest.ini_options]） |
 | `praisonaiagents` | `1.7.14` | rag · 由 `requirements.txt` 并入，agentenv 实测 |
 | `langchain` | `1.3.13` | rag · 同上 |
 | `langchain-core` | `1.4.9` | rag · 同上 |
@@ -537,7 +538,7 @@ backend/
 | `streamlit` | `1.57.0` | rag · 同上 |
 | `requests` | `2.34.2` | rag · 同上 |
 
-> **诚实性边界**：本表 23 行与唯一事实源 `backend/pyproject.toml`（按 `v2` / `rag` 两组拆分）**全部取自 conda `agentenv` 实测**，PyPI 查询值与 `uniStockend` 参考值已弃用；已用 `tomllib` + `importlib.metadata` 逐项静态核对，0 项不一致。② 的遗留项 `pytest==9.2.0` / `httpx==0.28.1` 已锁定（`pytest-asyncio` 未安装，B11 异步用例须单独拍板）。2026-11-12 已按 v2 立项总授权 2.2 执行：`requires-python` 收紧到 `>=3.12`、依赖按 `[project.optional-dependencies]` 拆 `v2` / `rag` 两组、本表同步扩至 23 项、精确版本已写进 ADR-012（arch.md 第 17 节 v0.9 登记）。但**版本一致 ≠ 兼容性验证**：本轮未执行 `pip install`、未跑依赖解析、未跑测试；Joe 在原生终端安装（`.[v2]` / `.[rag]`）时若出现解析冲突，以实际结果为准并回写本表与 ADR-012。
+> **诚实性边界**：本表 23 行与唯一事实源 `backend/pyproject.toml`（按 `v2` / `rag` 两组拆分）**全部取自 conda `agentenv` 实测**，PyPI 查询值与 `uniStockend` 参考值已弃用；已用 `tomllib` + `importlib.metadata` 逐项静态核对，0 项不一致。② 的遗留项 `pytest==9.2.0` / `httpx==0.28.1` / `pytest-asyncio==1.5.0` 已锁定（`pytest-asyncio` 由 Joe 2026-11-14 拍板安装，agentenv 实测 1.5.0，B11/B08/B09 异步用例可执行）。2026-11-12 已按 v2 立项总授权 2.2 执行：`requires-python` 收紧到 `>=3.12`、依赖按 `[project.optional-dependencies]` 拆 `v2` / `rag` 两组、本表同步扩至 24 项、精确版本已写进 ADR-012（arch.md 第 17 节 v0.9 登记）。但**版本一致 ≠ 兼容性验证**：本轮未执行 `pip install`、未跑依赖解析、未跑测试；Joe 在原生终端安装（`.[v2]` / `.[rag]`）时若出现解析冲突，以实际结果为准并回写本表与 ADR-012。
 
 ### 10.4 后续执行时点（按 ⑧ / ⑥ 默认建议的顺序，本轮不越位）
 
@@ -562,7 +563,7 @@ backend/
 
 - **授权范围**：仅同步第 10.3 节「② 精确版本锁定」的 7 行表格与 `:524` 诚实性边界段；三份基线、两份评审报告、后端源码零改动。
 - **事实源变更**：版本由「PyPI 官方查询值 + `uniStockend` 参考值」改为 conda `agentenv` 实测值，唯一事实源为 `backend/pyproject.toml`。8 处均为同行替换、无插行，前 542 行行号零漂移，`review-v0.8.md` / `review-A-PLAN-v1.0.md` 的既有引用行号继续命中。
-- **② 遗留项闭环**：`pytest` / `httpx` 精确版本已锁定；`aiosqlite 0.22.1` / `alembic 1.20.1` 为 21:45 安装后实测值。`pytest-asyncio` 未安装，B11 异步用例仍须单独拍板。
+- **② 遗留项闭环**：`pytest` / `httpx` / `pytest-asyncio` 精确版本已锁定（`pytest-asyncio 1.5.0`，Joe 2026-11-14 拍板安装，agentenv 实测）；`aiosqlite 0.22.1` / `alembic 1.20.1` 为 21:45 安装后实测值。
 - **未越界声明**：仅做静态核对与 `alembic --version`，**未 `pip install`、未跑依赖解析、未执行 `--autogenerate`、未跑测试**；第 9 节 v2 已批准立项（首批切片排期），Gate 2 不触发任何真实副作用。
 - `:347` 的 `uniStockend` 参考版本行属 9.3.2 历史记录，不在本次授权范围，保留原文；② 的取值以 10.3 与 `backend/pyproject.toml` 为准。
 - 不升 v1.2、不自证放行 CODE；本登记置于文末，不推高变更记录第 206–212 行与第 9 / 10 节行号。
@@ -684,7 +685,7 @@ backend/
 
 ### 范围边界（不擅自扩大）
 
-- **仍冻结**：B10（真实 Agent / LLM，最高风险，须单独 ADR + F04 可用性测试前置）、B11（契约测试 / schema 漂移 / `pytest-asyncio` 未装）、B12（前后端联调与代理）、B13（合规运维）、F09（合规标注）；`review-v0.9.md` 第 4 项「首批切片未连带放行 B08+」为历史评审证据，保留原文不改写，本次放行来自 Joe 新指令。
+- **仍冻结**：B10（真实 Agent / LLM，最高风险，须单独 ADR + F04 可用性测试前置）、B13（合规运维）、F09（合规标注）；B11（契约测试 / schema 漂移，P0 已启动、`pytest-asyncio` 已装 1.5.0）、B12（前后端联调与代理，P2 已排期）已由 Joe 2026-11-14 排期转 active，不在冻结列；`review-v0.9.md` 第 4 项「首批切片未连带放行 B08+」为历史评审证据，保留原文不改写，本次放行来自 Joe 新指令。
 - **v1 / v2 分层不变**：§0.1 v1 行 D1–D4 全否、档 2 单 Agent、Gate 2 模拟执行与「零真实外部副作用」红线不因本次转排期改变；转排期只改**排期状态**，不等于代码已落地，也不等于 CODE 执行依据自动扩展到 B10+。
 - **已提前落地但需正式验收**：F01 的 `HttpBackendAdapter`（`repository.js`）、F02 的开发期 `/api` proxy（`vite.config.js`）、F06 的模板下拉与 fixture 回落（`Stage01Intake.vue`）属首批切片期间的事实实现，未走 v2 增量 DoD 验收；F03 当前 `reconcile()` 仅在 `createMission` 成功后调用一次，`App.vue:53` 的 `onMounted` 只拉模板，**刷新后不重组状态**，是 F03 的核心待补项。
 
@@ -784,4 +785,31 @@ Joe 指令「根据测验结果，重新优化」→ 按**正向优化**处置�
 | — | B10 / B13 / F09 | — | 最高风险 / 合规运维 / 合规标注，仍冻结；须单独 ADR + F04 可用性测试前置，不在本轮 |
 
 > **循环依赖已厘清**：F02 生产反代挂在 B12；B12 依赖 B08/B09；B08/B09 互不循环；B11 独立优先。建议排期顺序 **B11 → B08 + B09（并行）→ B12 → F05 → F08**。卡后端项在 Joe 拍板排期前不自行转排期、不自行扩大 DoD。
+
+### 排期落地（2026-11-14 续 · 基于 backend/ 真实结构校准）
+
+Joe 指令「后端任务排期」。核对 `backend/` 现状后，对 9.2 节交付路径做两处修正，并厘清 B11 与 B08/B09 的先后（解决 9.2 B11 依赖列与优先级表表面循环）。任务跟踪 #96–#102。
+
+**路径修正（9.2 节 B08/B09 交付路径）**
+- B08：原 `routers/execution.py` → 实际 FastAPI 分包为 `app/api/v1/execution.py` + `app/services/execution_service.py`（与现有 `mission.py`/`mission_service.py` 同构）。
+- B09：原 `routers/events.py` → `app/api/v1/events.py`；`services/audit.py` → `app/services/audit.py`（与现有 `app/services/` 同构）。
+
+**现状核对（已落地，无需重做）**
+- B03/B04/B05/B06/B07 后端侧**已落地**：`models/` 12 表、`alembic/versions/` 1 migration、`mission.db` 已建库；`app/api/v1/templates.py`(B06 只读)、`app/api/v1/mission.py`(B07：POST /missions、GET /missions/{id} 对账拉齐 mission/plan_item/task_runtime/event_log、PUT /missions/{id} 乐观锁带 version、POST /missions/{id}/events 追加事件)。`backend/tests/` 尚不存在。
+- **B07 已建 `POST /missions/{id}/events` 追加事件端点** → F05（事件流真实写入）数据通道提前解锁：F05 主要是前端 `repository.js` 接线，不依赖 B09 的 `gate_approval` 审计（audit 属 B09 独立范围）。
+
+**修正后的分阶段排期**
+
+| 阶段 | 任务 | 落点 / 依赖 | 卡点 |
+|---|---|---|---|
+| **P0 脚手架** | B11 护栏基建 | 建 `backend/tests/`；pytest + httpx（TestClient/AsyncClient）；`alembic check` 零漂移 harness；seed ↔ `prd.md` §2 逐字比对。仅需 B03/B05，**可立即做** | **已解决**：`pytest-asyncio==1.5.0` 已装（Joe 2026-11-14 拍板），`asyncio_mode=auto` 已配；B11/B08/B09 异步用例可用 `@pytest.mark.asyncio`，零未决项 |
+| **P1 并行** | B08 执行推进 | `app/api/v1/execution.py` + `app/services/execution_service.py`；依赖 B07 | 服务端复刻 FR-13/BR-13：level='external'&&gate_done=0 只跳过该任务 upd 项、exec_step++ 不阻断、写 warn 日志；STEP7 alt_log_text 条件化 |
+| **P1 并行** | B09 事件/审计/撤销 | `app/api/v1/events.py` + `app/services/audit.py`；依赖 B08（数据语义），**可与 B08 并行起步** | audit_log only-append（只暴露 INSERT、不写触发器）；撤销回写任务状态与日志；落地后 F04 接真实接口 |
+| **P2 收尾** | B11 行为测试 | 14步链真实重放、FR-13 拦截、audit 禁改禁删、拒绝/Escape 无「发布完成」 | 依赖 B08/B09 |
+| **P2** | F05 事件流真实写入 | 前端 `repository.js` recordEvent → POST /missions/{id}/events（端点 B07 已建）；依赖 B07 | 写失败走 retryable |
+| **P2** | B12 前后端联调 | 生产反代 + CORS + history fallback；14步真实重放 | 依赖 B08/B09 |
+| **P3** | F08 契约测试扩展 | 前端 fixture ↔ seed 逐字比对；依赖 B11 | — |
+| 冻结 | B10/B13/F09 | — | 最高风险/合规，须单独 ADR + F04 可用性测试前置 |
+
+> **B11 与 B08/B09 的先后已厘清**：B11 分两段——P0 只搭「无行为测试」的护栏骨架（alembic check + seed 比对，仅需 B03/B05），B08/B09 落地后再补 P2 行为测试。故「B11 最先」指护栏脚手架，不与 9.2 B11 依赖列（B08/B09）冲突。卡后端项 Joe 拍板排期后启动，不自行扩大 DoD。
 

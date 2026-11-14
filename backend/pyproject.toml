@@ -1,0 +1,70 @@
+# 依赖清单唯一事实源（Joe 2026-11-11 20:18 决策；2026-11-12 按 signoff-v2-initiation.md 2.2 拆组 + 收紧）
+#   - 原 backend/requirements.txt（agentic-rag）的包已全部并入本文件；
+#   - 版本一律沿用 conda 环境 agentenv（/opt/miniconda3/envs/agentenv，Python 3.12.7）实测值。
+#   - 2026-11-12 按 v2 立项总授权 2.2：拆为 [project.optional-dependencies] 两组
+#     （v2 = FastAPI 后端栈；rag = Streamlit agentic-rag 栈），requires-python 收紧到 >=3.12。
+#   - 安装：默认 `pip install .` 不装任何依赖；须显式 `pip install .[v2]` / `.[rag]` / `.[v2,rag]`。
+
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mission-backend"
+version = "0.2.0"
+description = "mission v2 backend (FastAPI) + agentic-rag (Streamlit) 双运行时；依赖按 optional-groups 拆分"
+requires-python = ">=3.12"
+dependencies = []
+
+[project.optional-dependencies]
+# ── v2 后端骨架：agentenv 实测 ──
+v2 = [
+  "fastapi[standard]==0.141.1",
+  "uvicorn[standard]==0.46.0",
+  "sqlalchemy[asyncio]==2.0.49",
+  "pydantic==2.13.4",
+  "python-dotenv==1.2.2",
+  "aiosqlite==0.22.1",
+  "alembic==1.20.1",
+  # 测试 / 验证：agentenv 实测
+  # pytest-asyncio 已安装（Joe 2026-11-14 拍板装，agentenv 实测 1.5.0）；B11/B08/B09 异步用例用 @pytest.mark.asyncio，asyncio_mode=auto 见 [tool.pytest.ini_options]
+  "pytest==9.2.0",
+  "httpx==0.28.1",
+  "pytest-asyncio==1.5.0",  # B11 异步用例；Joe 2026-11-14 拍板安装，agentenv 实测 1.5.0，与 pytest 9.2.0 配套
+]
+# ── agentic-rag 旧工程：由 backend/requirements.txt 并入，逐项与 agentenv 实测一致 ──
+rag = [
+  "praisonaiagents==1.7.14",
+  "langchain==1.3.13",
+  "langchain-core==1.4.9",
+  "langchain-openai==1.3.3",
+  "langchain-chroma==1.1.0",
+  "langchain-community==0.4.1",
+  "langchain-text-splitters==1.1.2",
+  "openai==2.36.0",
+  "chromadb==1.5.9",
+  "pypdf==6.14.2",
+  # transformers 锁 4.x：langchain_core 强制 import transformers，macOS 12 上
+  # transformers>=5 因 torchvision 不可用而失败（沿用原 requirements.txt 说明）。
+  "transformers==4.57.6",
+  "tavily-python==0.8.5",
+  "streamlit==1.57.0",
+  "requests==2.34.2",
+]
+
+# 9.5 ② 精确版本：23 项依赖已全部与 agentenv 实测对齐（唯一事实源），按 v2 / rag 两组拆分。
+#   - requires-python 由 >=3.10 收紧到 >=3.12（agentenv 实测 3.12.7）。
+#   - A-PLAN.md 第 10.3 节表格已同步到 23 项（2026-11-12），pytest-asyncio 已补（2026-11-14，实测 1.5.0）。
+#   - pytest-asyncio 已安装（实测 1.5.0，2026-11-14 拍板），B11/B08/B09 异步用例可执行。
+
+# 本文件只作为「依赖清单」使用，不把 backend 代码打包分发（代码为就地 sys.path 运行）。
+# 显式置空 packages 可关闭 setuptools 的 flat-layout 自动包发现：否则它会同时发现
+# db/app/rag/agent/... 等多个顶层目录并报 "Multiple top-level packages discovered" 拒绝构建。
+[tool.setuptools]
+packages = []
+
+# ── B11 契约测试配置（2026-11-14）──
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+pythonpath = ["."]   # backend/ 为根，使 import settings / from models import Base / from app.main import app 解析（flat layout，对齐 alembic prepend_sys_path=.）
