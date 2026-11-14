@@ -265,7 +265,7 @@ v2 立项前置：技术负责人确认资源口径、补用户研究与指标�
 
 ---
 
-### 9.2 后端开发任务 list（B01–B13；B03/B05/B06/B07/B08/B09 已落地、B10–B13 仍为草案）
+### 9.2 后端开发任务 list（B01–B13；B03/B05/B06/B07/B08/B09 已落地、B10 代码骨架已落地但放行仍冻结、其余排期状态见文末登记）
 
 | ID | 组 | 任务 | 交付路径（建议） | 依赖 | DoD 要点 |
 |---|---|---|---|---|---|
@@ -278,9 +278,9 @@ v2 立项前置：技术负责人确认资源口径、补用户研究与指标�
 | B07 | API | 议题状态读写与会话重组 | `app/api/v1/mission.py` | B04、B05 | 单议题读写 + 一次拉齐 `mission / plan_item / task_runtime / event_log` 的重组端点；**不建状态快照表**（见 9.4）；`exec_step` 与 `gate_*` 字段语义对齐 `arch.md` 5.1 · **已落地（2026-11-12）** |
 | B08 | API | 执行推进、状态回写与失败处置 | `app/api/v1/execution.py` + `app/services/execution_service.py` + `app/repositories/execution_repo.py` + `app/schemas/execution.py` | B07 | 8 步推进与三级失败处置；**服务端复刻 FR-13 / BR-13 授权拦截**：`level='external'` 且 `gate_done=0` 时只跳过该任务 `upd` 项、`exec_step++` 不阻断，并写 warn 日志；STEP 7 按 9.3.4 的 `exec_step.alt_log_text` 条件化（9.3.5 应用层规则）· **已落地（2026-11-14）**：advance 端点 + 服务 + 仓库 + schema 四件套齐备，临时 SQLite 真实验证三级失败/FR-13 拦截/STEP7 条件化/FR-06 no-op/audit 镜像全过；行为测试固化 `backend/tests/test_b08_b09_behavior.py`（4/4） |
 | B09 | API | 事件、授权审计与可撤销 | `app/api/v1/events.py` / `app/services/audit_service.py` / `app/repositories/audit_repo.py` / `app/schemas/gate.py` | B08 | `event_log` 追加、`gate_approval` 记录 approve / reject / cancel / reopen / revoke、`audit_log` **only-append 由应用层保证**（9.3.5：只暴露 INSERT、不暴露 UPDATE/DELETE、B11 断言；**不写数据库触发器**，因 autogenerate 不覆盖）；撤销后回写任务状态与日志，保证可追溯· **已落地（2026-11-14）**：五态决策全实现，revoke 为新增决策行（可追溯）、撤销后 `gate_done=0/gate_open=1`；`GET /missions/{id}/gates` 供 F04 前端 gateAudit 读取；audit_log 只 INSERT 验证通过 |
-| B10 | API | D4 真实 Agent 执行 / LLM 服务 | `app/services/agent_runner.py` / `app/services/llm_adapter.py` | B09 | **最高风险项**：任何真实副作用执行前必须校验授权记录 + 写审计 + 提供可撤销路径；**真实副作用清单、鉴权方案、个人信息 / GDPR 合规标注原在 ADR-012 中未指定，其授权/审计/撤销框架已于 2026-11-12 经 `signoff-b10-sideeffects-adr.md` 签字批准为 v2 立项前置**（ADR-012 数据表结构边界已于 v0.9 改写），其余具体落地待 B08–B13 评审推进 |
+| B10 | API | D4 真实 Agent 执行 / LLM 服务 | **`backend/agent/` 下细分（Joe 2026-11-14 指定）**：`agent/llm/{__init__,service}.py`（由同目录 `agent/llm/factory.py` 衍生）、`agent/runtime/{__init__,contracts,guard,runner}.py`（由 `agent/agent_factory.py` 衍生）、`agent/__init__.py`（sys.path 引导）；HTTP 薄层 `app/api/v1/agent_runs.py` + `app/schemas/agent_run.py` + `app/main.py`；配置 `settings/__init__.py`；行为测试 `tests/test_b10_agent_runner.py` | B09 | **最高风险项**：任何真实副作用执行前必须校验授权记录 + 写审计 + 提供可撤销路径；**代码骨架已落地（2026-11-14）**：默认 `dry_run`、`AGENT_LIVE_ENABLED` 总闸默认关、live 需逐项 `scope=llm` 显式授权 + Gate 2 基线（授权不连带）、只读 `tools=[]` 不挂联网/发布工具、审计只 INSERT 且不记 prompt 全文与密钥、作废 = 新增 `agent_run_invalidated` 行 + 新 `run_id` 重跑；不新增表（11 张固定）、不改 B08 的 8 步推进与 FR-13；`python -m pytest -q` → 28 passed / 36 skipped（skip 为原有参数化用例），B10 新增 9 例全过。**放行仍冻结**：B10 单独 ADR + 签字、F04 授权 UI 专项可用性测试、ADR-012 鉴权方案逐项拍板三项未闭环，总闸不得打开（详见文末同批拍板登记） |
 | B11 | 验证 | 契约测试、schema 漂移检测与事实比对 | `backend/tests/*` | B03、B05、B08、B09 | pytest + httpx AsyncClient；**`alembic check` 零漂移**（model ↔ DB 一致）+ 改一个字段重跑 `--autogenerate` 只产生预期 diff；upgrade/downgrade 往返、外键 / CHECK / 唯一约束断言；`audit_log` 禁改禁删断言；seed ↔ `prd.md` 第 2 节逐字比对；拒绝 / Escape 路径事件流全文断言无「发布完成」 |
-| B12 | 集成 | 前后端联调与代理 | `vite.config.js` / 部署配置 | B06–B09、F01–F08 | `/api` proxy、CORS、history fallback；14 步自动链在真实后端下可重放且时序与 v1 一致；错误模型与失败策略联动 |
+| B12 | 集成 | 前后端联调与代理 | `vite.config.js` / 部署配置 / `backend/scripts/smoke_b12.py` | B06–B09、F01–F08 | `/api` proxy、CORS、history fallback；14 步自动链在真实后端下可重放且时序与 v1 一致；错误模型与失败策略联动· **联调契约已验证（2026-11-14）**：前端实际调用的 4 端点（createMission / appendEvent / getMission / GET /gates）经进程内 TestClient 全链路跑通，信封 {code,data,message} 与字段结构（reconcile 用 `data.mission` + `data.event_logs`）对齐；并修复 `resumeMission` 误用复合对象致 `missionId` 丢失的 bug；`smoke_b12.py` 供 Joe 本机一键验；**仅剩本机起 uvicorn+vite+浏览器跑 UI 重放待 Joe 验收**（沙箱起不了后端进程） |
 | B13 | 合规运维 | 合规标注、备份与部署形态 | 部署与运维说明（不新增过程文档） | B10、B12 | 个人信息保护法 / GDPR 标注；审计日志留存与 SQLite 单文件备份边界；**部署形态 ⑤ 已落地（`backend/` 单进程 + WAL，见 9.5 ⑤）** |
 
 > 后端不做 `vue-router` 相关路由、不产出任何前端页面；不新增 `backend/` 之外的目录。v1 目录树（`arch.md:59-112`，v1 不建 `backend/`）在 v1 阶段仍不变。
@@ -807,9 +807,35 @@ Joe 指令「后端任务排期」。核对 `backend/` 现状后，对 9.2 节�
 | **P1 并行** | B09 事件/审计/撤销 | `app/api/v1/events.py` + `app/services/audit_service.py`；依赖 B08（数据语义），**可与 B08 并行起步** · **已落地（2026-11-14）** | audit_log only-append（只暴露 INSERT、不写触发器）；撤销回写任务状态与日志；落地后 F04 接真实接口 |
 | **P2 收尾** | B11 行为测试（#99） | 14步链真实重放、FR-13 拦截、audit 禁改禁删、拒绝/Escape 无「发布完成」 · **已落地（2026-11-14）** | 依赖 B08/B09；`backend/tests/test_b08_b09_behavior.py` 4 异步用例全过 |
 | **P2** | F05 事件流真实写入 | 前端 `repository.js` recordEvent → POST /missions/{id}/events（端点 B07 已建）；依赖 B07 · **已落地（2026-11-14）** | 写失败走 retryable |
-| **P2** | B12 前后端联调 | 生产反代 + CORS + history fallback；14步真实重放 | 依赖 B08/B09 |
+| **P2** | B12 前后端联调 | 生产反代 + CORS + history fallback；14步真实重放 · **联调契约已验证（2026-11-14），本机 UI 重放待验收** | 依赖 B08/B09 |
 | **P3** | F08 契约测试扩展 | 前端 fixture ↔ seed 逐字比对；依赖 B11 | — |
 | 冻结 | B10/B13/F09 | — | 最高风险/合规，须单独 ADR + F04 可用性测试前置 |
 
 > **B11 与 B08/B09 的先后已厘清**：B11 分两段——P0 只搭「无行为测试」的护栏骨架（alembic check + seed 比对，仅需 B03/B05），B08/B09 落地后再补 P2 行为测试。故「B11 最先」指护栏脚手架，不与 9.2 B11 依赖列（B08/B09）冲突。卡后端项 Joe 拍板排期后启动，不自行扩大 DoD。
+
+---
+
+## 同批拍板登记 · 2026-11-14 21:46（B10 目录分层 / 代码骨架落地 / 放行前置未闭环）
+
+> 置于文末，不推高前部行号；§9.2 标题与 B10 行已做**行内替换**（行数不变）。本登记**不自证 B10 放行**，判定权仍归 Joe；不新增独立过程文档（9.4 Non-goals）。
+
+### 指令与落地登记
+
+| # | Joe 指令 | 落地 |
+|---|---|---|
+| ① | B10 / D4 真实 Agent 执行 / LLM 服务，跟 agent 相关的脚本放 `backend/agent/` 下再细分 | 9.2 B10 交付路径由 `app/services/agent_runner.py` + `llm_adapter.py` 改写为 `agent/llm/`（由 `agent/llm/factory.py` 衍生）+ `agent/runtime/`（由 `agent/agent_factory.py` 衍生）；`app/` 只保留 HTTP 薄层，不在 `app/services/` 复制 Agent 实现 |
+| ② | 代码骨架落地 | 默认 `dry_run`、`AGENT_LIVE_ENABLED=False` 总闸、live 需逐项 `scope=llm` + Gate 2 基线、只读 `tools=[]`、审计只 INSERT 且不记密钥、作废 = 新增 `agent_run_invalidated` 行 + 新 `run_id` 重跑；不新增表、不改 B08。`pytest -q` → 28 passed / 36 skipped，B10 新增 9 例全过；未起常驻进程、未发真实外部调用 |
+
+### 放行前置（仍未闭环，总闸保持关闭）
+
+1. **B10 单独 ADR + Joe 签字**：`signoff-b10-sideeffects-adr.md` 只签了「四类副作用的授权/审计/撤销框架作为 **v2 立项前置**」，不是 B10 落地 ADR。需另出落地 ADR，逐项写清本次代码的副作用边界、endpoint / 数据出域 / 超时重试登记、撤销路径、已知风险与验收判据，并留逐项签字位；由 Joe 人审，代码与本文均不自证放行。
+2. **F04 授权 UI 专项可用性测试**（`review-v2-backend-v1.0.md` P1-2 / `signoff-b10-sideeffects-adr.md` §5）：须用真实用户验证「用户是否理解自己正在授权什么副作用」与「撤销后状态恢复」的可发现性；**不得由本会话代跑或编造用户结论**（9.4 / 产品研究边界）。
+3. **live 真实链路原生终端验证**：内嵌 shell 单独 `import agent.llm.factory` 被 SIGTERM(137) 终止，rag 重依赖加载未端到端验证；`importlib.util.find_spec` 已核对全部衍生模块路径无误。
+4. 三项闭环后，才由 Joe 明确指令打开 `AGENT_LIVE_ENABLED` 并在此登记。**代码落地 ≠ B10 解冻**，§0.3 / §9.2 排期表 / 本文件前部「B10 仍冻结」口径不变。
+
+### 鉴权方案（`arch.md` ADR-012「未指定且不得推断」）推进口径
+
+- **先消歧，不新增决策**：`arch.md:451` ③ 与本文 9.5 ③ 已把「会话级匿名标识 + 服务端签发，`actor_ref` 占位，不建 `users` / `auth_*` 表，产品化另开 ADR」登记为**已确认**；但 `signoff-b10-sideeffects-adr.md` §4 仍把 ③ 列为「待 Joe 拍板的子决策」。历史签字稿按项目惯例**保留原文不改写**，本登记以 `arch.md:451` / 9.5 ③ 为准，待 Joe 确认该消歧。
+- **仍不得推断、须逐项拍板的子决策**：① B10 三个端点是否要求凭证（本地单机 / 反代暴露面）；② `actor_ref` 的签发方式、生命周期、是否随请求头传入；③ `approval_ref` 是否必须绑定 `gate_approval.id`（防自报伪造）；④ LLM API key 的轮换 / 密钥管理边界；⑤ F09 / B13 的个人信息保护法 / GDPR 告知与留存标注。
+- **推进路径**：出一份鉴权决策简报（选项 / 影响 / 建议 / 签字位）→ Joe 逐项拍板 → 回写 `arch.md` ADR-012 边界与本文 9.5 ③ → 走独立评审（不由本会话自评）。**拍板前代码保持现状**：端点不鉴权、`actor_ref` 为调用方自报的匿名占位；此为已知风险，B10 落地 ADR 须把它列为放行判据，非可信网络部署前不得打开总闸。
 

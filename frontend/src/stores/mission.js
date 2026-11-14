@@ -269,6 +269,7 @@ export const useMissionStore = defineStore('mission', {
     async reconcile(id) {
       try {
         const data = await MissionRepository.getMission(id)
+        this.missionId = data.mission.id
         this.mission = data.mission
         this.missionVersion = data.mission.version
         const incoming = (data.event_logs || []).map((e) => ({
@@ -301,10 +302,7 @@ export const useMissionStore = defineStore('mission', {
       this.error = null
       try {
         const m = await MissionRepository.getMission(id)
-        if (!m) { this.recoveryStatus = 'empty'; return }
-        this.missionId = m.id
-        this.missionVersion = m.version
-        this.mission = m
+        if (!m || !m.mission) { this.recoveryStatus = 'empty'; return }
         await this.reconcile(id)
         this.recoveryStatus = 'ready'
       } catch (e) {
