@@ -1,0 +1,27 @@
+# 长期记忆落盘目录（含用户隐私，不入库）
+data/
+prompts/
+logs/
+# Python
+__pycache__/
+*.pyc
+.env
+.env.*
+!.env.example
+sql/
+design/
+.vscode/
+output/
+# 只忽略仓库根 docs/；frontend/docs/ 是 PRD/设计/架构/评审基线，必须入库。
+# backend/docs/ 由 backend/.gitignore 单独继续忽略（含业务草稿，不入库）。
+/docs/
+design/
+.vscode/
+.workbuddy/
+node_modules/
+.DS_Store
+# 评测运行产物（trace 与判分结果，不入库；评测集本身要入库）
+eval/results/
+*.db
+*.db-shm
+*.db-wal

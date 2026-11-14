@@ -1,0 +1,63 @@
+@use './tokens.scss';
+
+/* —— reset —— */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  font-family: var(--sans);
+  font-size: var(--fs-14);
+  line-height: var(--lh-base);
+  color: var(--ink);
+  background: var(--paper);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+#app {
+  min-height: 100vh;
+}
+
+h1, h2, h3, h4, p {
+  margin: 0;
+}
+
+button {
+  font-family: inherit;
+}
+
+/* —— 统一焦点环（design.md §3 原则：所有交互元素焦点环一致）—— */
+:focus-visible {
+  outline: 2px solid var(--accent-strong);
+  outline-offset: 2px;
+}
+
+/* —— 工具类 —— */
+.mono { font-family: var(--mono); }
+.serif { font-family: var(--serif); }
+.t-num { font-variant-numeric: tabular-nums; }
+
+/* —— 响应式：≤640 标题降为 21px（§2.2）—— */
+@media (max-width: 640px) {
+  body { font-size: var(--fs-13); }
+}
+
+/* —— 动效敏感：尊重用户偏好（design.md §7）—— */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+}

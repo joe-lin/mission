@@ -1,0 +1,93 @@
+// ============================================================================
+// tokens.scss —— 唯一 :root 实际值来源（V2 机检对象）
+// design.md §2.1（附录 A 26 条颜色）+ §2.2–2.3（非颜色）。逐值复制，禁止组件内写字面色值。
+// 身份色（role:/agent: 11 条）不在此处，实际值来自 domain/registry.js（附录 A.1）。
+//
+// V2② 判据为「逐字节相等」：rgba() / cubic-bezier() / 阴影串按原型与附录 A/B
+// 的紧凑写法（逗号后无空格）逐字保留，禁止为可读性插入空格造成机检漂移。
+// ============================================================================
+:root {
+  /* —— 颜色 · 26 条（附录 A）—— */
+  --paper: #FAF8F5;
+  --paper-2: #F3EFE9;
+  --surface: #FFFFFF;
+  --ink: #1C1A17;
+  --ink-soft: #4A453E;
+  --muted: #6B6359;
+  --faint: #7C746A;
+  --line: #E9E4DC;
+  --line-strong: #DAD3C8;
+  --accent: #E4572E;          /* 仅装饰，禁止承载文字 */
+  --accent-strong: #C2410C;   /* 强调按钮底/激活文字/焦点环（白字达 AA） */
+  --accent-wash: #FBEDE7;
+  --focus-ring-wash: rgba(228,87,46,.11);
+  --accent-strong-hover: #9A3412;
+  --scrim: rgba(28,26,23,.36);
+  --ok: #0F6B5C;
+  --ok-bg: #E6F0EC;
+  --ok-line: #BFD9CF;
+  --warn: #8A5A08;
+  --warn-bg: #F7EEDC;
+  --warn-line: #E6D2A8;
+  --bad: #A6370A;
+  --bad-bg: #FBE9E3;
+  --bad-line: #F0CDBE;
+  --consensus-label: #E9A88E;
+  --consensus-meta: #C9C1B7;
+
+  /* —— 字族（§2.2）—— */
+  --sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --serif: "Noto Serif SC", "Songti SC", "STSong", Georgia, serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  /* —— 字阶（冻结集合，§2.2；仅列入实际使用的子集）—— */
+  --fs-10: 10px;
+  --fs-11: 11px;
+  --fs-12: 12px;
+  --fs-13: 13px;
+  --fs-14: 14px;
+  --fs-19: 19px;
+  --fs-21: 21px;   /* 标题 · ≤640 时 */
+  --fs-25: 25px;   /* 标题 */
+  --fs-44: 44px;   /* 达成度数字 */
+  --lh-base: 1.6;
+  --fw-400: 400;
+  --fw-600: 600;
+  --fw-650: 650;
+  --fw-700: 700;
+  --fw-800: 800;
+  --fw-900: 900;
+
+  /* —— 间距主阶 4px 基准（§2.3）—— */
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  --s5: 20px;
+  --s6: 24px;
+  --s7: 32px;
+  --s8: 48px;
+
+  /* —— 圆角（§2.3）—— */
+  --r-sm: 7px;
+  --r-md: 10px;
+  --r-lg: 14px;
+  --r-full: 9999px;
+
+  /* —— 阴影（§2.3）—— */
+  --sh-sm: 0 1px 2px rgba(28,26,23,.05);
+  --sh-md: 0 8px 22px -14px rgba(28,26,23,.22);
+  --sh-lg: 0 24px 56px -26px rgba(28,26,23,.28);
+
+  /* —— 缓动 / 过渡（§2.3）—— */
+  --ease: cubic-bezier(.22,1,.36,1);
+  --t-fast: .2s;
+  --t-progress: .45s;
+  --t-toast: .22s;
+  --t-pulse: 1.2s;
+
+  /* —— 固定尺寸（§2.3）—— */
+  --top-h: 56px;
+  --rail-h: 62px;
+  --sticky-top: calc(56px + 62px);
+}

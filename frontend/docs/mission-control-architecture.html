@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>圆桌 · 执行中枢：多智能体编排架构</title>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&family=Noto+Serif:ital@0;1&display=swap" rel="stylesheet">
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      /* 取自 mission-control.html :root，保持同一套语义 token */
+      --paper:        #FAF8F5;
+      --paper-2:      #F3EFE9;
+      --surface:      #FFFFFF;
+      --ink:          #1C1A17;
+      --ink-soft:     #4A453E;
+      --muted:        #6B6359;
+      --line:         #E9E4DC;
+      --line-strong:  #DAD3C8;
+      --accent:       #E4572E;
+      --accent-strong:#C2410C;
+      --accent-wash:  #FBEDE7;
+      --accent-line:  #E6C4B4;
+      --ok:           #0F6B5C;
+      --ok-bg:        #E6F0EC;
+      --ok-line:      #BFD9CF;
+      --warn-bg:      #F7EEDC;
+      --warn-line:    #E6D2A8;
+      --font-sans:  'Geist', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', system-ui, sans-serif;
+      --font-serif: 'Instrument Serif', 'Noto Serif', 'Songti SC', 'STSong', serif;
+      --font-mono:  'Geist Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    body {
+      font-family: var(--font-sans);
+      background: var(--paper);
+      color: var(--ink);
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 2.5rem 2rem;
+    }
+    .frame { max-width: 1360px; width: 100%; }
+    .eyebrow {
+      font-family: var(--font-mono);
+      font-size: 11px; font-weight: 500;
+      letter-spacing: 0.18em; text-transform: uppercase;
+      color: var(--muted); margin-bottom: 0.6rem;
+    }
+    h1 {
+      font-family: var(--font-serif);
+      font-size: 28px; font-weight: 400;
+      letter-spacing: -0.01em; line-height: 1.2;
+      color: var(--ink); margin-bottom: 0.55rem;
+    }
+    .dek { font-family: var(--font-sans); font-size: 12px; color: var(--muted); line-height: 1.7; margin-bottom: 1.6rem; }
+    .diagram-container { width: 100%; overflow-x: auto; }
+    svg { width: 100%; min-width: 1280px; display: block; }
+    @media print {
+      .diagram-container { overflow-x: visible; }
+      svg { min-width: 0; }
+    }
+    /* SVG type roles — doc-wide / standard ramp */
+    .n   { font-family: var(--font-sans); font-size: 12px; font-weight: 600; fill: var(--ink); }
+    .s   { font-family: var(--font-sans); font-size: 12px; font-weight: 400; fill: var(--muted); }
+    .m   { font-family: var(--font-mono); font-size: 9px;  font-weight: 400; fill: var(--muted); }
+    .e   { font-family: var(--font-mono); font-size: 8px;  font-weight: 500; fill: var(--muted); letter-spacing: 0.14em; }
+    .num { font-family: var(--font-sans); font-size: 14px; font-weight: 600; fill: var(--paper); }
+    .lb  { font-family: var(--font-sans); font-size: 12px; font-weight: 600; fill: var(--paper); }
+    .fn  { font-family: var(--font-sans); font-size: 12px; font-weight: 600; fill: var(--accent-strong); }
+    .lg  { font-family: var(--font-sans); font-size: 12px; font-weight: 400; fill: var(--muted); }
+  </style>
+</head>
+<body>
+  <div class="frame">
+    <p class="eyebrow">Mission Control · Architecture / v1</p>
+    <h1>圆桌 · 执行中枢：从议题到交付的多智能体编排架构</h1>
+    <p class="dek">事实来源：mission-control.html 原型。七个纵向分层是业务五阶段 01–05 的展开视图；右侧为贯穿全链路的人工监管域，虚线为人工触发与监管回环。</p>
+
+    <div class="diagram-container">
+      <svg viewBox="0 0 1280 720" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="mc-arch-title mc-arch-desc">
+        <title id="mc-arch-title">圆桌 · 执行中枢多智能体编排架构</title>
+        <desc id="mc-arch-desc">按七个分层展示议题输入、中央编排、专家议事、Plan List 编译、主/子 Agent 编排执行、留痕治理与结果验收的链路，右侧人工监管域通过监控、复核、介入、授权四处接入，并标明自动与分步两种运行模式。</desc>
+        <defs>
+          <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#6B6359"/>
+          </marker>
+          <marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#C2410C"/>
+          </marker>
+          <marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+            <polygon points="0 0, 8 3, 0 6" fill="#1E6091"/>
+          </marker>
+        </defs>
+
+        <rect width="100%" height="100%" fill="#FAF8F5"/>
+
+        <!-- Column headers -->
+        <text x="40"   y="36" class="e">STAGE / 01 → 05</text>
+        <text x="136"  y="36" class="e">MAIN EXECUTION CHAIN</text>
+        <text x="1040" y="36" class="e">HUMAN OVERSIGHT</text>
+        <line x1="40" y1="44" x2="1240" y2="44" stroke="#E9E4DC" stroke-width="1"/>
+
+        <!-- ===== Connectors first: main chain + oversight loops ===== -->
+        <g stroke="#6B6359" stroke-width="1.2" fill="none">
+          <line x1="568" y1="120" x2="568" y2="134" marker-end="url(#arrow)"/>
+          <line x1="568" y1="200" x2="568" y2="214" marker-end="url(#arrow)"/>
+          <line x1="568" y1="280" x2="568" y2="294" marker-end="url(#arrow)"/>
+          <line x1="568" y1="360" x2="568" y2="374" marker-end="url(#arrow)"/>
+          <line x1="568" y1="464" x2="568" y2="478" marker-end="url(#arrow)"/>
+          <line x1="568" y1="544" x2="568" y2="558" marker-end="url(#arrow)"/>
+        </g>
+        <g stroke="#8A5A08" stroke-width="1" fill="none" stroke-dasharray="5,4">
+          <line x1="1000" y1="88"  x2="1032" y2="88"  marker-end="url(#arrow)"/>
+          <line x1="1000" y1="328" x2="1032" y2="328" marker-end="url(#arrow)"/>
+          <line x1="1000" y1="420" x2="1032" y2="420" marker-end="url(#arrow)"/>
+          <line x1="1000" y1="592" x2="1032" y2="592" marker-end="url(#arrow)"/>
+        </g>
+
+        <!-- ===== Layer 01 · Intake ===== -->
+        <g>
+          <rect x="40" y="56" width="80" height="64" rx="8" fill="#1C1A17"/>
+          <text x="80" y="82"  class="num" text-anchor="middle">01</text>
+          <text x="80" y="102" class="lb"  text-anchor="middle">议题输入</text>
+          <rect x="136" y="56" width="864" height="64" rx="8" fill="#F3EFE9" stroke="#E9E4DC" stroke-width="1"/>
+          <rect x="152" y="64" width="400" height="48" rx="6" fill="#FFFFFF" stroke="#E9E4DC" stroke-width="1"/>
+          <text x="164" y="84" class="n">议题描述 · 目标与约束</text>
+          <text x="164" y="102" class="s">为「AI 选品助手」做上线前准备，产出可验收交付物</text>
+          <rect x="568" y="64" width="416" height="48" rx="6" fill="#FFFFFF" stroke="#E9E4DC" stroke-width="1"/>
+          <text x="580" y="84" class="n">事实基线 · 随结论编译进计划</text>
+          <text x="580" y="102" class="s">¥20,000 · 14 天 · 不做爬虫比价</text>
+        </g>
+
+        <!-- ===== Layer 02 · Orchestration ===== -->
+        <g>
+          <rect x="40" y="136" width="80" height="64" rx="8" fill="#1C1A17"/>
+          <text x="80" y="162" class="num" text-anchor="middle">02</text>
+          <text x="80" y="182" class="lb"  text-anchor="middle">中央编排</text>
+          <rect x="136" y="136" width="864" height="64" rx="8" fill="#F3EFE9" stroke="#E9E4DC" stroke-width="1"/>
+          <rect x="152" y="144" width="832" height="48" rx="6" fill="#FFFFFF" stroke="#E9E4DC" stroke-width="1"/>
+          <text x="164" y="164" class="n">中央编排 · Central Orchestrator</text>
+          <text x="164" y="182" class="s">议题解析 → 角色选择 → 事实校验 → 依赖声明 → 工作流调度；主持人收敛共识，PASS / 弃权留痕</text>
+        </g>
+
+        <!-- ===== Layer 03 · Deliberation ===== -->
+        <g>
+          <rect x="40" y="216" width="80" height="64" rx="8" fill="#1C1A17"/>
+          <text x="80" y="242" class="num" text-anchor="middle">03</text>
+          <text x="80" y="262" class="lb"  text-anchor="middle">专家议事</text>
+          <rect x="136" y="216" width="864" height="64" rx="8" fill="#F3EFE9" stroke="#E9E4DC" stroke-width="1"/>
+          <rect x="152" y="224" width="192" height="48" rx="6" fill="#FFFFFF" stroke="#E9E4DC" stroke-width="1"/>
+          <text x="164" y="244" class="n">产品经理</text>
+          <text x="164" y="262" class="s">拆五块并行、先定完成标准</text>
+          <rect x="360" y="224" width="192" height="48" rx="6" fill="#FFFFFF" stroke="#E9E4DC" stroke-width="1"/>
+          <text x="372" y="244" class="n">工程师</text>
+          <text x="372" y="262" class="s">显式声明依赖，勿纯并行</text>
+          <rect x="568" y="224" width="192" height="48" rx="6" fill="#FFFFFF" stroke="#E9E4DC" stroke-width="1"/>
+          <text x="580" y="244" class="n">法务</text>
+          <text x="580" y="262" class="s">发布属外部副作用，须授权</text>
+          <rect x="776" y="224" width="208" height="48" rx="6" fill="#FFFFFF" stroke="#E9E4DC" stroke-width="1"/>
+          <text x="788" y="244" class="n">评审员 · 收敛决议</text>
+          <text x="788" y="262" class="s">共 6 位角色可选，此处列 4 位</text>
+        </g>
+
+        <!-- ===== Layer 04 · Compilation / Gate 1 ===== -->
+        <g>
+          <rect x="40" y="296" width="80" height="64" rx="8" fill="#1C1A17"/>
+          <text x="80" y="322" class="num" text-anchor="middle">04</text>
+          <text x="80" y="342" class="lb"  text-anchor="middle">计划编译</text>
+          <rect x="136" y="296" width="864" height="64" rx="8" fill="#F3EFE9" stroke="#E9E4DC" stroke-width="1"/>
+          <rect x="152" y="304" width="624" height="48" rx="6" fill="#FFFFFF" stroke="#E9E4DC" stroke-width="1"/>
+          <text x="164" y="324" class="n">Plan List · 计划契约（5 项任务）</text>
+          <text x="164" y="342" class="s">任务类型 / 依赖 / 验收标准 DoD / 权限级别 / 失败策略 / 可并行</text>
+          <rect x="792" y="304" width="192" height="48" rx="6" fill="#F7EEDC" stroke="#E6D2A8" stroke-width="1"/>
+          <text x="804" y="324" class="n">闸门 1 · 计划确认</text>
+          <text x="804" y="342" class="s">确认后才派发主 Agent</text>
+        </g>
+
+        <!-- ===== Layer 05 · Execution / Gate 2 (focal) ===== -->
+        <g>
+          <rect x="40" y="376" width="80" height="88" rx="8" fill="#1C1A17"/>
+          <text x="80" y="410" class="num" text-anchor="middle">05</text>
+          <text x="80" y="430" class="lb"  text-anchor="middle">编排执行</text>
+          <rect x="136" y="376" width="864" height="88" rx="8" fill="#F3EFE9" stroke="#E9E4DC" stroke-width="1"/>
+          <rect x="152" y="384" width="832" height="28" rx="6" fill="#FBEDE7" stroke="#C2410C" stroke-width="1.2"/>
+          <text x="164" y="403" class="fn">主 Agent · 按能力注册表路由 5 项任务，3 项并行启动，跟踪进展并回写结果</text>
+          <rect x="152" y="420" width="128" height="36" rx="6" fill="#FFFFFF" stroke="#E9E4DC" stroke-width="1"/>
+          <text x="160" y="436" class="n">研究子 Agent</text>
+          <text x="160" y="450" class="m">FACT CHECK</text>
+          <rect x="288" y="420" width="128" height="36" rx="6" fill="#FFFFFF" stroke="#E9E4DC" stroke-width="1"/>
+          <text x="296" y="436" class="n">工程子 Agent</text>
+          <text x="296" y="450" class="m">BUILD / TEST</text>
+          <rect x="424" y="420" width="128" height="36" rx="6" fill="#FFFFFF" stroke="#E9E4DC" stroke-width="1"/>
+          <text x="432" y="436" class="n">合规子 Agent</text>
+          <text x="432" y="450" class="m">POLICY / REDLINE</text>
+          <rect x="560" y="420" width="128" height="36" rx="6" fill="#FFFFFF" stroke="#E9E4DC" stroke-width="1"/>
+          <text x="568" y="436" class="n">内容子 Agent</text>
+          <text x="568" y="450" class="m">COPY / PUBLISH</text>
+          <rect x="696" y="420" width="128" height="36" rx="6" fill="#FFFFFF" stroke="#E9E4DC" stroke-width="1"/>
+          <text x="704" y="436" class="n">数据子 Agent</text>
+          <text x="704" y="450" class="m">EVENT / METRIC</text>
+          <rect x="840" y="420" width="144" height="36" rx="6" fill="#FBEDE7" stroke="#C2410C" stroke-width="1.2"/>
+          <text x="848" y="436" class="fn">闸门 2 · 人工授权</text>
+          <text x="848" y="450" class="s">外部副作用须审批</text>
+        </g>
+
+        <!-- ===== Layer 06 · Trace & run mode ===== -->
+        <g>
+          <rect x="40" y="480" width="80" height="64" rx="8" fill="#1C1A17"/>
+          <text x="80" y="506" class="num" text-anchor="middle">06</text>
+          <text x="80" y="526" class="lb"  text-anchor="middle">留痕治理</text>
+          <rect x="136" y="480" width="864" height="64" rx="8" fill="#F3EFE9" stroke="#E9E4DC" stroke-width="1"/>
+          <rect x="152" y="488" width="272" height="48" rx="6" fill="#FFFFFF" stroke="#E9E4DC" stroke-width="1"/>
+          <text x="164" y="508" class="n">Argument Ledger</text>
+          <text x="164" y="526" class="s">论据 → 决议 → 派发理由可回溯</text>
+          <rect x="440" y="488" width="272" height="48" rx="6" fill="#FFFFFF" stroke="#E9E4DC" stroke-width="1"/>
+          <text x="452" y="508" class="n">事件流 · 双层时间轴</text>
+          <text x="452" y="526" class="s">状态机日志与事实快照比对</text>
+          <rect x="728" y="488" width="256" height="48" rx="6" fill="#FFFFFF" stroke="#E9E4DC" stroke-width="1"/>
+          <text x="740" y="508" class="n">运行模式开关</text>
+          <text x="740" y="526" class="s">自动 ⇄ 分步；失败三级处置</text>
+        </g>
+
+        <!-- ===== Layer 07 · Delivery / Gate 3 ===== -->
+        <g>
+          <rect x="40" y="560" width="80" height="64" rx="8" fill="#1C1A17"/>
+          <text x="80" y="586" class="num" text-anchor="middle">07</text>
+          <text x="80" y="606" class="lb"  text-anchor="middle">结果验收</text>
+          <rect x="136" y="560" width="864" height="64" rx="8" fill="#F3EFE9" stroke="#E9E4DC" stroke-width="1"/>
+          <rect x="152" y="568" width="480" height="48" rx="6" fill="#FFFFFF" stroke="#E9E4DC" stroke-width="1"/>
+          <text x="164" y="588" class="n">5 份交付物 · 主 Agent 汇总</text>
+          <text x="164" y="606" class="s">竞品矩阵 / 合规红线 / MVP 原型 / 埋点方案 / 落地页</text>
+          <rect x="648" y="568" width="176" height="48" rx="6" fill="#FFFFFF" stroke="#E9E4DC" stroke-width="1"/>
+          <text x="660" y="588" class="n">目标达成度对照</text>
+          <text x="660" y="606" class="s">对照原始共识逐项核算</text>
+          <rect x="840" y="568" width="144" height="48" rx="6" fill="#E6F0EC" stroke="#BFD9CF" stroke-width="1"/>
+          <text x="852" y="588" class="n">闸门 3 · 验收</text>
+          <text x="852" y="606" class="s">通过后议题关闭</text>
+        </g>
+
+        <!-- ===== Human-in-the-Loop oversight domain ===== -->
+        <g>
+          <rect x="1040" y="56" width="200" height="568" rx="8" fill="#FBEDE7" stroke="#E6C4B4" stroke-width="1"/>
+          <circle cx="1140" cy="92" r="12" fill="#C2410C"/>
+          <path d="M1124 116 a16 16 0 0 1 32 0 z" fill="#C2410C"/>
+          <text x="1140" y="140" class="n" text-anchor="middle">Human-in-the-Loop</text>
+          <text x="1140" y="158" class="s" text-anchor="middle">人工监管域 · 贯穿全链路</text>
+          <line x1="1056" y1="168" x2="1224" y2="168" stroke="#E6C4B4" stroke-width="1"/>
+
+          <!-- inbound bus -->
+          <line x1="1052" y1="88" x2="1052" y2="592" stroke="#C2410C" stroke-width="1" stroke-dasharray="4,3" opacity="0.55"/>
+          <g fill="#C2410C">
+            <circle cx="1052" cy="88"  r="3"/>
+            <circle cx="1052" cy="328" r="3"/>
+            <circle cx="1052" cy="420" r="3"/>
+            <circle cx="1052" cy="592" r="3"/>
+          </g>
+
+          <!-- four intervention points -->
+          <g>
+            <rect x="1068" y="188" width="156" height="52" rx="6" fill="#FFFFFF" stroke="#E6C4B4" stroke-width="1"/>
+            <text x="1080" y="208" class="n">Monitor · 监控</text>
+            <text x="1080" y="226" class="s">事件流与进展全域可见</text>
+            <rect x="1068" y="248" width="156" height="52" rx="6" fill="#FFFFFF" stroke="#E6C4B4" stroke-width="1"/>
+            <text x="1080" y="268" class="n">Review · 复核</text>
+            <text x="1080" y="286" class="s">闸门 1 / 3 复核</text>
+            <rect x="1068" y="308" width="156" height="52" rx="6" fill="#FFFFFF" stroke="#E6C4B4" stroke-width="1"/>
+            <text x="1080" y="328" class="n">Intervene · 介入</text>
+            <text x="1080" y="346" class="s">重试 / 改派 / 转人工</text>
+            <rect x="1068" y="368" width="156" height="52" rx="6" fill="#FFFFFF" stroke="#E6C4B4" stroke-width="1"/>
+            <text x="1080" y="388" class="n">Approve · 授权</text>
+            <text x="1080" y="406" class="s">闸门 2 外部副作用</text>
+          </g>
+
+          <!-- run-mode semantics -->
+          <line x1="1056" y1="436" x2="1224" y2="436" stroke="#E6C4B4" stroke-width="1"/>
+          <rect x="1060" y="448" width="160" height="160" rx="6" fill="#F3EFE9" stroke="#DAD3C8" stroke-width="1"/>
+          <text x="1072" y="468" class="n">运行模式语义</text>
+          <text x="1072" y="490" class="s">自动开 · 01→05 全自动</text>
+          <text x="1072" y="508" class="s">闸门 1 / 3 自动确认</text>
+          <text x="1072" y="530" class="s">自动关 · 每环节完成后</text>
+          <text x="1072" y="548" class="s">由人工触发下一步</text>
+          <text x="1072" y="572" class="fn">闸门 2 可保留人工授权</text>
+          <text x="1072" y="590" class="fn">授权后自动继续</text>
+        </g>
+
+        <!-- ===== Legend strip ===== -->
+        <line x1="40" y1="644" x2="1240" y2="644" stroke="#E9E4DC" stroke-width="1"/>
+        <text x="40"   y="668" class="lg">实线箭头 = 阶段推进（自动 / 分步两种模式共用）</text>
+        <text x="416"  y="668" class="lg">虚线 = 人工触发与监管回环，四处入口对应右侧四项</text>
+        <text x="860"  y="668" class="lg">橙框 = 编排中枢与授权闸门；7 层 = 五阶段展开视图</text>
+      </svg>
+    </div>
+  </div>
+</body>
+</html>

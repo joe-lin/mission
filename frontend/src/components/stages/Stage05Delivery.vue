@@ -1,0 +1,169 @@
+<template>
+  <!-- L10 · Stage05Delivery（FR-08 / Gate 3；容器五态 N/A，交互委托 C01）
+       达成度 = round(done 数 / 保留任务数 × 100)；对照表含原始共识 / 约束边界 /
+       执行路径 / 未完成项（BR-12 forbid 必须回显）；产出物清单按 done 与否 ✓ / !。
+       FR-13：external 未授权项不得显示 ✓ 或完成表述。 -->
+  <section class="stage" aria-labelledby="s5-title">
+    <header class="stage-head">
+      <h1 id="s5-title" class="stage-title serif">结果交付</h1>
+      <p class="stage-sub">汇总执行结果，与原始共识逐项对照，验收后议题关闭。</p>
+    </header>
+
+    <div v-if="store.verified" class="verified-bar">
+      <svg><use href="#i-check" /></svg>
+      <span>已验收 · 本议题已关闭，执行结果已同步给用户</span>
+    </div>
+
+    <div class="achievement-card">
+      <div class="ach-left">
+        <div class="ach-label">目标达成度</div>
+        <div class="ach-num mono">{{ store.achievement }}<span>%</span></div>
+        <div class="ach-sub mono">{{ store.doneCount }} / {{ store.activePlan.length }} 项完成</div>
+      </div>
+      <div class="ach-right">
+        <ProgressBar
+          :value="store.achievement"
+          :state="store.achievement === 100 ? 'done' : 'default'"
+          label="目标达成度"
+        />
+        <p class="ach-hint">按「已完成」任务数 / 保留任务数计算；转人工项计入收敛但不计入分子（BR-05）。</p>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">与原始共识对照</div>
+      <dl class="compare">
+        <div class="cmp-row">
+          <dt>原始共识</dt><dd class="serif">{{ consensus.tx }}</dd>
+        </div>
+        <div class="cmp-row">
+          <dt>约束边界</dt>
+          <dd>
+            <span class="kv">预算 {{ store.budget }}</span>
+            <span class="kv">周期 {{ store.deadline }}</span>
+            <span class="kv forbid"><svg class="mini"><use href="#i-shield" /></svg>{{ store.forbid }}</span>
+          </dd>
+        </div>
+        <div class="cmp-row">
+          <dt>执行路径</dt>
+          <dd class="mono path">Stage 01 提交议题 → 02 专家议事 → 03 计划确认 → 04 编排执行 → 05 结果交付</dd>
+        </div>
+        <div v-if="store.unfinished.length" class="cmp-row">
+          <dt>未完成项</dt>
+          <dd>
+            <ul class="unfinished">
+              <li v-for="p in store.unfinished" :key="p.id">
+                <StatusBadge kind="warn" label="未完成" />
+                <span class="mono">{{ p.id }}</span> {{ p.title }}
+              </li>
+            </ul>
+          </dd>
+        </div>
+      </dl>
+    </div>
+
+    <div class="card">
+      <div class="card-title">产出物清单</div>
+      <ul class="deliver-list">
+        <li v-for="p in store.activePlan" :key="p.id">
+          <span class="mark" :class="{ ok: store.taskOf(p.id)?.status === 'done' }">
+            <svg v-if="store.taskOf(p.id)?.status === 'done'"><use href="#i-check" /></svg>
+            <svg v-else><use href="#i-alert" /></svg>
+          </span>
+          <span class="d-name"><span class="mono">{{ p.id }}</span> {{ p.title }}</span>
+          <span class="d-state">{{ store.taskOf(p.id)?.status === 'done' ? p.dod : statusLabel(store.taskOf(p.id)?.status) }}</span>
+        </li>
+      </ul>
+    </div>
+
+    <div class="action-row">
+      <AppButton variant="accent" :disabled="store.verified" @click="store.dispatch('verify')">
+        验收并关闭议题
+      </AppButton>
+      <AppButton variant="ghost" :disabled="store.verified" @click="store.dispatch('back-exec')">
+        退回执行补救
+      </AppButton>
+    </div>
+  </section>
+</template>
+
+<script setup>
+import AppButton from '@/components/common/AppButton.vue'
+import StatusBadge from '@/components/common/StatusBadge.vue'
+import ProgressBar from '@/components/common/ProgressBar.vue'
+import { useMissionStore } from '@/stores/mission.js'
+import { STATUS_META } from '@/domain/engine.js'
+
+const store = useMissionStore()
+const consensus = store.consensus
+const statusLabel = (st) => (STATUS_META[st] || { label: '未派发' }).label
+</script>
+
+<style scoped>
+.stage { max-width: 760px; }
+.stage-head { margin-bottom: var(--s4); }
+.stage-title { font-size: var(--fs-25); font-weight: var(--fw-800); color: var(--ink); }
+.stage-sub { margin-top: var(--s2); font-size: var(--fs-13); color: var(--muted); }
+.verified-bar {
+  display: flex; align-items: center; gap: var(--s2);
+  background: var(--ok-bg); color: var(--ok);
+  border: 1px solid var(--ok-line); border-radius: var(--r-md);
+  padding: var(--s3); font-size: var(--fs-13); font-weight: var(--fw-700);
+  margin-bottom: var(--s4);
+}
+.verified-bar svg { width: 18px; height: 18px; }
+.achievement-card {
+  display: flex; align-items: center; gap: var(--s5);
+  background: var(--surface); border: 1px solid var(--line);
+  border-radius: var(--r-md); box-shadow: var(--sh-sm);
+  padding: var(--s4); margin-bottom: var(--s4);
+}
+.ach-left { flex: 0 0 auto; }
+.ach-label { font-size: var(--fs-12); color: var(--muted); }
+.ach-num { font-size: var(--fs-44); font-weight: var(--fw-900); color: var(--accent-strong); line-height: 1.1; }
+.ach-num span { font-size: var(--fs-21); }
+.ach-sub { font-size: var(--fs-11); color: var(--muted); }
+.ach-right { flex: 1 1 auto; min-width: 0; }
+.ach-hint { font-size: var(--fs-11); color: var(--muted); line-height: 1.6; margin-top: var(--s2); }
+.card {
+  background: var(--surface); border: 1px solid var(--line);
+  border-radius: var(--r-md); box-shadow: var(--sh-sm);
+  padding: var(--s4); margin-bottom: var(--s4);
+}
+.card-title { font-size: var(--fs-13); font-weight: var(--fw-700); color: var(--ink); margin-bottom: var(--s3); }
+.compare { margin: 0; }
+.cmp-row {
+  display: grid; grid-template-columns: 84px 1fr; gap: var(--s3);
+  padding: var(--s2) 0; border-bottom: 1px dashed var(--line);
+  font-size: var(--fs-12);
+}
+.cmp-row:last-child { border-bottom: none; }
+.cmp-row dt { color: var(--muted); }
+.cmp-row dd { margin: 0; color: var(--ink-soft); line-height: 1.75; }
+.kv { display: inline-block; background: var(--paper-2); border-radius: 3px; padding: 0 var(--s2); margin: 0 var(--s1) var(--s1) 0; }
+.kv.forbid { display: inline-flex; align-items: center; gap: var(--s1); color: var(--bad); background: var(--bad-bg); }
+.mini { width: 12px; height: 12px; }
+.path { font-size: var(--fs-11); }
+.unfinished { list-style: none; margin: 0; padding: 0; }
+.unfinished li { display: flex; align-items: center; gap: var(--s2); padding: var(--s1) 0; }
+.deliver-list { list-style: none; margin: 0; padding: 0; }
+.deliver-list li { display: flex; align-items: center; gap: var(--s2); padding: var(--s2) 0; border-bottom: 1px dashed var(--line); font-size: var(--fs-12); }
+.deliver-list li:last-child { border-bottom: none; }
+.mark {
+  flex: 0 0 auto; width: 20px; height: 20px; border-radius: var(--r-full);
+  display: inline-flex; align-items: center; justify-content: center;
+  background: var(--bad-bg); color: var(--bad);
+}
+.mark.ok { background: var(--ok-bg); color: var(--ok); }
+.mark svg { width: 12px; height: 12px; }
+.d-name { flex: 1 1 auto; min-width: 0; color: var(--ink); }
+.d-state { flex: 0 0 auto; max-width: 45%; text-align: right; color: var(--muted); font-size: var(--fs-11); }
+.action-row { display: flex; gap: var(--s2); flex-wrap: wrap; }
+@media (max-width: 640px) {
+  .achievement-card { flex-direction: column; align-items: stretch; }
+  .cmp-row { grid-template-columns: 1fr; gap: 2px; }
+  .action-row :deep(.app-btn) { flex: 1 1 100%; }
+  .deliver-list li { flex-wrap: wrap; }
+  .d-state { max-width: 100%; text-align: left; }
+}
+</style>

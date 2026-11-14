@@ -1,0 +1,40 @@
+// ============================================================================
+// element-overrides.scss —— 仅做 --el-* → 自有 token 映射，不定义新色值（design.md §2.4）。
+// 由 main.js import 一次；不引入 !important、不改 Element Plus 源码。
+// ============================================================================
+:root {
+  /* 主色：原型主按钮是墨底而非亮橙；亮橙文字不达 AA */
+  --el-color-primary: var(--ink);
+  --el-color-primary-light-3: var(--ink-soft);
+  --el-color-primary-light-5: var(--muted);
+  --el-color-primary-light-7: var(--line-strong);
+  --el-color-primary-light-8: var(--line);
+  --el-color-primary-light-9: var(--paper-2);
+
+  --el-color-danger: var(--bad);
+  --el-color-warning: var(--warn);
+  --el-color-success: var(--ok);
+
+  --el-bg-color: var(--surface);
+  --el-bg-color-page: var(--paper);
+  --el-fill-color-blank: var(--surface);
+
+  --el-text-color-primary: var(--ink);
+  --el-text-color-regular: var(--ink-soft);
+  --el-text-color-secondary: var(--muted);
+  --el-text-color-placeholder: var(--faint);
+
+  --el-border-color: var(--line-strong);
+  --el-border-color-light: var(--line);
+  --el-border-color-lighter: var(--line);
+
+  --el-border-radius-base: var(--r-sm);
+  --el-border-radius-small: 4px;
+  --el-border-radius-round: var(--r-full);
+
+  --el-font-size-base: var(--fs-14);
+  --el-font-family: var(--sans);
+
+  --el-box-shadow: var(--sh-sm);
+  --el-box-shadow-light: var(--sh-md);
+}

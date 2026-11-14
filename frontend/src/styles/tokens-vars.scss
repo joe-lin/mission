@@ -1,0 +1,36 @@
+// ============================================================================
+// tokens-vars.scss —— 仅 SCSS $* 变量，无 :root、无 CSS 输出。
+// 供 vite.config 的 additionalData 注入（本增量未启用，见 vite.config.js 注释）；
+// 组件统一用 var(--*) 消费运行时值，故本文件当前为“双轨保留”用途，不参与产物。
+// 值与 tokens.scss :root 保持逐值一致，改一处须同步另一处。
+// ============================================================================
+$paper: #FAF8F5;
+$paper-2: #F3EFE9;
+$surface: #FFFFFF;
+$ink: #1C1A17;
+$ink-soft: #4A453E;
+$muted: #6B6359;
+$faint: #7C746A;
+$line: #E9E4DC;
+$line-strong: #DAD3C8;
+$accent: #E4572E;
+$accent-strong: #C2410C;
+$ok: #0F6B5C;
+$warn: #8A5A08;
+$bad: #A6370A;
+
+$s1: 4px;
+$s2: 8px;
+$s3: 12px;
+$s4: 16px;
+$s5: 20px;
+$s6: 24px;
+$s7: 32px;
+$s8: 48px;
+
+$r-sm: 7px;
+$r-md: 10px;
+$r-lg: 14px;
+
+$top-h: 56px;
+$rail-h: 62px;
