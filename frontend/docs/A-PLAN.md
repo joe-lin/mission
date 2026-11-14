@@ -247,7 +247,7 @@ v2 立项前置：技术负责人确认资源口径、补用户研究与指标�
 | F02 | 开发环境代理与生产反代 | `vite.config.js` / 部署配置 | B12 | `/api` proxy + 生产 Nginx 反代与 history fallback（`arch.md:294` 已预留）；`base:'/'` 不变、禁止硬跳路径 | B12 |
 | F03 | D2 刷新对账与状态重组 | `src/stores/mission.js` / `useAutoRunner.js` | B07 | 刷新后从服务端重组状态，不落 `localStorage` 快照；处理异步长任务与浏览器状态机一致性；`reset()` 仍保留 `auto` / `gateManual`；**禁止 token / 状态双写** | B07 |
 | F04 | Gate 2 真实副作用授权 UI 升级 | `C13 GateModal.vue` / `L09` | B09 | 授权前展示 5 行影响信息不变；新增审计编号回显、撤销入口与撤销后状态恢复；`gateDone=false` 仍不得把 `external` 任务标 `done` | B09 |
-| F05 | 事件流接服务端写入 | `src/services/repository.js` / `C15 EventStream.vue` | B09 | `recordEvent` 由 v1 no-op 改为真实写入（`arch.md:253`）；时钟 `09:02` 起每条 +1 分钟的展示口径不变；写失败按 `retryable` 走失败策略 | B09 |
+| F05 | 事件流接服务端写入 | `src/services/repository.js` / `C15 EventStream.vue` / `src/stores/mission.js` | B07（B09 审计为独立范围，见 :799） | `recordEvent` 由 v1 no-op 改为真实写入（`arch.md:253`）；时钟 `09:02` 起每条 +1 分钟的展示口径不变；写失败按 `retryable` 走失败策略· **已落地（2026-11-14）**：`store.pushLogPersist`/`flushLogs` 经 `MissionRepository.appendEvent` 写 B07 端点；createMission 时先把本地草稿事件按序补录后端使 seq 锁步对齐，刷新对账不丢事件 | B07 |
 | F06 | D1 只读议题模板消费 | `L06 Stage01Intake.vue` | B06 | 只拉取模板文本填充四字段与默认角色，**不触发 Agent 执行、不产生副作用**；拉取失败回落 v1 本地 fixture | B06 |
 | F07 | 错误模型与失败三级处置联动 | `src/domain/engine.js` / `C09 TaskRow.vue` | B04 | `retryable` 决定是否走重试 / 改派 / 转人工；`escalated` 终态语义与 FR-07 不变 | B04 |
 | F08 | 契约测试与 V8 事实快照扩展 | `tests/contract.spec.js` / `tests/fixtures.spec.js` | B05、B11 | 前端 fixture ↔ 服务端 seed 逐字比对；14 步自动链、拒绝路径、授权拦截在真实后端下可重放；**拒绝路径日志全文不得出现「发布完成」** | B11 |
@@ -780,7 +780,7 @@ Joe 指令「根据测验结果，重新优化」→ 按**正向优化**处置�
 | **P1** | **B08 执行推进 / 状态回写 / 失败处置（服务端复刻 FR-13）** | B07 | 8 步推进 + 三级失败；`level='external' && gate_done=0` 服务端拦截，只跳过该任务 upd 项 |
 | **P1** | **B09 事件 / 授权审计 / 可撤销（append-only）** | B08 | F04 数据层落地处：`gate_approval` 记录 approve/reject/cancel/reopen/revoke，撤销回写任务状态；落地后 F04 的 `gateAudit` / `revokeGate` 接真实接口 |
 | **P2** | **B12 前后端联调与代理** | B06–B09、F01–F08 | 生产 Nginx 反代 + history fallback（F02 生产部分在此收口）；DoD「14 步自动链真实后端可重放」需 B08/B09 先成 |
-| **P2** | **F05 事件流接服务端写入** | B09 | `recordEvent` 由 no-op 改真实写入；写失败走 retryable 失败策略 |
+| **P2** | **F05 事件流接服务端写入** | B07（B09 审计独立，见 :799） | `recordEvent` 由 no-op 改真实写入；写失败走 retryable 失败策略 · **已落地（2026-11-14）** |
 | **P3** | **F08 契约测试与 V8 事实快照扩展** | B11 | 前端 fixture ↔ 服务端 seed 逐字比对、14 步链真实重放；依赖 B11 schema 护栏 |
 | — | B10 / B13 / F09 | — | 最高风险 / 合规运维 / 合规标注，仍冻结；须单独 ADR + F04 可用性测试前置，不在本轮 |
 
@@ -806,7 +806,7 @@ Joe 指令「后端任务排期」。核对 `backend/` 现状后，对 9.2 节�
 | **P1 并行** | B08 执行推进 | `app/api/v1/execution.py` + `app/services/execution_service.py`；依赖 B07 · **已落地（2026-11-14）** | 服务端复刻 FR-13/BR-13：level='external'&&gate_done=0 只跳过该任务 upd 项、exec_step++ 不阻断、写 warn 日志；STEP7 alt_log_text 条件化 |
 | **P1 并行** | B09 事件/审计/撤销 | `app/api/v1/events.py` + `app/services/audit_service.py`；依赖 B08（数据语义），**可与 B08 并行起步** · **已落地（2026-11-14）** | audit_log only-append（只暴露 INSERT、不写触发器）；撤销回写任务状态与日志；落地后 F04 接真实接口 |
 | **P2 收尾** | B11 行为测试（#99） | 14步链真实重放、FR-13 拦截、audit 禁改禁删、拒绝/Escape 无「发布完成」 · **已落地（2026-11-14）** | 依赖 B08/B09；`backend/tests/test_b08_b09_behavior.py` 4 异步用例全过 |
-| **P2** | F05 事件流真实写入 | 前端 `repository.js` recordEvent → POST /missions/{id}/events（端点 B07 已建）；依赖 B07 | 写失败走 retryable |
+| **P2** | F05 事件流真实写入 | 前端 `repository.js` recordEvent → POST /missions/{id}/events（端点 B07 已建）；依赖 B07 · **已落地（2026-11-14）** | 写失败走 retryable |
 | **P2** | B12 前后端联调 | 生产反代 + CORS + history fallback；14步真实重放 | 依赖 B08/B09 |
 | **P3** | F08 契约测试扩展 | 前端 fixture ↔ seed 逐字比对；依赖 B11 | — |
 | 冻结 | B10/B13/F09 | — | 最高风险/合规，须单独 ADR + F04 可用性测试前置 |

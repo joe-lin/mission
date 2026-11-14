@@ -113,8 +113,11 @@ export const useMissionStore = defineStore('mission', {
       // 1) state 落地（逐字段；clock / events 不在此列，由 store 独占）
       ENGINE_FIELDS.forEach((k) => { this[k] = r.state[k] })
 
-      // 2) logs 统一 stamp 后追加（BR-08：clock 单调递增）
+      // 2) logs 统一 stamp 后追加（BR-08：clock 单调递增）—— 本地即时入列
       r.logs.forEach((l) => this.pushLog(l.kind, l.tx))
+      // F05：已落库则后台按序将本批日志写后端（fire-and-forget，不阻塞 UI；
+      // reset 会清空 missionId，故跳过以免把重置日志写进旧议题）
+      if (this.missionId != null && action !== 'reset') this.flushLogs(r.logs)
 
       // 3) 重放：事件流清空 + 时钟归位 + 09:02 初始 log（FR-11）
       if (action === 'reset') {
@@ -147,7 +150,37 @@ export const useMissionStore = defineStore('mission', {
     // —— 展示层辅助 ——
     pushLog(kind, tx) {
       this.clock += 1
-      this.events.push(stamp(this.events.length + 1, this.clock, kind, tx))
+      const ev = stamp(this.events.length + 1, this.clock, kind, tx)
+      this.events.push(ev)
+      return ev
+    },
+    // F05：单条事件落库（后端为事实源）。本地先即时入列，再写后端，
+    // 成功回写后端权威 seq，保证刷新对账不丢事件。写失败走 retryable 提示，不阻断状态机。
+    async pushLogPersist(kind, tx) {
+      const ev = this.pushLog(kind, tx)
+      if (this.missionId == null) return ev
+      try {
+        const saved = await MissionRepository.appendEvent(this.missionId, { tm: ev.tm, kind, tx })
+        ev.seq = saved.seq
+      } catch (e) {
+        this.showToast(`事件未保存：${e.message}`)
+      }
+      return ev
+    },
+    // F05：将一批日志按序写后端（与本地入列解耦，避免每个事件等网络才上屏）。
+    // 仅回写 seq，不改变本地展示顺序。
+    async flushLogs(logs) {
+      for (let i = 0; i < logs.length; i++) {
+        const l = logs[i]
+        const ev = this.events[this.events.length - logs.length + i]
+        if (!ev) continue
+        try {
+          const saved = await MissionRepository.appendEvent(this.missionId, { tm: ev.tm, kind: l.kind, tx: l.tx })
+          ev.seq = saved.seq
+        } catch (e) {
+          this.showToast(`事件未保存：${e.message}`)
+        }
+      }
     },
     showToast(text) {
       this.toastSeq += 1
@@ -210,11 +243,16 @@ export const useMissionStore = defineStore('mission', {
         this.mission = m
         this.recoveryStatus = 'ready'
         this.syncMissionUrl(m.id) // F03：议题 id 写入 URL，刷新后可复原（不落 localStorage 快照）
-        this.pushLog('ok', `议题已创建 #${m.id}（version ${m.version}）`)
-        const tm = stamp(0, this.clock, 'ok', '').tm
-        await MissionRepository.appendEvent(m.id, {
-          tm, kind: 'ok', tx: `议题创建 · ${this.topicAbbr}`
-        })
+        // F05：创建前已产生的本地草稿事件按序补录后端，使后端 seq 与本地锁步对齐，
+        // 之后所有事件经 pushLogPersist / flushLogs 持续写入。
+        for (const ev of this.events) {
+          try {
+            await MissionRepository.appendEvent(m.id, { tm: ev.tm, kind: ev.kind, tx: ev.tx })
+          } catch (e) {
+            this.showToast(`历史事件未全部保存：${e.message}`)
+          }
+        }
+        await this.pushLogPersist('ok', `议题已创建 #${m.id}（version ${m.version}）`)
         await this.reconcile(m.id)
         return m
       } catch (e) {
