@@ -39,11 +39,12 @@
       <AppButton
         variant="accent"
         :disabled="advanceDisabled"
+        :loading="advanceLoading"
         @click="emit('advance')"
       >{{ advanceLabel }}</AppButton>
       <AppButton
         variant="primary"
-        :disabled="!allSettled || verified"
+        :disabled="!allSettled || verified || deliberationPending"
         @click="emit('to-deliver')"
       >进入结果交付</AppButton>
     </div>
@@ -69,7 +70,9 @@ const props = defineProps({
   gateOpen: { type: Boolean, default: false },
   gateDone: { type: Boolean, default: false },
   verified: { type: Boolean, default: false },
-  masterStatus: { type: String, default: '编排执行中' }
+  masterStatus: { type: String, default: '编排执行中' },
+  advanceLoading: { type: Boolean, default: false },
+  deliberationPending: { type: Boolean, default: false }
 })
 const emit = defineEmits(['advance', 'to-deliver'])
 
@@ -78,8 +81,11 @@ const stepLabel = computed(() =>
   `${Math.min(props.execStep + 1, props.execTotal)} / ${props.execTotal}`
 )
 const execFinished = computed(() => props.execStep >= props.execTotal)
-const advanceDisabled = computed(() => props.gateOpen || execFinished.value || props.verified)
+const advanceDisabled = computed(() =>
+  props.gateOpen || execFinished.value || props.verified || props.deliberationPending
+)
 const advanceLabel = computed(() => {
+  if (props.deliberationPending) return '等待专家议事'
   if (props.gateOpen) return '等待审批'
   if (execFinished.value) return '执行已完成'
   return '推进执行'

@@ -5,7 +5,10 @@
 """
 from __future__ import annotations
 
-from sqlalchemy import select
+import json
+from datetime import datetime, timezone
+
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.audit_log import AuditLog
@@ -54,3 +57,110 @@ async def list_gate_approvals(session: AsyncSession, mission_id: int) -> list[Ga
         .order_by(GateApproval.decided_at)
     )
     return list((await session.execute(stmt)).scalars().all())
+
+
+def _payload(row: AuditLog) -> dict:
+    raw = row.after_json
+    if isinstance(raw, dict):
+        return raw
+    try:
+        value = json.loads(raw or "{}")
+    except (ValueError, TypeError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+async def list_flow_summaries(
+    session: AsyncSession, mission_ids: list[int]
+) -> dict[int, dict]:
+    """批量取每个议题最近一轮 Flow 的状态与验收结论（历史列表只读查询）。
+
+    按审计 id 升序归并，同一议题后来的行覆盖先前的行；只读、不新增表。
+    """
+    if not mission_ids:
+        return {}
+    rows = (await session.execute(
+        select(AuditLog).where(
+            AuditLog.mission_id.in_(mission_ids),
+            AuditLog.target_type == "mission_flow",
+            AuditLog.action.in_(("mission_flow_completed", "mission_flow_verdict")),
+        ).order_by(AuditLog.id)
+    )).scalars().all()
+    out: dict[int, dict] = {}
+    for r in rows:
+        p = _payload(r)
+        d = out.setdefault(r.mission_id, {})
+        if r.action == "mission_flow_completed":
+            d.update({
+                "flow_id": str(p.get("flow_id") or ""),
+                "flow_status": str(p.get("status") or ""),
+                "steps_done": p.get("steps_done", 0),
+            })
+        else:
+            d.update({
+                "verdict_status": str(p.get("status") or ""),
+                "verdict_summary": str(p.get("summary") or ""),
+            })
+    return out
+
+
+async def set_mission_archived(
+    session: AsyncSession, mission_id: int, *, archived: bool,
+    actor_ref: str = "", request_id: str = "",
+) -> AuditLog:
+    """议题逻辑删除：只追加一条生命周期审计行，绝不改删历史行。"""
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    return await insert_audit(session, {
+        "mission_id": mission_id,
+        "action": "mission_archived" if archived else "mission_unarchived",
+        "target_type": "mission_lifecycle",
+        "target_id": str(mission_id),
+        "occurred_at": now,
+        "before_json": json.dumps(
+            {"archived": not archived}, ensure_ascii=False
+        ),
+        "after_json": json.dumps(
+            {"mission_id": mission_id, "archived": archived, "at": now},
+            ensure_ascii=False,
+        ),
+        "actor_ref": actor_ref,
+        "request_id": request_id,
+    })
+
+
+async def mission_audit_count(session: AsyncSession, mission_id: int) -> int:
+    return int((await session.execute(
+        select(func.count(AuditLog.id)).where(AuditLog.mission_id == mission_id)
+    )).scalar_one())
+
+
+async def mission_gate_count(session: AsyncSession, mission_id: int) -> int:
+    return int((await session.execute(
+        select(func.count(GateApproval.id)).where(GateApproval.mission_id == mission_id)
+    )).scalar_one())
+
+
+async def missions_with_history(session: AsyncSession) -> set[int]:
+    """有审计或闸门决策记录的议题 id：这些议题不可物理删除。"""
+    audit_ids = (await session.execute(
+        select(AuditLog.mission_id).where(AuditLog.mission_id.isnot(None)).distinct()
+    )).scalars().all()
+    gate_ids = (await session.execute(
+        select(GateApproval.mission_id).distinct()
+    )).scalars().all()
+    return {int(x) for x in [*audit_ids, *gate_ids] if x is not None}
+
+
+async def archived_mission_ids(session: AsyncSession) -> set[int]:
+    """按审计流水归并出当前已归档的议题 id（后行覆盖前行）。"""
+    rows = (await session.execute(
+        select(AuditLog).where(
+            AuditLog.target_type == "mission_lifecycle",
+            AuditLog.action.in_(("mission_archived", "mission_unarchived")),
+        ).order_by(AuditLog.id)
+    )).scalars().all()
+    state: dict[int, bool] = {}
+    for r in rows:
+        if r.mission_id is not None:
+            state[int(r.mission_id)] = r.action == "mission_archived"
+    return {mid for mid, archived in state.items() if archived}

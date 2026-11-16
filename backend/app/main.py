@@ -16,7 +16,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
-from app.api.v1 import mission, templates, execution, events
+from app.api.v1 import (
+    mission, templates, execution, events, agent_runs, deliberation, mission_flow,
+)
 from app.core.errors import AppError
 from app.core.logging import RequestIDMiddleware, get_logger
 from app.core.responses import success
@@ -24,6 +26,28 @@ from app.core.responses import success
 logger = get_logger()
 
 app = FastAPI(title="mission v2 API", version="0.9.0")
+
+
+# ④ C（2026-11-15 Joe 拍板）：启动期 key 存在性校验——只登记布尔，绝不写密钥值。
+# 非致命：key 缺失不阻断服务启动（毒丸式 fail-fast 归 ① C 的 AGENT_RUN_TOKEN），
+# 缺项以告警形式记录，live 调用仍由 guard + 显式授权 + 总闸三道门控制。
+try:
+    from agent.llm import key_ledger as _key_ledger
+
+    _presence = _key_ledger.check_key_presence()
+    logger.info(
+        json.dumps(
+            {
+                "level": "info",
+                "event": "key_presence_check",
+                "keys": _presence["keys"],
+                "all_configured": _presence["all_configured"],
+            },
+            ensure_ascii=False,
+        )
+    )
+except Exception:  # noqa: BLE001 - 校验本身不得阻断启动
+    logger.warning("key_presence_check 未能完成（不影响启动）")
 
 # CORS：显式来源，禁用通配符（生产安全底线）。
 _allowed = [
@@ -46,6 +70,9 @@ app.include_router(templates.router, prefix="/api/v1")
 app.include_router(mission.router, prefix="/api/v1")
 app.include_router(execution.router, prefix="/api/v1")
 app.include_router(events.router, prefix="/api/v1")
+app.include_router(agent_runs.router, prefix="/api/v1")
+app.include_router(deliberation.router, prefix="/api/v1")
+app.include_router(mission_flow.router, prefix="/api/v1")
 
 
 @app.get("/health")

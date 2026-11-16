@@ -31,6 +31,8 @@ import { PLAN_SEED } from '@/domain/fixtures.js'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const SRC = path.join(ROOT, 'src')
+// PRD/设计/架构/评审基线已由 frontend/docs/ 迁至仓库根 docs/（2026-11-16）。
+const DOCS = path.join(ROOT, '..', 'docs')
 const read = (p) => fs.readFileSync(p, 'utf8')
 const teleportStub = { global: { stubs: { teleport: true } } }
 
@@ -61,7 +63,7 @@ describe('V3① · 21 个 .vue 文件集合与 3.0.1 映射（无孤儿）', () 
   })
 
   it('与 design.md 3.0.1 映射表集合相等、无孤儿、无缺失', () => {
-    const design = read(path.join(ROOT, 'docs/design.md'))
+    const design = read(path.join(DOCS, 'design.md'))
     const rows = design.split('\n').filter((l) => /^\|\s*`(?:App\.vue|components\/)/.test(l))
     const expected = rows.map((l) => l.split('|')[1].trim().replace(/^`|`$/g, '').trim())
     const actual = walk(SRC)
@@ -71,7 +73,7 @@ describe('V3① · 21 个 .vue 文件集合与 3.0.1 映射（无孤儿）', () 
   })
 
   it('C01–C15 在 3.0.1 第 3 列各恰有 1 个宿主', () => {
-    const design = read(path.join(ROOT, 'docs/design.md'))
+    const design = read(path.join(DOCS, 'design.md'))
     const rows = design.split('\n').filter((l) => /^\|\s*`(?:App\.vue|components\/)/.test(l))
     const count = {}
     for (const l of rows) {
@@ -85,7 +87,7 @@ describe('V3① · 21 个 .vue 文件集合与 3.0.1 映射（无孤儿）', () 
   })
 
   it('3.0.1 五态列 21 行均以「容器 N/A + 原因」开头（v0.6 统一格式）', () => {
-    const design = read(path.join(ROOT, 'docs/design.md'))
+    const design = read(path.join(DOCS, 'design.md'))
     const rows = design.split('\n').filter((l) => /^\|\s*`(?:App\.vue|components\/)/.test(l))
     expect(rows).toHaveLength(21)
     rows.forEach((l) => expect(l.split('|')[4]).toContain('容器 `N/A + 原因`'))
@@ -496,5 +498,426 @@ describe('L06 · Stage01Intake 内嵌 C03/C05/C06 渲染与 FR-12 例外', () =>
     expect(store.topic).toBe('T 主题')
     expect(store.budget).toBe('¥10')
     expect(store.roles).toEqual(['pm', 'eng'])
+  })
+})
+
+
+// ============================================================================
+// D4 议事 loading 标识 + 响应性回归（Stage02Deliberation）
+//
+// 判据：
+//   · loading 态渲染醒目状态块（.loading-box + spinner 文案），无需刷新页面；
+//   · store 切 dynamic/ready 后组件自动更新——回归护栏：getter 取值曾被
+//     `const discussion = store.discussion` 固化，导致完成后只能手动刷新才显示。
+// ============================================================================
+import { nextTick as _nextTick } from 'vue'
+
+describe('D4 · Stage02 议事 loading 与响应性', () => {
+  const mountStage02 = async () => {
+    const { default: Stage02Deliberation } = await import('@/components/stages/Stage02Deliberation.vue')
+    return mount(Stage02Deliberation)
+  }
+
+  it('loading 态渲染醒目 loading 块（spinner + 进度文案）', async () => {
+    const s = useMissionStore()
+    s.deliberationStatus = 'loading'
+    const w = await mountStage02()
+    const box = w.find('.loading-box')
+    expect(box.exists()).toBe(true)
+    expect(box.find('.spinner').exists()).toBe(true)
+    expect(box.text()).toContain('正在逐角色调用真实接口生成议事')
+    expect(box.attributes('role')).toBe('status') // aria-live：屏幕阅读器可感知
+  })
+
+  it('loading 完成切 dynamic 后自动更新，无需刷新页面（响应性回归）', async () => {
+    const s = useMissionStore()
+    s.deliberationStatus = 'loading'
+    const w = await mountStage02()
+    expect(w.find('.loading-box').exists()).toBe(true)
+    // 挂载瞬间记录 fixture 基线首条发言，随后切 dynamic
+    const baselineTx = w.find('.speech .tx').text()
+    s.dynamicDiscussion = [
+      { tm: '10:00', at: '2026-11-15T06:00:00Z', role: 'pm', stance: 'support', tx: '动态议事发言·响应性验证' },
+      { tm: '10:03', role: 'eng', stance: 'cond', tx: '第二条动态发言' }
+    ]
+    s.dynamicConsensus = { tx: '动态共识文本·响应性验证', meta: { roles: 2, degree: '86%', rounds: 1 } }
+    s.deliberationSource = 'dynamic'
+    s.deliberationStatus = 'ready'
+    await _nextTick()
+    expect(w.find('.loading-box').exists()).toBe(false)
+    expect(w.text()).toContain('动态议事发言·响应性验证')
+    expect(w.text()).toContain('动态共识文本·响应性验证')
+    // 基线文本被动态内容替换（不再渲染旧的 fixture 逐字内容）
+    expect(w.text()).not.toContain(baselineTx)
+  })
+
+  it('非 loading 态不渲染 loading 块（fixture 基线默认态）', async () => {
+    const s = useMissionStore()
+    s.deliberationStatus = 'idle'
+    const w = await mountStage02()
+    expect(w.find('.loading-box').exists()).toBe(false)
+    expect(w.find('.speech').exists()).toBe(true) // 基线发言正常渲染
+  })
+})
+
+// 服务端驱动推进：/advance 在途时「推进执行」按钮显示 loading 并禁用。
+describe('D4 · OrchestratorHeader 推进按钮 loading', () => {
+  it('advanceLoading=true → 按钮 is-loading / 禁用 / spinner；false 时可点击', async () => {
+    const { default: OrchestratorHeader } = await import('@/components/exec/OrchestratorHeader.vue')
+    const busy = mount(OrchestratorHeader, {
+      props: { execStep: 1, advanceLoading: true }
+    })
+    const b = btn(busy)
+    expect(b.classes()).toContain('is-loading')
+    expect(b.attributes('disabled')).toBeDefined()
+    expect(busy.find('.spinner').exists()).toBe(true)
+
+    const idle = mount(OrchestratorHeader, {
+      props: { execStep: 1, advanceLoading: false }
+    })
+    await btn(idle).trigger('click')
+    expect(idle.emitted('advance')).toHaveLength(1)
+  })
+})
+
+// 专家议事生成中：后续步骤执行按钮置灰（UI 层）
+describe('D4 · 议事生成中后续步骤置灰', () => {
+  it('StageRail：阶段 3–5 置灰且 locked，当前阶段与 1–2 保持可达', async () => {
+    const { default: StageRail } = await import('@/components/layout/StageRail.vue')
+    const s = useMissionStore()
+    s.stage = 2
+    s.maxStage = 5 // 已全部解锁（刷新复原场景）
+    s.deliberationStatus = 'loading'
+    const w = mount(StageRail)
+    const tabs = w.findAll('button.stage-tab')
+    expect(tabs).toHaveLength(5)
+    expect(tabs[0].attributes('disabled')).toBeUndefined()
+    expect(tabs[1].attributes('disabled')).toBeUndefined()
+    expect(tabs[2].attributes('disabled')).toBeDefined()
+    expect(tabs[3].attributes('disabled')).toBeDefined()
+    expect(tabs[4].attributes('disabled')).toBeDefined()
+    expect(tabs[2].classes()).toContain('is-locked')
+    // 完成后恢复
+    s.deliberationStatus = 'ready'
+    await nextTick()
+    expect(w.findAll('button.stage-tab')[2].attributes('disabled')).toBeUndefined()
+  })
+
+  it('ModeBar：议事生成中一键运行禁用且提示「议事生成中」', async () => {
+    const { default: ModeBar } = await import('@/components/layout/ModeBar.vue')
+    const s = useMissionStore()
+    s.auto = true
+    s.deliberationStatus = 'loading'
+    const w = mount(ModeBar)
+    expect(btn(w).attributes('disabled')).toBeDefined()
+    expect(w.text()).toContain('议事生成中')
+    s.deliberationStatus = 'ready'
+    await nextTick()
+    expect(btn(w).attributes('disabled')).toBeUndefined()
+  })
+
+  it('Stage02：议事生成中「编译为执行计划」禁用', async () => {
+    const { default: Stage02 } = await import('@/components/stages/Stage02Deliberation.vue')
+    const s = useMissionStore()
+    s.deliberationStatus = 'loading'
+    const w = mount(Stage02)
+    expect(btn(w).attributes('disabled')).toBeDefined()
+    s.deliberationStatus = 'ready'
+    await nextTick()
+    expect(btn(w).attributes('disabled')).toBeUndefined()
+  })
+
+  it('OrchestratorHeader：议事生成中推进执行/进入结果交付均禁用', async () => {
+    const { default: Header } = await import('@/components/exec/OrchestratorHeader.vue')
+    const w = mount(Header, {
+      props: { execStep: 1, allSettled: true, deliberationPending: true }
+    })
+    const bs = w.findAll('button.app-btn')
+    expect(bs[0].attributes('disabled')).toBeDefined()
+    expect(bs[1].attributes('disabled')).toBeDefined()
+    expect(w.text()).toContain('等待专家议事')
+  })
+})
+
+// 5 步编排面板（内联于 App.vue，不新增 .vue 文件）
+describe('5 步编排 · 面板渲染', () => {
+  it('flowPanelOpen 时展示 5 步、模式切换与最终报告', async () => {
+    const { default: App } = await import('@/App.vue')
+    const s = useMissionStore()
+    s.missionId = 10
+    s.flowPanelOpen = true
+    s.flowStatus = 'ready'
+    s.flowSteps = [1, 2, 3, 4, 5].map((n) => ({
+      step_no: n, name: `S${n}`, artifact: { step: n }, run_ids: []
+    }))
+    s.flowFinalReport = { status: 'PASS', summary: '全部达标', issues: [] }
+    const w = mount(App, teleportStub)
+    expect(w.find('.flow-panel').exists()).toBe(true)
+    expect(w.findAll('.flow-step')).toHaveLength(5)
+    expect(w.findAll('.flow-step.is-done')).toHaveLength(5)
+    expect(w.text()).toContain('最终交付报告')
+    expect(w.text()).toContain('全部达标')
+    expect(w.text()).toContain('收起编排') // 展开态入口按钮文案
+    w.unmount()
+  })
+
+  it('产物按语义渲染而非 JSON 直陈（目标/竞品/任务表/状态）', async () => {
+    const { default: App } = await import('@/App.vue')
+    const s = useMissionStore()
+    s.missionId = 10
+    s.flowPanelOpen = true
+    s.flowStatus = 'ready'
+    s.flowSteps = [
+      {
+        step_no: 1, name: 'S1', run_ids: [],
+        artifact: { topic: '「小ai导购」上线前准备', goals: ['完成竞品调研'], constraints: ['需在上线前完成'] }
+      },
+      {
+        step_no: 2, name: 'S2', run_ids: [],
+        artifact: {
+          research: { competitors: ['淘宝问问', '京东言犀'], market_gap: '缺中立比价', recommendations: ['聚焦 3C'] },
+          compliance: { risk_items: ['爬取评论有合规风险'], passed: false, fix_suggestions: ['只用公开渠道'] },
+          tech: '## 总体结论\n整体可行\n\n| 模块 | 可行性 |\n|---|---|\n| 对话引擎 | 高 |'
+        }
+      },
+      {
+        step_no: 3, name: 'S3', run_ids: [],
+        artifact: {
+          tasks: [{ code: 'T01', title: '定位品类', deps: [] }, { code: 'T03', title: '数据源接入', deps: ['T01'] }],
+          deadline: '上线前', owner: '项目组'
+        }
+      },
+      {
+        step_no: 4, name: 'S4', run_ids: [],
+        artifact: {
+          execution_result: '共 2 项任务',
+          tasks: [{ code: 'T01', title: '定位品类', status: 'done', answer: '已定 3C' }],
+          summary: { total: 2, done: 1, failed: 0, blocked: 1 }
+        }
+      },
+      {
+        step_no: 5, name: 'S5', run_ids: [],
+        artifact: { status: 'PASS', summary: '全部达标', issues: [] }
+      }
+    ]
+    const w = mount(App, teleportStub)
+    // ① 约束：目标/约束渲染为标签，不是 JSON 字符串
+    expect(w.find('.flow-view-topic').text()).toContain('小ai导购')
+    expect(w.findAll('.flow-view-tags .tag').length).toBeGreaterThanOrEqual(2)
+    // ② 议事：竞品逐条列出 + 合规未通过徽章 + 表格渲染为 table
+    const html = w.html()
+    expect(html).toContain('竞品调研')
+    expect(html).toContain('淘宝问问')
+    expect(html).toContain('市场空白')
+    expect(html).toContain('未通过')
+    expect(w.findAll('.flow-view-table').length).toBeGreaterThanOrEqual(1)
+    // ③ 计划：任务表含代号与依赖
+    expect(html).toContain('T03')
+    expect(html).toContain('数据源接入')
+    expect(html).toContain('负责人')
+    // ④ 派发：统计徽章 + 任务状态
+    expect(html).toContain('完成 1')
+    expect(html).toContain('阻塞 1')
+    expect(html).toContain('已定 3C')
+    // ⑤ 验收：PASS 徽章
+    expect(html).toContain('PASS')
+    // 全局：不再出现 JSON 直陈的痕迹
+    expect(html).not.toContain('&quot;competitors&quot;')
+    expect(html).not.toContain('&quot;market_gap&quot;')
+    w.unmount()
+  })
+
+  it('子任务交付：默认折叠 + 展开为结构化 markdown（加粗/标题/列表）', async () => {
+    const { default: App } = await import('@/App.vue')
+    const s = useMissionStore()
+    s.missionId = 10
+    s.flowPanelOpen = true
+    s.flowStatus = 'ready'
+    const answer = [
+      '# T1 交付: 竞品数据源白名单（公开渠道/授权API）',
+      '',
+      '--- ## 一、交付物',
+      '',
+      '1. 竞品调研合规覆盖 ✅ **状态**：基础包已就位',
+      '',
+      '## 二、验收口径',
+      '',
+      '**结论**：本 Agent 为只读分析。'
+    ].join('\n')
+    s.flowSteps = [{
+      step_no: 4, name: 'S4', run_ids: [],
+      artifact: {
+        execution_result: '共 1 项任务',
+        tasks: [{ code: 'T1', title: '数据源授权申请', status: 'done', answer, wave: 1 }],
+        summary: { total: 1, done: 1, failed: 0, blocked: 0 }
+      }
+    }]
+    const w = mount(App, teleportStub)
+    // 默认折叠：details 存在且未 open
+    const box = w.find('.flow-view-task-box')
+    expect(box.exists()).toBe(true)
+    expect(box.attributes('open')).toBeUndefined()
+    // 折叠态只显示摘要：固定前缀已剥离、不出现 markdown 原文标记
+    const head = w.find('.flow-view-task-head')
+    expect(head.text()).toContain('竞品数据源白名单（公开渠道/授权API）')
+    expect(head.text()).not.toContain('交付')
+    expect(head.text()).not.toContain('**')
+    // 展开态正文不再重复摘要那一行
+    expect(w.find('.flow-view-md').text()).not.toContain('T1 交付')
+    // 展开态内容已渲染为结构化 DOM（不是一坨纯文本）
+    const md = w.find('.flow-view-md')
+    expect(md.exists()).toBe(true)
+    expect(md.findAll('.flow-view-md-h').length).toBeGreaterThanOrEqual(2)
+    expect(md.findAll('.flow-view-md-list').length).toBeGreaterThanOrEqual(1)
+    expect(md.findAll('.is-bold').length).toBeGreaterThanOrEqual(1)
+    expect(md.find('.flow-view-md-hr').exists()).toBe(true)
+    w.unmount()
+  })
+
+  it('失败子任务：显示人话原因 + 提供任务级重跑入口', async () => {
+    const { default: App } = await import('@/App.vue')
+    const s = useMissionStore()
+    s.missionId = 10
+    s.flowPanelOpen = true
+    s.flowStatus = 'ready'
+    s.flowSteps = [{
+      step_no: 4, name: 'S4', run_ids: [],
+      artifact: {
+        execution_result: '共 2 项任务',
+        tasks: [
+          { code: 'T07', title: 'MVP 开发', status: 'done', answer: '已交付' },
+          { code: 'T08', title: '第三方价格数据接入', status: 'failed', reason: 'execution_not_expired' }
+        ],
+        summary: { total: 2, done: 1, failed: 1, blocked: 0 }
+      }
+    }]
+    const w = mount(App, teleportStub)
+    // 失败原因是人话，不再是裸校验名
+    expect(w.find('.flow-view-hint').text()).toContain('票据已过期')
+    expect(w.text()).not.toContain('execution_not_expired')
+    // 失败任务有重跑按钮，已完成任务没有
+    const retryBtns = w.findAll('.flow-view-task-retry')
+    expect(retryBtns).toHaveLength(1)
+    w.unmount()
+  })
+
+  it('未落库时运行按钮禁用并提示', async () => {
+    const { default: App } = await import('@/App.vue')
+    const s = useMissionStore()
+    s.missionId = null
+    s.flowPanelOpen = true
+    const w = mount(App, teleportStub)
+    const runBtn = w.findAll('.flow-panel button.app-btn')[0]
+    expect(runBtn.attributes('disabled')).toBeDefined()
+    expect(w.text()).toContain('议题尚未落库')
+    w.unmount()
+  })
+
+  it('已落库但无编排产物：显示空态提示，不展示旧议题内容', async () => {
+    const { default: App } = await import('@/App.vue')
+    const s = useMissionStore()
+    s.missionId = 7
+    s.flowPanelOpen = true
+    s.flowStatus = 'idle'
+    s.flowSteps = []
+    s.flowFinalReport = null
+    const w = mount(App, teleportStub)
+    expect(w.find('.flow-empty').exists()).toBe(true)
+    expect(w.text()).toContain('尚无 5 步编排产物')
+    w.unmount()
+  })
+})
+
+// 顶栏独立 Tab · 历史提案（内联于 App.vue，不新增 .vue 文件）
+describe('顶栏历史提案 Tab · 渲染', () => {
+  it('两个 Tab 互斥切换：历史态隐藏五阶段轨道与工作台', async () => {
+    const { default: App } = await import('@/App.vue')
+    const s = useMissionStore()
+    s.historyItems = [{
+      id: 21, topic: '小ai导购上线前准备', stage: 5, max_stage: 5,
+      verified: 1, created_at: '2026-11-16 02:25:34',
+      flow_id: 'f21', flow_status: 'completed',
+      verdict_status: 'PASS', verdict_summary: '竞品调研已完成，11 项任务全部交付',
+      steps_done: 5
+    }]
+    s.historyTotal = 1
+    const w = mount(App, teleportStub)
+    const tabs = w.findAll('.view-tab')
+    expect(tabs).toHaveLength(2)
+    expect(tabs[0].text()).toBe('当前议题')
+    expect(tabs[1].text()).toBe('历史提案')
+    expect(w.find('.history-view').exists()).toBe(false)
+
+    await tabs[1].trigger('click')
+    await nextTick()
+    expect(w.find('.history-view').exists()).toBe(true)
+    expect(w.find('.rail-row').exists()).toBe(false)
+    expect(w.find('.workbench').exists()).toBe(false)
+    expect(w.text()).toContain('小ai导购上线前准备')
+    expect(w.text()).toContain('验收通过')
+    expect(w.text()).toContain('竞品调研已完成')
+    expect(w.text()).toContain('#21')
+    // 每行必须有可点的详情入口（长摘要不得把操作区挤出视口）
+    const actions = w.find('.history-actions')
+    expect(actions.exists()).toBe(true)
+    expect(actions.text()).toContain('查看结论')
+    expect(actions.text()).toContain('打开议题')
+    expect(actions.find('.history-delete').text()).toBe('删除')
+
+    await tabs[0].trigger('click')
+    await nextTick()
+    expect(w.find('.history-view').exists()).toBe(false)
+    expect(w.find('.rail-row').exists()).toBe(true)
+    w.unmount()
+  })
+
+  it('展开历史轮次可看到每轮当时结论与 issues，而非 JSON 直陈', async () => {
+    const { default: App } = await import('@/App.vue')
+    const s = useMissionStore()
+    s.topView = 'history'
+    s.historyItems = [{
+      id: 21, topic: '历史提案', verdict_status: 'PASS', verdict_summary: '本轮全部达标'
+    }]
+    s.historyRounds[21] = {
+      source: 'audit', mission_id: 21, total: 2,
+      flows: [
+        {
+          flow_id: 'f2', mode: 'live', status: 'completed',
+          started_at: '2026-11-16 02:25:34', completed_at: '2026-11-16 02:40:10',
+          steps_done: 5,
+          verdict: { status: 'PASS', summary: '第二轮达标', issues: ['缺少合规复核佐证'] },
+          final_report: { status: 'PASS', summary: '第二轮达标', issues: [] }
+        },
+        {
+          flow_id: 'f1', mode: 'dry_run', status: 'completed',
+          started_at: '2026-11-15 18:00:00', completed_at: '', steps_done: 5,
+          verdict: { status: 'PENDING', summary: '第一轮演练', issues: [] },
+          final_report: { status: 'PENDING', summary: '第一轮演练', issues: [] }
+        }
+      ]
+    }
+    const w = mount(App, teleportStub)
+    expect(w.findAll('.history-round')).toHaveLength(0)
+    const actionBtns = w.findAll('.history-actions button.app-btn')
+    expect(actionBtns).toHaveLength(2)
+    await actionBtns[0].trigger('click')
+    await nextTick()
+    const rounds = w.findAll('.history-round')
+    expect(rounds).toHaveLength(2)
+    expect(rounds[0].find('.history-round-no').text()).toContain('第 2 轮')
+    expect(rounds[0].find('.history-round-latest').exists()).toBe(true)
+    expect(rounds[0].text()).toContain('验收通过')
+    expect(rounds[0].text()).toContain('第二轮达标')
+    expect(rounds[0].find('.history-round-issues-title').text()).toContain('遗留问题 1 项')
+    expect(rounds[0].text()).toContain('缺少合规复核佐证')
+    // flow_id 不再占据头部主视觉：默认折叠在「技术标识」里
+    const meta = rounds[0].find('.history-round-meta')
+    expect(meta.exists()).toBe(true)
+    expect(meta.attributes('open')).toBeUndefined()
+    expect(meta.text()).toContain('f2')
+    expect(rounds[1].text()).toContain('演练结论')
+    expect(rounds[1].text()).toContain('第一轮演练')
+    expect(w.html()).not.toContain('&quot;status&quot;')
+    w.unmount()
   })
 })

@@ -36,11 +36,17 @@
     <AppButton
       variant="accent"
       size="sm"
-      :disabled="!store.auto || store.verified || runDisabled"
+      :disabled="!store.auto || store.verified || runDisabled || store.deliberationPending"
       @click="store.dispatch('auto-run')"
     >
       <svg class="mini"><use :href="runIcon" /></svg>{{ runLabel }}
     </AppButton>
+
+    <AppButton
+      variant="ghost"
+      size="sm"
+      @click="store.toggleFlowPanel()"
+    >{{ store.flowPanelOpen ? '收起编排' : '5 步编排' }}</AppButton>
   </div>
 </template>
 
@@ -67,6 +73,7 @@ const progressText = computed(() => {
 const gateHolding = computed(() => store.gateOpen && !store.gateDone)
 const runDisabled = computed(() => gateHolding.value)
 const runLabel = computed(() => {
+  if (store.deliberationPending) return '议事生成中'
   if (gateHolding.value) return '等待人工授权'
   if (store.autoRunning) return '暂停自动运行'
   if (store.auto && store.autoSteps > 0) return '续跑'

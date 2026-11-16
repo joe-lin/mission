@@ -74,3 +74,77 @@ describe('F01 · HttpBackendAdapter 信封与错误模型', () => {
     expect(urlSeen).toContain('/missions/5/events')
   })
 })
+
+// 5 步 Agent 编排：repository 契约（票据透传 + 刷新复原读回）
+describe('F01 · Mission Flow 端点契约', () => {
+  const ok = (data) => ({ ok: true, status: 200, json: async () => ({ code: 0, data, message: 'ok' }) })
+
+  it('runMissionFlow POST /missions/{id}/flow 透传执行票据（真派发）', async () => {
+    const spy = vi.fn(async () => ok({ status: 'completed', steps_done: 5, steps: [], flow_id: 'f1' }))
+    fakeFetch(spy)
+    const out = await MissionRepository.runMissionFlow(10, {
+      approvalRef: 'delib-abc', executionApprovalRef: 'exec-xyz',
+      mode: 'live', topic: 'AI 选品助手'
+    })
+    expect(out.status).toBe('completed')
+    const [url, opts] = spy.mock.calls[0]
+    expect(url).toContain('/missions/10/flow')
+    expect(opts.method).toBe('POST')
+    expect(JSON.parse(opts.body)).toEqual({
+      approval_ref: 'delib-abc', execution_approval_ref: 'exec-xyz',
+      mode: 'live', topic: 'AI 选品助手',
+      resume: false, flow_id: '', restart_from: 0, retry_tasks: []
+    })
+  })
+
+  it('getMissionFlow GET 读回产物；异常信封回落 none', async () => {
+    fakeFetch(async () => ok({ source: 'audit', flow_id: 'f1', status: 'completed', steps: [{ step_no: 1 }] }))
+    const r = await MissionRepository.getMissionFlow(10)
+    expect(r.source).toBe('audit')
+    expect(r.steps).toHaveLength(1)
+
+    fakeFetch(async () => ok(null))
+    const none = await MissionRepository.getMissionFlow(10)
+    expect(none).toEqual({ source: 'none', flow_id: '', status: '', steps: [], final_report: null })
+  })
+})
+
+// 历史提案：顶栏独立 Tab 依赖的两个只读端点
+describe('F01 · 历史提案只读端点契约', () => {
+  const ok = (data) => ({ ok: true, status: 200, json: async () => ({ code: 0, data, message: 'ok' }) })
+
+  it('listMissions 分页参数入 query，返回原信封 data', async () => {
+    const spy = vi.fn(async () => ok({
+      items: [{ id: 21, verdict_status: 'PASS' }], total: 12, limit: 50, offset: 0
+    }))
+    fakeFetch(spy)
+    const r = await MissionRepository.listMissions({ limit: 50, offset: 10 })
+    expect(r.total).toBe(12)
+    expect(r.items).toHaveLength(1)
+    expect(spy.mock.calls[0][0]).toContain('/missions?limit=50&offset=10')
+  })
+
+  it('getMissionFlowRounds GET /missions/{id}/flows；异常信封回落空列表', async () => {
+    const spy = vi.fn(async () => ok({
+      source: 'audit', mission_id: 21, total: 2,
+      flows: [{ flow_id: 'f2' }, { flow_id: 'f1' }]
+    }))
+    fakeFetch(spy)
+    const r = await MissionRepository.getMissionFlowRounds(21)
+    expect(r.flows).toHaveLength(2)
+    expect(spy.mock.calls[0][0]).toContain('/missions/21/flows')
+
+    fakeFetch(async () => ok(null))
+    const none = await MissionRepository.getMissionFlowRounds(21)
+    expect(none).toEqual({ source: 'none', mission_id: 21, total: 0, flows: [] })
+  })
+
+  it('deleteMission DELETE /missions/{id}（由服务端自动分流）', async () => {
+    const spy = vi.fn(async () => ok({ mission_id: 7, mode: 'hard' }))
+    fakeFetch(spy)
+    const r = await MissionRepository.deleteMission(7)
+    expect(r.mode).toBe('hard')
+    expect(spy.mock.calls[0][0]).toContain('/missions/7')
+    expect(spy.mock.calls[0][1].method).toBe('DELETE')
+  })
+})

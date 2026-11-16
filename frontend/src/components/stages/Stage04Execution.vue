@@ -18,6 +18,8 @@
       :gate-done="store.gateDone"
       :verified="store.verified"
       :master-status="store.fleetStats.master"
+      :advance-loading="store.advanceInFlight"
+      :deliberation-pending="store.deliberationPending"
       @advance="store.dispatch('advance')"
       @to-deliver="store.dispatch('to-deliver')"
     />

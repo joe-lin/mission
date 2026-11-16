@@ -7,8 +7,8 @@ from pydantic import BaseModel
 
 
 class GateDecisionIn(BaseModel):
+    # ② A（Joe 2026-11-15 签字）：actor_ref 由服务端签发，请求体不再接受自报。
     decision: str  # approved / rejected / cancelled / reopened / revoked
-    actor_ref: Optional[str] = None
     reason: Optional[str] = None
 
 

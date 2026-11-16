@@ -43,6 +43,54 @@ async def get_external_plan_item(
     return (await session.execute(stmt)).scalars().first()
 
 
+async def list_enabled_plan_items_by_codes(
+    session: AsyncSession, mission_id: int, codes: list[str]
+) -> list[PlanItem]:
+    """按 code 取启用项（is_on=1）；confirm 派发落 task_runtime 用。空列表返回空。"""
+    if not codes:
+        return []
+    stmt = select(PlanItem).where(
+        PlanItem.mission_id == mission_id,
+        PlanItem.code.in_(codes),
+        PlanItem.is_on == 1,
+    )
+    return list((await session.execute(stmt)).scalars().all())
+
+
+async def list_task_runtimes(
+    session: AsyncSession, mission_id: int
+) -> list[TaskRuntime]:
+    """议题下全部 task_runtime（confirm 落库后回执用）。"""
+    stmt = select(TaskRuntime).where(TaskRuntime.mission_id == mission_id)
+    return list((await session.execute(stmt)).scalars().all())
+
+
+async def task_runtime_snapshot(
+    session: AsyncSession, mission_id: int
+) -> list[dict]:
+    """带 plan_item.code 的 runtime 快照（advance 回执前端直接刷新用）。"""
+    rows = (
+        await session.execute(
+            select(TaskRuntime, PlanItem.code)
+            .join(PlanItem, TaskRuntime.plan_item_id == PlanItem.id)
+            .where(TaskRuntime.mission_id == mission_id)
+        )
+    ).all()
+    return [
+        {
+            "code": code,
+            "plan_item_id": t.plan_item_id,
+            "status": t.status,
+            "progress": t.progress,
+            "note": t.note,
+            "out_count": t.out_count,
+            "updated_at": t.updated_at,
+            "version": t.version,
+        }
+        for t, code in rows
+    ]
+
+
 async def get_task_runtime(
     session: AsyncSession, mission_id: int, plan_item_id: int
 ) -> TaskRuntime | None:

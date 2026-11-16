@@ -140,3 +140,49 @@ class EventCreate(BaseModel):
     tm: str  # HH:MM，DB CHECK 强制
     kind: str  # info/ok/warn/gate
     tx: str
+
+
+class MissionListItem(BaseModel):
+    """历史提案列表行：mission 标量 + 最近一轮 Flow 摘要（不新增表）。"""
+    id: int
+    topic: str
+    stage: int
+    max_stage: int
+    verified: int
+    created_at: str
+    updated_at: str
+    flow_id: str = ""
+    flow_status: str = ""
+    verdict_status: str = ""
+    verdict_summary: str = ""
+    steps_done: int = 0
+    # hard = 无任何审计/闸门记录，可物理删除；soft = 有历史，只能追加归档审计。
+    delete_mode: str = "soft"
+
+
+class MissionListOut(BaseModel):
+    items: list[MissionListItem]
+    total: int
+    limit: int
+    offset: int
+
+
+class FlowRoundOut(BaseModel):
+    """某一轮 5 步编排的验收结论（从 append-only 审计复原）。"""
+    flow_id: str
+    mode: str = ""
+    topic: str = ""
+    status: str = ""
+    reason: str = ""
+    steps_done: int = 0
+    started_at: str = ""
+    completed_at: str = ""
+    final_report: Optional[dict] = None
+    verdict: Optional[dict] = None
+
+
+class MissionFlowsOut(BaseModel):
+    mission_id: int
+    source: str = "audit"
+    total: int = 0
+    flows: list[FlowRoundOut] = []

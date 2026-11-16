@@ -27,7 +27,8 @@
 //  · §2.4 第一列存在三种缩写：`{3,5,7,8,9}` 数字后缀、`{,-light,-lighter}`
 //    带前导空项的后缀、`--el-xxx-base / small / round` 共享前缀斜杠列举。
 //
-// 路径基准（design.md 439 行）：相对 scripts/ 上溯一级到工程根，不依赖 cwd。
+// 路径基准（design.md 439 行）：相对 scripts/ 上溯到 frontend/，基线 docs/ 再上溯
+// 一级到工程根（docs/ 已由 frontend/docs/ 迁至仓库根，2026-11-16），不依赖 cwd。
 // 用 fileURLToPath(import.meta.url) 而非 import.meta.dirname —— 后者在 Node 18
 // 为 undefined，path.resolve(undefined,…) 会抛 ERR_INVALID_ARG_TYPE
 // （A-PLAN §5「Node 18 环境跑机检」风险项的修复之一），前者全版本可用。
@@ -37,7 +38,9 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const DOCS = path.join(ROOT, 'docs')
+// PRD/设计/架构/评审基线已由 frontend/docs/ 迁至仓库根 docs/（2026-11-16），
+// 故基线目录在 frontend/ 的上一级（工程根）。
+const DOCS = path.join(ROOT, '..', 'docs')
 const SRC = path.join(ROOT, 'src')
 const read = (p) => fs.readFileSync(p, 'utf8')
 const stripComments = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '')

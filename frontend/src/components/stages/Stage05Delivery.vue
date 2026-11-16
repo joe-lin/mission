@@ -14,6 +14,25 @@
       <span>已验收 · 本议题已关闭，执行结果已同步给用户</span>
     </div>
 
+    <!-- 真反馈：5 步编排的服务端验收结论（写库事实源，刷新可复原） -->
+    <div v-if="store.flowFinalReport" class="card flow-verdict" :class="verdictClass">
+      <div class="card-title">编排验收结论 <span class="mono flow-verdict-from">服务端事实源</span></div>
+      <div class="verdict-line">
+        <StatusBadge
+          :kind="store.flowFinalReport.status === 'PASS' ? 'ok' : 'warn'"
+          :label="store.flowFinalReport.status"
+        />
+        <span class="verdict-summary">{{ store.flowFinalReport.summary }}</span>
+      </div>
+      <ul v-if="verdictIssues.length" class="verdict-issues">
+        <li v-for="(issue, i) in verdictIssues" :key="i">{{ issue }}</li>
+      </ul>
+      <div v-if="verdictIssues.length" class="verdict-actions">
+        <AppButton variant="ghost" size="sm" @click="rerunFlow">按问题重跑编排</AppButton>
+        <span class="verdict-hint">重跑会按计划书真实派发子任务并重新验收，产物只追加审计。</span>
+      </div>
+    </div>
+
     <div class="achievement-card">
       <div class="ach-left">
         <div class="ach-label">目标达成度</div>
@@ -34,7 +53,11 @@
       <div class="card-title">与原始共识对照</div>
       <dl class="compare">
         <div class="cmp-row">
-          <dt>原始共识</dt><dd class="serif">{{ consensus.tx }}</dd>
+          <dt>原始共识</dt>
+          <dd class="serif">
+            {{ consensus.tx }}
+            <span v-if="store.deliberationSource === 'dynamic'" class="mono">（服务端逐角色动态生成）</span>
+          </dd>
         </div>
         <div class="cmp-row">
           <dt>约束边界</dt>
@@ -77,10 +100,18 @@
     </div>
 
     <div class="action-row">
-      <AppButton variant="accent" :disabled="store.verified" @click="store.dispatch('verify')">
+      <AppButton
+        variant="accent"
+        :disabled="store.verified || store.deliberationPending"
+        @click="store.dispatch('verify')"
+      >
         验收并关闭议题
       </AppButton>
-      <AppButton variant="ghost" :disabled="store.verified" @click="store.dispatch('back-exec')">
+      <AppButton
+        variant="ghost"
+        :disabled="store.verified || store.deliberationPending"
+        @click="store.dispatch('back-exec')"
+      >
         退回执行补救
       </AppButton>
     </div>
@@ -88,6 +119,7 @@
 </template>
 
 <script setup>
+import { computed } from 'vue'
 import AppButton from '@/components/common/AppButton.vue'
 import StatusBadge from '@/components/common/StatusBadge.vue'
 import ProgressBar from '@/components/common/ProgressBar.vue'
@@ -95,28 +127,38 @@ import { useMissionStore } from '@/stores/mission.js'
 import { STATUS_META } from '@/domain/engine.js'
 
 const store = useMissionStore()
-const consensus = store.consensus
+// D4 响应性：同 Stage02——getter 须经 computed 透传，否则固化挂载瞬间的 fixture 基线。
+const consensus = computed(() => store.consensus)
 const statusLabel = (st) => (STATUS_META[st] || { label: '未派发' }).label
+
+const verdictClass = computed(() =>
+  store.flowFinalReport?.status === 'PASS' ? 'is-pass' : 'is-reject')
+const verdictIssues = computed(() =>
+  Array.isArray(store.flowFinalReport?.issues) ? store.flowFinalReport.issues : [])
+const rerunFlow = () => {
+  if (!store.flowPanelOpen) store.toggleFlowPanel()
+  store.runMissionFlow(store.flowMode || 'dry_run')
+}
 </script>
 
 <style scoped>
 .stage { max-width: 760px; }
-.stage-head { margin-bottom: var(--s4); }
+.stage-head { margin-bottom: var(--s3); }
 .stage-title { font-size: var(--fs-25); font-weight: var(--fw-800); color: var(--ink); }
-.stage-sub { margin-top: var(--s2); font-size: var(--fs-13); color: var(--muted); }
+.stage-sub { margin-top: var(--s1); font-size: var(--fs-13); color: var(--muted); }
 .verified-bar {
   display: flex; align-items: center; gap: var(--s2);
   background: var(--ok-bg); color: var(--ok);
   border: 1px solid var(--ok-line); border-radius: var(--r-md);
-  padding: var(--s3); font-size: var(--fs-13); font-weight: var(--fw-700);
-  margin-bottom: var(--s4);
+  padding: var(--s2); font-size: var(--fs-13); font-weight: var(--fw-700);
+  margin-bottom: var(--s3);
 }
 .verified-bar svg { width: 18px; height: 18px; }
 .achievement-card {
-  display: flex; align-items: center; gap: var(--s5);
+  display: flex; align-items: center; gap: var(--s4);
   background: var(--surface); border: 1px solid var(--line);
   border-radius: var(--r-md); box-shadow: var(--sh-sm);
-  padding: var(--s4); margin-bottom: var(--s4);
+  padding: var(--s3); margin-bottom: var(--s3);
 }
 .ach-left { flex: 0 0 auto; }
 .ach-label { font-size: var(--fs-12); color: var(--muted); }
@@ -128,18 +170,26 @@ const statusLabel = (st) => (STATUS_META[st] || { label: '未派发' }).label
 .card {
   background: var(--surface); border: 1px solid var(--line);
   border-radius: var(--r-md); box-shadow: var(--sh-sm);
-  padding: var(--s4); margin-bottom: var(--s4);
+  padding: var(--s3); margin-bottom: var(--s3);
 }
-.card-title { font-size: var(--fs-13); font-weight: var(--fw-700); color: var(--ink); margin-bottom: var(--s3); }
+.card-title { font-size: var(--fs-13); font-weight: var(--fw-700); color: var(--ink); margin-bottom: var(--s2); }
+.flow-verdict.is-pass { border-left: 3px solid var(--ok); }
+.flow-verdict.is-reject { border-left: 3px solid var(--warn); }
+.flow-verdict-from { float: right; font-size: var(--fs-11); color: var(--muted); font-weight: 400; }
+.verdict-line { display: flex; align-items: flex-start; gap: var(--s2); font-size: var(--fs-12); }
+.verdict-summary { color: var(--ink-soft); line-height: 1.6; }
+.verdict-issues { margin: var(--s1) 0 0; padding-left: 18px; color: var(--muted); font-size: var(--fs-11); line-height: 1.6; }
+.verdict-actions { display: flex; align-items: center; gap: var(--s2); margin-top: var(--s2); flex-wrap: wrap; }
+.verdict-hint { font-size: var(--fs-11); color: var(--muted); }
 .compare { margin: 0; }
 .cmp-row {
-  display: grid; grid-template-columns: 84px 1fr; gap: var(--s3);
-  padding: var(--s2) 0; border-bottom: 1px dashed var(--line);
+  display: grid; grid-template-columns: 84px 1fr; gap: var(--s2);
+  padding: var(--s1) 0; border-bottom: 1px dashed var(--line);
   font-size: var(--fs-12);
 }
 .cmp-row:last-child { border-bottom: none; }
 .cmp-row dt { color: var(--muted); }
-.cmp-row dd { margin: 0; color: var(--ink-soft); line-height: 1.75; }
+.cmp-row dd { margin: 0; color: var(--ink-soft); line-height: 1.6; }
 .kv { display: inline-block; background: var(--paper-2); border-radius: 3px; padding: 0 var(--s2); margin: 0 var(--s1) var(--s1) 0; }
 .kv.forbid { display: inline-flex; align-items: center; gap: var(--s1); color: var(--bad); background: var(--bad-bg); }
 .mini { width: 12px; height: 12px; }
@@ -147,7 +197,7 @@ const statusLabel = (st) => (STATUS_META[st] || { label: '未派发' }).label
 .unfinished { list-style: none; margin: 0; padding: 0; }
 .unfinished li { display: flex; align-items: center; gap: var(--s2); padding: var(--s1) 0; }
 .deliver-list { list-style: none; margin: 0; padding: 0; }
-.deliver-list li { display: flex; align-items: center; gap: var(--s2); padding: var(--s2) 0; border-bottom: 1px dashed var(--line); font-size: var(--fs-12); }
+.deliver-list li { display: flex; align-items: center; gap: var(--s2); padding: var(--s1) 0; border-bottom: 1px dashed var(--line); font-size: var(--fs-12); }
 .deliver-list li:last-child { border-bottom: none; }
 .mark {
   flex: 0 0 auto; width: 20px; height: 20px; border-radius: var(--r-full);

@@ -8,7 +8,7 @@
 // createInitialState() 保证的完整输入下不可达，硬凑会写出无语义的用例）。
 // ============================================================================
 import { describe, it, expect } from 'vitest'
-import { esc, clockToTime, percent, labelOf, stamp } from '@/domain/format.js'
+import { esc, clockToTime, percent, labelOf, stamp, formatGeneratedAt, toUtcIso } from '@/domain/format.js'
 import {
   ROLES, AGENTS, TYPES, LEVELS, STANCES, STAGES, GATES, ROLE_IDS,
   isValidRole, roleById, roleName, roleColor,
@@ -56,6 +56,30 @@ describe('format.js · 文本 / 时钟 / 百分比 / 标签 / 事件戳', () => 
 
   it('stamp：seq / tm / kind / tx 四字段齐备，tm 走 clockToTime', () => {
     expect(stamp(3, 542, 'ok', '已确认')).toEqual({ seq: 3, tm: '09:02', kind: 'ok', tx: '已确认' })
+  })
+
+  it('formatGeneratedAt：UTC ISO 按本机时区给 HH:MM / 含年月日完整时间；无效值回空串', () => {
+    const iso = '2026-11-15T05:32:15Z'
+    const d = new Date(iso)
+    const p = (n) => String(n).padStart(2, '0')
+    const hhmm = `${p(d.getHours())}:${p(d.getMinutes())}`
+    expect(formatGeneratedAt(iso, 'time')).toBe(hhmm)
+    expect(formatGeneratedAt(iso)).toBe(
+      `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${hhmm}:${p(d.getSeconds())}`
+    )
+    expect(formatGeneratedAt('')).toBe('')
+    expect(formatGeneratedAt(null)).toBe('')
+    expect(formatGeneratedAt('not-a-date')).toBe('')
+  })
+
+  it('toUtcIso：后端 created_at 转带时区 ISO；畸形值回 null', () => {
+    expect(toUtcIso('2026-11-15 05:29:59')).toBe('2026-11-15T05:29:59Z')
+    expect(toUtcIso('2026-11-15 06:05:53')).toBe('2026-11-15T06:05:53Z')
+    expect(toUtcIso('09:04')).toBeNull()
+    expect(toUtcIso('2026-11-15T05:29:59Z')).toBeNull()
+    expect(toUtcIso('')).toBeNull()
+    expect(toUtcIso(null)).toBeNull()
+    expect(toUtcIso(42)).toBeNull()
   })
 })
 

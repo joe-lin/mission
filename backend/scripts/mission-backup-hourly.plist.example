@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  B13 §7 A8 · 每小时备份调度（launchd 模板 · 未安装 · 未启用）
+
+  性质：模板，不是已启用的定时任务。须 Joe 授权后，按下列步骤才生效：
+    1. 复制本文件到 ~/Library/LaunchAgents/（工作区外，须单独授权），并把下方
+       __BACKEND_DIR__ / __PYTHON__ / __OUT_DIR__ 三个占位符替换为实际绝对路径；
+    2. launchctl load ~/Library/LaunchAgents/mission-backup-hourly.plist；
+    3. 核查首次产出：ls <out_dir> 看 mission_*.db 与 backup_register.jsonl。
+
+  约束（与 §7 A8 / A5 一致）：
+    - 每小时触发一次（StartInterval=3600），仅本地落点，不做异地、不联网；
+    - 调用 backup_mission_db.py（默认纳入 key 台账副本，A7）；
+    - 日志追加到 out_dir/backup_scheduler.log；登记仍由脚本写 backup_register.jsonl。
+
+  不替任何人启用：本文件留在仓库内为 .example，未被 launchctl 加载，
+  未产生任何备份、未发起任何出域调用。
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>dev.mission.backup.hourly</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>__PYTHON__</string>
+        <string>__BACKEND_DIR__/scripts/backup_mission_db.py</string>
+        <string>--out-dir</string>
+        <string>__OUT_DIR__</string>
+        <string>--actor</string>
+        <string>launchd-hourly</string>
+        <string>--request-id</string>
+        <string>B13-A8-hourly</string>
+    </array>
+    <key>StartInterval</key>
+    <integer>3600</integer>
+    <key>RunAtLoad</key>
+    <false/>
+    <key>StandardOutPath</key>
+    <string>__OUT_DIR__/backup_scheduler.log</string>
+    <key>StandardErrorPath</key>
+    <string>__OUT_DIR__/backup_scheduler.log</string>
+</dict>
+</plist>

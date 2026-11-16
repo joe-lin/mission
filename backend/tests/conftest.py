@@ -48,6 +48,21 @@ def migrated_engine(backend_root):
     asyncio.run(engine.dispose())
 
 
+@pytest.fixture(autouse=True)
+def _isolate_b10_runtime(monkeypatch):
+    """把测试环境与本机 `backend/.env` 的 B10 运行时配置隔离。
+
+    ① C（2026-11-15）后本机 `.env` 同时配了 `AGENT_LIVE_ENABLED=true` 与
+    `AGENT_RUN_TOKEN`；若被测试直接读到，所有 live 端点请求都会在
+    `_require_agent_token` 处返回 401，污染 B10 契约测试。这里统一回到代码默认
+    （总闸关 / 无凭证），各用例在测试体内按需 monkeypatch 覆盖（后执行者优先）。
+    """
+    import settings
+
+    monkeypatch.setattr(settings, "agent_live_enabled", False)
+    monkeypatch.setattr(settings, "agent_run_token", "")
+
+
 @pytest.fixture
 async def app_client(migrated_engine):
     """FastAPI AsyncClient：get_session 覆盖到临时库，供 B11-P2 / B12 复用。"""

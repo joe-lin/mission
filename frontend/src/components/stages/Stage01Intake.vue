@@ -98,6 +98,7 @@
       <AppButton
         variant="accent"
         :disabled="!store.canStart || store.verified"
+        :loading="store.deliberationStatus === 'loading'"
         @click="onStart"
       >
         召集专家议事
@@ -113,7 +114,14 @@
       <span v-if="!store.canStart" class="hint">角色不足 2 位或必填项缺失，按钮不可用。</span>
     </div>
     <p class="dual-note">
-      「召集专家议事」进入 Stage 01→05 前端状态机链路（离线可用）；「创建议题」把当前约束写入 v2 后端 mission 表，两者互不依赖。
+      「召集专家议事」推进状态机并调用后端真实服务生成逐角色议事（显式授权一次、逐角色独立留痕）；断网、未开闸或生成失败时自动回落离线事实基线。「创建议题」把当前约束写入 v2 后端 mission 表，也可单独使用。
+    </p>
+
+    <p v-if="store.deliberationSource === 'dynamic'" class="dual-note">
+      本次议事由服务端真实接口生成，共 {{ store.discussion.length }} 条发言。
+    </p>
+    <p v-if="store.deliberationError" class="dual-note">
+      动态议事已回落离线基线：{{ store.deliberationError }}
     </p>
 
     <p v-if="store.error" class="error-line">
@@ -149,7 +157,8 @@ function onToggleRole(id) {
   store.dispatch('toggle-role', { id })
 }
 function onStart() {
-  store.dispatch('start')
+  // D4：授权 → 逐角色真实生成 → 回落 fixtures；状态机推进仍在 store 内完成。
+  store.startDeliberation()
 }
 </script>
 

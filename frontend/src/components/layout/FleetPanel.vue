@@ -65,20 +65,20 @@ const fleet = computed(() => store.fleetStats)
   align-self: flex-start;
   position: sticky;
   top: var(--sticky-top);
-  padding: var(--s4);
+  padding: var(--s3);
 }
 .panel-card {
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--r-md);
   box-shadow: var(--sh-sm);
-  padding: var(--s3);
-  margin-bottom: var(--s4);
+  padding: var(--s2);
+  margin-bottom: var(--s3);
 }
 .panel-title {
   display: flex; align-items: center; justify-content: space-between;
   font-size: var(--fs-12); font-weight: var(--fw-700); color: var(--ink);
-  margin-bottom: var(--s3);
+  margin-bottom: var(--s2);
 }
 .online { font-size: var(--fs-11); font-weight: var(--fw-400); color: var(--muted); }
 .master-card { background: var(--paper); border: 1px solid var(--line); border-radius: var(--r-sm); padding: var(--s2); }
@@ -92,9 +92,9 @@ const fleet = computed(() => store.fleetStats)
 .master-meta { display: flex; flex-direction: column; line-height: 1.3; }
 .master-name { font-size: var(--fs-12); font-weight: var(--fw-700); color: var(--ink); }
 .master-state { font-size: var(--fs-11); color: var(--muted); }
-.master-stat { font-size: var(--fs-11); color: var(--ink-soft); margin-top: var(--s2); }
-.agent-list { list-style: none; margin: var(--s3) 0 0; padding: 0; display: flex; flex-direction: column; gap: var(--s2); }
-.agent-card { border: 1px solid var(--line); border-radius: var(--r-sm); padding: var(--s2); }
+.master-stat { font-size: var(--fs-11); color: var(--ink-soft); margin-top: var(--s1); }
+.agent-list { list-style: none; margin: var(--s2) 0 0; padding: 0; display: flex; flex-direction: column; gap: var(--s1); }
+.agent-card { border: 1px solid var(--line); border-radius: var(--r-sm); padding: var(--s1) var(--s2); }
 .agent-card.on { border-color: var(--ok-line); background: var(--ok-bg); }
 .agent-top { display: flex; align-items: center; gap: var(--s1); }
 .dot { width: 8px; height: 8px; border-radius: var(--r-full); flex: 0 0 auto; }

@@ -1,6 +1,6 @@
 """v2 事实基线种子脚本（B05，独立幂等，不建表）。
 
-唯一事实源：frontend/docs/prd.md 第 2 节（¥20,000 / 14 天 / 不做爬虫比价 /
+唯一事实源：docs/prd.md 第 2 节（¥20,000 / 14 天 / 不做爬虫比价 /
 roles 4 位 / 4 条发言 / 共识 / P1–P5 / 8 条 EXEC_STEPS / 9 类枚举），逐字一致。
 
 - 不写任何 CREATE TABLE / op.create_table：schema 由 Alembic 迁移独占。
@@ -202,69 +202,9 @@ def _consensus_rows():
     ]
 
 
-# P1–P5 契约种子（prd.md 2.4）。(seq, code, title, type, deps, dod, level, agent, parallel, fail)
-_PLAN = [
-    (
-        1,
-        "P1",
-        "竞品调研与能力对比矩阵",
-        "research",
-        [],
-        "覆盖 3 家同类产品，字段齐全并标注来源等级",
-        "read",
-        "research",
-        True,
-        "重试",
-    ),
-    (
-        2,
-        "P2",
-        "上线合规红线清单",
-        "compliance",
-        [],
-        "列出 6 项红线，逐项给出法规出处与缓解措施",
-        "read",
-        "legal",
-        True,
-        "转人工",
-    ),
-    (
-        3,
-        "P3",
-        "MVP 原型构建与冒烟验证",
-        "build",
-        ["P1"],
-        "单文件可运行，主交互冒烟全部通过",
-        "sandbox",
-        "eng",
-        False,
-        "重试",
-    ),
-    (
-        4,
-        "P4",
-        "转化与留存埋点方案",
-        "analytics",
-        ["P1"],
-        "事件字典 + 成功指标定义一页纸",
-        "sandbox",
-        "data",
-        False,
-        "重试",
-    ),
-    (
-        5,
-        "P5",
-        "落地页文案与发布",
-        "content",
-        ["P3"],
-        "文案过审且发布链接可访问",
-        "external",
-        "content",
-        False,
-        "转人工",
-    ),
-]
+# P1–P5 契约种子与 8 步执行脚本的唯一事实源抽到 db/baseline.py：
+# seed（mission_id=1）与「新建议题落库时复制基线」共用，避免两处逐字常量漂移。
+from db.baseline import PLAN as _PLAN, EXEC as _EXEC  # noqa: E402
 
 
 def _plan_rows():
@@ -287,74 +227,7 @@ def _plan_rows():
     ]
 
 
-# 8 步执行脚本（prd.md 2.5）。STEP 7 含 FR-13 白名单例外 alt_log_text。
-# (step_no, kind, log_text, gate, alt_kind, alt_log_text)
-_EXEC = [
-    (
-        1,
-        "info",
-        "主 Agent 已按能力注册表路由 5 项任务，3 项并行启动",
-        None,
-        None,
-        None,
-    ),
-    (
-        2,
-        "ok",
-        "研究子 Agent 返回竞品对比矩阵（3 家 · 来源已分级）",
-        None,
-        None,
-        None,
-    ),
-    (
-        3,
-        "warn",
-        "工程子 Agent 报告：缺少商品库凭证，P3 阻塞",
-        None,
-        None,
-        None,
-    ),
-    (
-        4,
-        "info",
-        "主 Agent 按失败策略自动重试 P3；P1 依赖满足，P4 启动",
-        None,
-        None,
-        None,
-    ),
-    (
-        5,
-        "ok",
-        "合规子 Agent 输出红线清单 6 项；P3 冒烟通过",
-        None,
-        None,
-        None,
-    ),
-    (
-        6,
-        "gate",
-        "内容子 Agent 请求执行「发布落地页」— 需人工授权",
-        "Gate 2",
-        None,
-        None,
-    ),
-    (
-        7,
-        "ok",
-        "P4 事件字典就绪；P5 发布完成",
-        None,
-        "ok",
-        "P4 事件字典就绪；P5 未获授权，跳过发布",
-    ),
-    (
-        8,
-        "info",
-        "主 Agent 汇总执行结果，生成目标达成度对照",
-        None,
-        None,
-        None,
-    ),
-]
+# 8 步执行脚本同源 db.baseline.EXEC（见文件头 import）。
 
 
 def _exec_rows():

@@ -682,3 +682,107 @@ describe('边界分支 · 真实业务路径补全', () => {
     expect(res.logs[0].tx).toContain('分步确认模式')
   })
 })
+
+// ============================================================================
+// 部分确认计划 · 自适应执行写入（修复「推进执行没进展」）
+//   · 全选：resolveWrites 返回 null → 走原 EXEC_STEPS（FR-05 基线逐字不变）
+//   · 子集/单任务：按启用任务生成单调递进进度，每步真实变化，不空转
+//   · Gate 2 / external 语义保留（step6 review、step7 收尾 done）
+// ============================================================================
+describe('部分确认计划 · 自适应执行写入', () => {
+  // 从全选基线出发，取消指定 code，走完 confirm（execStep 归 0）。
+  function confirmExcept(...codes) {
+    const r = run()
+    r.d('start'); r.d('compile')
+    codes.forEach((id) => r.d('toggle-plan', { id }))
+    r.d('confirm')
+    return r
+  }
+
+  it('全选计划：resolveWrites 返回 null，advance 仍按原脚本 step1 P1=25', () => {
+    const r = run()
+    r.d('start'); r.d('compile'); r.d('confirm')
+    expect(E.resolveWrites(r.s, 1)).toBe(null)
+    expect(E.resolveWrites(r.s, 6)).toBe(null)
+    r.d('advance')
+    expect(E.taskOf(r.s, 'P1').progress).toBe(25)
+    expect(E.taskOf(r.s, 'P1').status).toBe('running')
+    // 区分性断言：step2 原脚本只写 P1 done，P2 保持 running22
+    // （自适应会写 running28）→ 证明全选确实走原脚本，基线未被污染
+    r.d('advance')
+    expect(E.taskOf(r.s, 'P1').status).toBe('done')
+    expect(E.taskOf(r.s, 'P1').progress).toBe(100)
+    expect(E.taskOf(r.s, 'P2').status).toBe('running')
+    expect(E.taskOf(r.s, 'P2').progress).toBe(22)
+  })
+
+  it('只勾选 P4：step1..6 进度单调递进，每步都有真实变化（不再空转）', () => {
+    const r = confirmExcept('P1', 'P2', 'P3', 'P5')
+    expect(E.activePlan(r.s).map((p) => p.id)).toEqual(['P4'])
+    const ladder = [12, 28, 45, 60, 75, 88]
+    ladder.forEach((expected, idx) => {
+      r.d('advance')
+      expect(E.taskOf(r.s, 'P4').progress).toBe(expected)
+      expect(E.taskOf(r.s, 'P4').status).toBe('running')
+      expect(r.s.execStep).toBe(idx + 1)
+    })
+  })
+
+  it('只勾选 P4：step6 仍按既有语义开 Gate 2，授权后 step7 收尾 done', () => {
+    const r = confirmExcept('P1', 'P2', 'P3', 'P5')
+    for (let i = 0; i < 6; i++) r.d('advance')
+    expect(r.s.gateOpen).toBe(true) // Gate 2 是 step6 固有语义，与是否有 external 无关
+    r.d('approve') // 关闭闸门（P4 非 external，approve 不改其状态）
+    r.d('advance') // step7
+    expect(E.taskOf(r.s, 'P4').status).toBe('done')
+    expect(E.taskOf(r.s, 'P4').progress).toBe(100)
+  })
+
+  it('子集含 external（P5+P4）：step6 external→review 且仍打开 Gate 2，未授权不得 done', () => {
+    const r = confirmExcept('P1', 'P2', 'P3')
+    expect(E.activePlan(r.s).map((p) => p.id)).toEqual(['P4', 'P5'])
+    for (let i = 0; i < 5; i++) r.d('advance') // step1..5
+    expect(E.taskOf(r.s, 'P5').progress).toBe(75)
+    r.d('advance') // step6 → Gate 2
+    expect(E.taskOf(r.s, 'P5').status).toBe('review')
+    expect(E.taskOf(r.s, 'P5').progress).toBe(80)
+    expect(r.s.gateOpen).toBe(true)
+    r.d('advance') // 闸门开时推进被守卫拦截，execStep 不变
+    expect(r.s.execStep).toBe(6)
+    expect(E.taskOf(r.s, 'P5').status).toBe('review')
+  })
+
+  it('resolveWrites：空计划返回 null（由调用方守卫，避免除零/误写）', () => {
+    const empty = { plan: [], tasks: {}, execStep: 0 }
+    expect(E.resolveWrites(empty, 1)).toBe(null)
+  })
+
+  it('只勾选 P1：事件文案只引用真实任务，不虚报 P3/P5/发布完成', () => {
+    const r = confirmExcept('P2', 'P3', 'P4', 'P5')
+    for (let i = 0; i < 8; i++) {
+      r.d('advance')
+      if (r.s.gateOpen) r.d('approve')
+    }
+    const advanceTexts = r.logs.map((l) => l.tx).filter((t) =>
+      t.startsWith('主 Agent 已按能力注册表路由') ||
+      t.startsWith('主 Agent 推进') ||
+      t.startsWith('Gate 2 人工授权关口') ||
+      t.includes('项任务收敛完成') ||
+      t.startsWith('主 Agent 汇总执行结果'))
+    expect(advanceTexts.length).toBe(8)
+    expect(advanceTexts.every((t) => t.includes('P1'))).toBe(true)
+    for (const bogus of ['P2', 'P3', 'P4', 'P5', '5 项任务', '发布完成', '发布落地页']) {
+      expect(advanceTexts.every((t) => !t.includes(bogus))).toBe(true)
+    }
+    // 全议题事件流（含 approve）都不得虚报发布落地页
+    expect(r.logs.some((l) => l.tx.includes('发布落地页'))).toBe(false)
+  })
+
+  it('全选计划：事件流仍逐字原剧本（FR-05 基线不被自适应污染）', () => {
+    const r = run()
+    r.d('start'); r.d('compile'); r.d('confirm'); r.d('advance')
+    expect(r.logs.some(
+      (l) => l.tx === '主 Agent 已按能力注册表路由 5 项任务，3 项并行启动'
+    )).toBe(true)
+  })
+})

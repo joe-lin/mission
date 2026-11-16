@@ -118,4 +118,5 @@ def build() -> None:
 
 
 if __name__ == "__main__":
-    build()
+    # build()
+    print(_AGENT_DIR)

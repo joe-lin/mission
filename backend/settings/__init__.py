@@ -99,3 +99,31 @@ senior_counsel_prompt = "prompts/senior_counsel.txt"
 senior_reviewer_prompt = "prompts/senior_reviewer.txt"
 ui_designer_prompt = "prompts/ui_designer.txt"
 researcher_prompt = "prompts/researcher.txt"
+
+# ==================== B10 · D4 真实 Agent 执行 / LLM 服务 ====================
+# A-PLAN.md 9.2 B10 / 10.2：外部 API 调用须逐项登记 endpoint、数据出域范围与
+# 超时 / 重试策略。密钥仍只从环境变量读，禁止落 SQLite，也禁止写入审计日志。
+# AGENT_LIVE_ENABLED 是服务端总闸，代码默认值保持 False（测试 / CI / 未显式配置
+# 的环境一律关闭），运行时由环境变量注入。本机已于 2026-11-15 依 Joe 明确指令在
+# backend/.env 置 true 开闸，登记见 signoff-b10-landing-adr.md §7；guard 的
+# live_total_switch 及其余校验项不因开闸而减少。
+agent_llm_backend = _get("AGENT_LLM_BACKEND", "praison")  # praison | langchain
+agent_llm_timeout = _int("AGENT_LLM_TIMEOUT", 600)
+agent_llm_max_retries = _int("AGENT_LLM_MAX_RETRIES", 2)
+agent_live_enabled = _bool("AGENT_LIVE_ENABLED", False)
+
+# B10 鉴权（2026-11-15 Joe 签字 ① C / ② A / ③ A，见 brief-b10-authentication.md §5）
+# ① C 分层 + fail-fast：凭证留空时 dry_run / 本地仍可用；但总闸一旦打开而凭证未配置，
+#    启动期自检直接失败，防止「忘配 token 就把 live 端点暴露到反代」。
+agent_run_token = _get("AGENT_RUN_TOKEN", "")
+if agent_live_enabled and not agent_run_token:
+    raise RuntimeError(
+        "鉴权决策 ① C：AGENT_LIVE_ENABLED=true 时必须配置 AGENT_RUN_TOKEN，"
+        "请写入 backend/.env 或关闭总闸"
+    )
+# ② A 统一服务端签发，生命周期为请求级（消歧以 arch.md:451 ③ 为准）；
+#    不再提供 header / body 信任模式，也不建 users / auth_* 表。
+agent_actor_ref_mode = "server"
+# ③ A approval_ref 必须绑定本议题最近一条 approved 的 gate_approval.id，
+#    强制且不可配置关闭（不再是开关，见 guard.check）。
+agent_require_bound_approval = True

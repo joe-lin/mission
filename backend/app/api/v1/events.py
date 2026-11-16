@@ -8,11 +8,12 @@
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from dependencies import get_session
+from app.core.actor_ref import server_actor_ref
 from app.core.responses import success
 from app.schemas.gate import GateDecisionIn
 from app.services import audit_service
@@ -22,10 +23,14 @@ router = APIRouter(prefix="/missions", tags=["gates"])
 
 @router.post("/{mission_id}/gates")
 async def decide_gate(
-    mission_id: int, body: GateDecisionIn, session: AsyncSession = Depends(get_session)
+    mission_id: int,
+    body: GateDecisionIn,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
 ):
+    # ② A：统一服务端签发（请求级），不采信请求体自报。历史 gate_approval 行保留原值。
     out = await audit_service.decide_gate(
-        session, mission_id, body.decision, body.actor_ref, body.reason
+        session, mission_id, body.decision, server_actor_ref(request), body.reason
     )
     return success(out.model_dump())
 

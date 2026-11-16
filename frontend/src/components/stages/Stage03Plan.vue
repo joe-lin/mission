@@ -14,6 +14,20 @@
       <div class="stat"><span class="v mono">{{ stats.gates }}</span><span class="k">项需人工授权</span></div>
     </div>
 
+    <div class="plan-toolbar">
+      <span class="plan-source">
+        计划来源：<strong>{{ sourceLabel }}</strong>
+      </span>
+      <AppButton
+        variant="ghost"
+        :disabled="store.planGenerating || store.verified || store.missionId == null"
+        @click="store.generatePlan('dry_run')"
+      >
+        <svg class="mini"><use href="#i-refresh" /></svg>按议题重新草拟
+      </AppButton>
+    </div>
+    <p v-if="store.planError" class="plan-warn" role="alert">{{ store.planError }}</p>
+
     <div class="plan-list">
       <PlanRow
         v-for="p in store.plan"
@@ -32,7 +46,7 @@
       </AppButton>
       <AppButton
         variant="accent"
-        :disabled="stats.tasks === 0 || store.verified"
+        :disabled="stats.tasks === 0 || store.verified || store.deliberationPending"
         @click="store.dispatch('confirm')"
       >
         确认计划并派发给主 Agent
@@ -54,6 +68,13 @@ import { useMissionStore } from '@/stores/mission.js'
 const store = useMissionStore()
 // getter 必须经 computed 保持响应性（勾选后四个数字实时重算，FR-04）
 const stats = computed(() => store.planStats)
+// 计划来源标签：让「固定 5 项种子」与「按议题动态生成」在界面上可区分。
+const sourceLabel = computed(() => ({
+  seed: '演示基线（固定 5 项）',
+  rule: '按议题草拟',
+  llm: '真实生成',
+  server: '服务端已落库'
+}[store.planSource] || '演示基线'))
 const onToggle = (id) => store.dispatch('toggle-plan', { id })
 const onCycle = (id) => store.dispatch('cycle-agent', { id })
 const onRemove = (id) => store.dispatch('remove-plan', { id })
@@ -74,6 +95,18 @@ const onRemove = (id) => store.dispatch('remove-plan', { id })
 .v { font-size: var(--fs-21); font-weight: var(--fw-800); color: var(--accent-strong); }
 .k { font-size: var(--fs-11); color: var(--muted); }
 .plan-list { display: flex; flex-direction: column; gap: var(--s2); margin-bottom: var(--s4); }
+.plan-toolbar {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: var(--s2); flex-wrap: wrap; margin-bottom: var(--s2);
+}
+.plan-source { font-size: var(--fs-11); color: var(--muted); }
+.plan-source strong { color: var(--ink); font-weight: var(--fw-700); }
+.plan-warn {
+  margin: 0 0 var(--s2); padding: var(--s2) var(--s3);
+  font-size: var(--fs-11); color: var(--danger);
+  background: var(--surface); border: 1px solid var(--line-strong);
+  border-radius: var(--r-md);
+}
 .empty {
   padding: var(--s6); text-align: center; font-size: var(--fs-12); color: var(--muted);
   background: var(--surface); border: 1px dashed var(--line-strong); border-radius: var(--r-md);

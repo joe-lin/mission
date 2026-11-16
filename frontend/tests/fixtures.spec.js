@@ -18,7 +18,8 @@ import * as E from '@/domain/engine.js'
 import { createInitialState } from '@/domain/state.js'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const prd = fs.readFileSync(path.join(ROOT, 'docs/prd.md'), 'utf8')
+// PRD/设计/架构/评审基线已由 frontend/docs/ 迁至仓库根 docs/（2026-11-16）。
+const prd = fs.readFileSync(path.join(ROOT, '..', 'docs/prd.md'), 'utf8')
 const lines = prd.split('\n')
 
 const strip = (v) => v.trim().replace(/^`|`$/g, '').trim()

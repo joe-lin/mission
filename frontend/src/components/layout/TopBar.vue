@@ -1,11 +1,28 @@
 <template>
-  <!-- L02 · TopBar（顶栏 56px；标题 + 议题缩写 + 状态 chip + 重放）
-       FR-08：验收后状态「已验收 · 已关闭」；FR-11 重放走 dispatch('reset')。 -->
+  <!-- L02 · TopBar（顶栏 56px；标题 + 工作区 Tab + 议题缩写 + 状态 chip + 重放）
+       FR-08：验收后状态「已验收 · 已关闭」；FR-11 重放走 dispatch('reset')。
+       历史提案是顶栏独立 Tab：只读服务端审计，不覆盖当前议题引擎态。 -->
   <header class="top-bar">
     <div class="brand">
       <svg class="logo-mark"><use href="#i-shield" /></svg>
       <span class="logo-text serif">{{ title }}</span>
     </div>
+    <nav class="view-tabs" role="tablist" aria-label="工作区切换">
+      <button
+        class="view-tab"
+        :class="{ 'is-active': store.topView === 'mission' }"
+        type="button" role="tab"
+        :aria-selected="store.topView === 'mission'"
+        @click="store.setTopView('mission')"
+      >当前议题</button>
+      <button
+        class="view-tab"
+        :class="{ 'is-active': store.topView === 'history' }"
+        type="button" role="tab"
+        :aria-selected="store.topView === 'history'"
+        @click="store.setTopView('history')"
+      >历史提案</button>
+    </nav>
     <div class="topic-abbr" :title="store.topic">{{ store.topicAbbr }}</div>
     <div class="state-slot">
       <StatusBadge :kind="chip.kind" :label="chip.label" />
@@ -44,6 +61,22 @@ const chip = computed(() => {
   border-bottom: 1px solid var(--line);
 }
 .brand { display: flex; align-items: center; gap: var(--s2); flex: 0 0 auto; }
+.view-tabs { display: flex; align-items: center; gap: var(--s1); flex: 0 0 auto; }
+.view-tab {
+  height: 28px; padding: 0 var(--s2);
+  background: transparent; border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  font-family: var(--sans); font-size: var(--fs-12);
+  color: var(--muted); cursor: pointer;
+  transition: color var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease);
+}
+.view-tab:hover { color: var(--ink); }
+.view-tab.is-active {
+  color: var(--accent-strong);
+  background: var(--paper-2);
+  border-color: var(--line);
+  font-weight: var(--fw-600);
+}
 .logo-mark { width: 20px; height: 20px; color: var(--accent-strong); }
 .logo-text { font-size: var(--fs-19); font-weight: var(--fw-800); color: var(--ink); letter-spacing: 0.02em; }
 .topic-abbr {

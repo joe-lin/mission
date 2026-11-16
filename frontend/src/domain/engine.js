@@ -75,6 +75,82 @@ const ok = (state, logs = [], effects = {}) => ({
   effects: { ...EMPTY_EFFECTS(), ...effects }
 })
 
+// —— 自适应执行写入（部分确认计划时）——
+// EXEC_STEPS 的 writes 按 P1..P5 硬编码。当用户在「计划确认」只勾选部分项时，
+// 多数写入落到未启用项被 applyWrite 的 BR-02 守卫跳过，出现「STEP 在走、
+// 任务进度恒 0%」的死状态。全选时返回 null，调用方走原脚本（FR-05 基线逐字不变）；
+// 部分确认时按启用任务生成单调递进的进度阶梯，保证每步（step1..7）都有真实进展，
+// step6 保留 Gate 2（external→review），step7 收尾完成（仍受 applyWrite 的 gate 拦截）。
+const ADAPTIVE_LADDER = [12, 28, 45, 60, 75, 88] // step1..step6 进度锚点
+// 原剧本 8 步涉及的全部 code —— 「全选」判定的基准集（issue 级一致性）。
+const SCRIPT_CODES = new Set(
+  EXEC_STEPS.flatMap((st) => Object.keys(st.writes))
+)
+// 汇总步（step8）无写入，不参与「每步都有命中」的判定。
+const SCRIPT_STEPS = EXEC_STEPS.slice(0, -1)
+
+// 原剧本是否适用于当前已派发任务集合：
+// ① 已派发任务不得超出原剧本 code 集（P6+ 等新增项原剧本不会写它们）；
+// ② 原剧本每一步（除汇总步）都必须有写入命中已派发任务，否则该步完全落空。
+function scriptApplies(enabledCodes) {
+  if (enabledCodes.size === 0) return true
+  for (const c of enabledCodes) if (!SCRIPT_CODES.has(c)) return false
+  return SCRIPT_STEPS.every((st) => Object.keys(st.writes).some((c) => enabledCodes.has(c)))
+}
+
+export function resolveWrites(s, stepNo) {
+  const enabled = activePlan(s)
+  if (enabled.length === 0) return null
+  // 全选判定按**议题级**一致性：原剧本是为 P1–P5 编排的 8 步叙事，只有它完整
+  // 适用时整个 8 步才走原剧本（FR-05 基线逐字不变）；动态裁剪（只剩 1 项）或
+  // 新增项（P6+）则全程自适应，避免「部分步完全落空 → STEP 在走、任务不动」。
+  // 逐步判定会让不同步走不同路径，导致进度忽高忽低（如 done100 又退回 running45）。
+  const enabledCodes = new Set(enabled.map((p) => p.id))
+  if (scriptApplies(enabledCodes)) return null
+  const writes = {}
+  if (stepNo >= EXEC_STEPS.length) return writes // 汇总步无写入
+  if (stepNo === 7) {
+    enabled.forEach((p) => { writes[p.id] = ['done', 100] })
+    return writes
+  }
+  const progress = ADAPTIVE_LADDER[stepNo - 1]
+  enabled.forEach((p) => {
+    writes[p.id] = stepNo === 6 && p.level === 'external'
+      ? ['review', 80]
+      : ['running', progress]
+  })
+  return writes
+}
+
+// 自适应路径的事件文案：只引用本议题真实启用的任务。
+// 原剧本 EXEC_STEPS[].tx 逐字提到 P1–P5（「5 项任务」「P3 阻塞」「P5 发布完成」），
+// 动态裁剪后这些任务不存在，事件流会变成别的议题的记录甚至虚报发布完成。
+function adaptiveLog(stepNo, enabled, tasks) {
+  const codes = enabled.map((p) => p.id)
+  const label = codes.join('、')
+  const snapshot = codes.map((c) => {
+    const t = tasks[c]
+    return `${c} ${t?.status ?? 'queued'} ${t?.progress ?? 0}%`
+  }).join('；')
+  if (stepNo >= 8) {
+    return { kind: 'info', tx: `主 Agent 汇总执行结果：本议题 ${codes.length} 项任务（${label}）` }
+  }
+  if (stepNo === 6) {
+    return { kind: 'gate', tx: `Gate 2 人工授权关口：${label} 阶段产出待确认` }
+  }
+  if (stepNo === 7) {
+    const done = codes.filter((c) => tasks[c]?.status === 'done').length
+    return {
+      kind: done === codes.length ? 'ok' : 'info',
+      tx: `本议题 ${done}/${codes.length} 项任务收敛完成（${label}）`
+    }
+  }
+  if (stepNo === 1) {
+    return { kind: 'info', tx: `主 Agent 已按能力注册表路由 ${codes.length} 项任务（${label}），开始执行` }
+  }
+  return { kind: 'info', tx: `主 Agent 推进 ${label}：${snapshot}` }
+}
+
 // —— 派生 getters（原型同名函数，arch.md §5.1）——
 export const activePlan = (s) => s.plan.filter((p) => p.on)
 export const taskOf = (s, id) => s.tasks[id] || null
@@ -224,6 +300,9 @@ function applyWrite(s, id, status, progress, logs) {
     logs.push(log('warn', '未获授权的外部动作不得标记完成'))
     return
   }
+  // 进度单调：已完成的务不接受倒退回写（否则会出现 done100 又变 running45）。
+  if (t.status === 'done' && status !== 'done') return
+  if (progress < (t.progress || 0)) return
   t.status = status
   t.progress = progress
   t.note = noteFor(status)
@@ -301,11 +380,27 @@ export function applyAction(raw, action, payload = {}) {
       if (s.gateOpen) return ok(s) // FR-06：等待审批时「推进执行」不可用
       if (s.execStep >= EXEC_STEPS.length) return ok(s)
       const step = EXEC_STEPS[s.execStep]
-      for (const [id, [status, progress]] of Object.entries(step.writes)) {
+      const stepNo = s.execStep + 1
+      // 部分确认计划时按启用任务动态生成写入，保证每步进度真实变化；全选走原脚本。
+      const writes = resolveWrites(s, stepNo)
+      const adaptive = writes !== null
+      for (const [id, [status, progress]] of Object.entries(writes ?? step.writes)) {
         applyWrite(s, id, status, progress, logs)
       }
+      // D4 · 真实执行增量覆盖：若本次 advance 携带服务端 real 结果（code/status/progress），
+      // 用真实值覆盖 EXPECT 预期（draft 仅在后端/展示层消费，不落 task 状态；A1 不持久化）。
+      if (Array.isArray(payload.real)) {
+        for (const r of payload.real) {
+          applyWrite(s, r.code, r.status, r.progress, logs)
+        }
+      }
       s.execStep += 1
-      logs.push(log(step.kind, step.tx))
+      if (adaptive) {
+        const ev = adaptiveLog(stepNo, activePlan(s), s.tasks)
+        logs.push(log(ev.kind, ev.tx))
+      } else {
+        logs.push(log(step.kind, step.tx))
+      }
       if (step.gate === 'Gate 2') {
         s.gateOpen = true
         effects.modal = 'open'
@@ -328,7 +423,10 @@ export function applyAction(raw, action, payload = {}) {
       if (s.autoRunning && !s.gateManual) {
         logs.push(log('gate', '自动模式：闸门 2 按预设授权策略放行外部副作用动作'))
       } else {
-        logs.push(log('ok', '闸门 2 已授权：发布落地页动作放行'))
+        // 全选基线逐字保留；动态裁剪后本议题可能没有 P5，不得虚报发布动作。
+        logs.push(log('ok', p5
+          ? '闸门 2 已授权：发布落地页动作放行'
+          : '闸门 2 已授权：阶段产出已放行'))
       }
       effects.modal = 'close'
       if (s.autoPausedByGate) {

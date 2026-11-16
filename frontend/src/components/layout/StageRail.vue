@@ -7,7 +7,7 @@
       class="stage-tab"
       :class="tabClass(s)"
       role="tab"
-      :disabled="s.id > store.maxStage"
+      :disabled="s.id > store.maxStage || (s.id > 2 && s.id !== store.stage && store.deliberationPending)"
       :aria-selected="s.id === store.stage"
       :aria-current="s.id === store.stage ? 'step' : null"
       @click="store.dispatch('goto', { id: s.id })"
@@ -30,6 +30,8 @@ const stages = STAGES
 
 function tabClass(s) {
   if (s.id === store.stage) return 'is-active'
+  // 议事生成中，阶段 3–5 即使已解锁也按 locked 呈现（与 disabled 视觉一致）。
+  if (s.id > 2 && store.deliberationPending) return 'is-locked'
   if (s.id <= store.maxStage) return 'is-done'
   return 'is-locked'
 }

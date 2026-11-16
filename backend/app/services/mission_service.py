@@ -13,9 +13,11 @@ from datetime import datetime, timezone
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ConflictError, NotFoundError, ValidationError
-from app.repositories import mission_repo
+from app.repositories import audit_repo, mission_repo
 from app.schemas.mission import (
     EventLogOut,
+    MissionListItem,
+    MissionListOut,
     MissionOut,
     MissionReconcileOut,
     PlanItemOut,
@@ -105,6 +107,8 @@ def _event_dict(e: object) -> dict:
 
 async def create_mission(session: AsyncSession, data: dict) -> MissionOut:
     mission = await mission_repo.create(session, data)
+    # 同一事务内复制 B05 基线；前端 confirm / advance 才有 plan_item 可读写。
+    await mission_repo.ensure_baseline(session, mission.id)
     await session.commit()
     await session.refresh(mission)
     return MissionOut.model_validate(_mission_dict(mission))
@@ -115,6 +119,79 @@ async def get_mission(session: AsyncSession, mission_id: int) -> MissionOut:
     if mission is None:
         raise NotFoundError(f"mission {mission_id} 不存在")
     return MissionOut.model_validate(_mission_dict(mission))
+
+
+async def list_missions(
+    session: AsyncSession, limit: int = 50, offset: int = 0
+) -> MissionListOut:
+    """历史提案列表：mission 标量 + 最近一轮 Flow 结论，一次查两张既有表。"""
+    limit = min(max(int(limit), 1), 100)
+    offset = max(int(offset), 0)
+    archived = await audit_repo.archived_mission_ids(session)
+    with_history = await audit_repo.missions_with_history(session)
+    rows = await mission_repo.list_recent(session, limit, offset, archived)
+    total = await mission_repo.count(session, archived)
+    summaries = await audit_repo.list_flow_summaries(session, [m.id for m in rows])
+    items = []
+    for m in rows:
+        s = summaries.get(m.id, {})
+        items.append(MissionListItem(
+            id=m.id, topic=m.topic, stage=m.stage, max_stage=m.max_stage,
+            verified=m.verified, created_at=m.created_at, updated_at=m.updated_at,
+            flow_id=str(s.get("flow_id") or ""),
+            flow_status=str(s.get("flow_status") or ""),
+            verdict_status=str(s.get("verdict_status") or ""),
+            verdict_summary=str(s.get("verdict_summary") or ""),
+            steps_done=int(s.get("steps_done") or 0),
+            delete_mode="hard" if m.id not in with_history else "soft",
+        ))
+    return MissionListOut(items=items, total=total, limit=limit, offset=offset)
+
+
+async def delete_mission(
+    session: AsyncSession, mission_id: int, *,
+    actor_ref: str = "", request_id: str = "",
+) -> dict:
+    """按 Joe 拍板分流：从未编排且无审计/闸门记录 → 物理删除；否则 → 软删除。
+
+    安全边界：audit_log 是 RESTRICT 外键且 append-only，gate_approval 同样是 append-only；
+    只要二者任一有行，物理删会销毁证据或被数据库拒绝，必须走归档审计。
+    """
+    mission = await mission_repo.get(session, mission_id)
+    if mission is None:
+        raise NotFoundError(f"mission {mission_id} 不存在")
+    audit_n = await audit_repo.mission_audit_count(session, mission_id)
+    gate_n = await audit_repo.mission_gate_count(session, mission_id)
+    if audit_n == 0 and gate_n == 0:
+        await mission_repo.delete_physical(session, mission)
+        await session.commit()
+        return {"mission_id": mission_id, "mode": "hard"}
+    await audit_repo.set_mission_archived(
+        session, mission_id, archived=True,
+        actor_ref=actor_ref, request_id=request_id,
+    )
+    await session.commit()
+    return {"mission_id": mission_id, "mode": "soft"}
+
+
+async def archive_mission(
+    session: AsyncSession, mission_id: int, *, archived: bool = True,
+    actor_ref: str = "", request_id: str = "",
+) -> bool:
+    """逻辑删除议题：只追加 lifecycle 审计行，mission 与其它表数据原样保留。
+
+    物理删除被 audit_log 的 RESTRICT 外键与 append-only 红线禁止；
+    这里用「后行覆盖前行」的审计归并表达状态，直链 GET /missions/{id}
+    仍可只读访问，便于追溯（不造假、不销毁证据）。
+    """
+    if await mission_repo.get(session, mission_id) is None:
+        raise NotFoundError(f"mission {mission_id} 不存在")
+    await audit_repo.set_mission_archived(
+        session, mission_id, archived=archived,
+        actor_ref=actor_ref, request_id=request_id,
+    )
+    await session.commit()
+    return True
 
 
 async def update_mission(

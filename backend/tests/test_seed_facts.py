@@ -1,6 +1,6 @@
 """B11 · seed ↔ prd.md 第 2 节 逐字比对（纯 Python，无需 DB）。
 
-事实基线源：frontend/docs/prd.md §2（¥20,000 / 14 天 / 不做爬虫比价 /
+事实基线源：docs/prd.md §2（¥20,000 / 14 天 / 不做爬虫比价 /
 roles 4 位 / 4 条发言 / P1–P5 / 8 条 EXEC_STEPS / 9 类枚举）。
 seed 各 _*_rows() 必须与之一致；本测试逐条断言，漂移即失败。
 """
