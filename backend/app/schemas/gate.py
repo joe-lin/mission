@@ -32,3 +32,20 @@ class GateDecisionOut(BaseModel):
     decision: str
     gate_approval: dict
     audit: Optional[dict] = None
+
+
+class GatePendingItem(BaseModel):
+    """跨议题收件箱的一行待处理 Gate（只读，事实源 mission.gate_open）。"""
+    mission_id: int
+    topic: str
+    gate_label: str
+    opened_at: str          # mission.updated_at（开门时同步刷新）的代理值
+    budget: str
+    deadline: str
+    stage: int
+    exec_step: int
+
+
+class GatePendingOut(BaseModel):
+    items: list[GatePendingItem]
+    total: int

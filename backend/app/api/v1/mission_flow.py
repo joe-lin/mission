@@ -39,6 +39,7 @@ class FlowRunIn(BaseModel):
     flow_id: str = ""             # 续跑目标轮次（空则取最近一轮未完成）
     restart_from: int = 0         # 单阶段重跑：作废第 N 步及后续，从第 N 步重跑（配合 resume）
     retry_tasks: list[str] = []   # 任务级失败重跑：只重派发这些子任务（配合 resume，截断到 Step 4）
+    rollback_reason: str = ""     # 退回原因：只写审计，不进 LLM prompt（配合 restart_from）
 
     def normalized_mode(self) -> str:
         if self.mode not in ("dry_run", "live"):
@@ -85,6 +86,7 @@ async def run_flow(
             flow_id=body.flow_id,
             restart_from=body.restart_from,
             retry_tasks=body.retry_tasks,
+            rollback_reason=body.rollback_reason,
         )
     except (AgentRunError, ValueError) as exc:
         raise ValidationError(str(exc)) from exc

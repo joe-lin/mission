@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import NotFoundError, ValidationError
 from app.repositories import audit_repo, execution_repo, mission_repo
-from app.schemas.gate import GateApprovalOut, GateDecisionOut
+from app.schemas.gate import GateApprovalOut, GateDecisionOut, GatePendingOut
 from models.mission import Mission
 from models.task_runtime import TaskRuntime
 
@@ -228,3 +228,31 @@ async def list_gate_approvals(session: AsyncSession, mission_id: int) -> list[di
         ).model_dump()
         for r in rows
     ]
+
+
+async def list_pending_gates(
+    session: AsyncSession, *, include_archived: bool = False
+) -> GatePendingOut:
+    """跨议题待我处理收件箱：聚合所有 gate_open==1 的议题。
+
+    归档议题默认不进入收件箱（与历史列表口径一致）；待处理事实源是
+    mission.gate_open，而非 gate_approval（后者无 pending 态）。
+    """
+    exclude: set[int] | None = None
+    if not include_archived:
+        exclude = await audit_repo.archived_mission_ids(session)
+    rows = await audit_repo.list_pending_gates(session, exclude_mission_ids=exclude)
+    items = [
+        {
+            "mission_id": m.id,
+            "topic": m.topic,
+            "gate_label": "Gate 2",
+            "opened_at": m.updated_at,
+            "budget": m.budget,
+            "deadline": m.deadline,
+            "stage": m.stage,
+            "exec_step": m.exec_step,
+        }
+        for m in rows
+    ]
+    return GatePendingOut.model_validate({"items": items, "total": len(items)})

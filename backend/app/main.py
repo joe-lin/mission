@@ -7,6 +7,16 @@
 """
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+
+# flat layout：所有本地包（app / models / agent / db ...）以 backend/ 为 sys.path 根。
+# 直接 `python app/main.py`（cwd 为 backend/app/）时，sys.path[0] 是脚本所在目录，
+# 找不到顶层包 app；这里把 backend/ 补进 sys.path，使脚本可从任意 cwd 直接启动。
+_BACKEND_ROOT = Path(__file__).resolve().parent.parent
+if str(_BACKEND_ROOT) not in sys.path:
+    sys.path.insert(0, str(_BACKEND_ROOT))
+
 import json
 import os
 
@@ -17,7 +27,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
 from app.api.v1 import (
-    mission, templates, execution, events, agent_runs, deliberation, mission_flow,
+    mission, templates, execution, events, gates, agent_runs, deliberation, mission_flow,
 )
 from app.core.errors import AppError
 from app.core.logging import RequestIDMiddleware, get_logger
@@ -70,6 +80,7 @@ app.include_router(templates.router, prefix="/api/v1")
 app.include_router(mission.router, prefix="/api/v1")
 app.include_router(execution.router, prefix="/api/v1")
 app.include_router(events.router, prefix="/api/v1")
+app.include_router(gates.router, prefix="/api/v1")
 app.include_router(agent_runs.router, prefix="/api/v1")
 app.include_router(deliberation.router, prefix="/api/v1")
 app.include_router(mission_flow.router, prefix="/api/v1")
@@ -128,4 +139,15 @@ async def handle_unexpected(request: Request, exc: Exception):
     return JSONResponse(
         status_code=500,
         content={"code": 50000, "message": "服务器内部错误", "data": None},
+    )
+
+
+if __name__ == "__main__":
+    import uvicorn
+    # 把同一份 dictConfig 喂给 uvicorn，让 uvicorn.* 走我们的 handler / formatter。
+    uvicorn.run(
+        "app.main:app",
+        host="0.0.0.0",
+        port=8000,
+        reload=True
     )

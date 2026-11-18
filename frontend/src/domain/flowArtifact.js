@@ -328,7 +328,12 @@ export function dispatchView(artifact) {
       tables: ans.tables,
       wave: Number(t && t.wave) || 0,
       reused: !!(t && t.reused),
-      runId: asText(t && t.run_id)
+      runId: asText(t && t.run_id),
+      // 第一梯队 #4：任务级调用轨迹（后端 Step 4 artifact 记录，旧数据缺字段时兜底）。
+      agent: asText(t && t.agent),
+      model: asText(t && t.model),
+      at: asText(t && t.at),
+      elapsedMs: Number(t && t.elapsed_ms) || 0
     }
   })
   return {
@@ -344,6 +349,35 @@ export function dispatchView(artifact) {
     dispatch: asText(a.dispatch),
     source: asText(a.source)
   }
+}
+
+// 结果交付页「编排口径」视图（domain 纯函数）：
+// 走完 5 步编排后，目标达成度 / 未完成项 / 产出物清单应统一从 Step 4 的真实子任务
+// 派生，与验收报告同源，避免同屏出现「验收 PASS 但达成度 0%」的两套口径。
+// 本地引擎态（store.plan/tasks）仅保留给 Stage 01–04 的本地推进模式。
+// present=false 表示本议题未走编排（无 Step 4 artifact），界面应回退本地引擎态。
+export function flowDeliveryView(flowSteps) {
+  const steps = Array.isArray(flowSteps) ? flowSteps : []
+  const step4 = steps.find((s) => Number(s && s.step_no) === 4)
+  const artifact = step4 && step4.artifact
+  if (!artifact || typeof artifact !== 'object') {
+    return { present: false, achievement: 0, doneCount: 0, total: 0, unfinished: [], deliverables: [] }
+  }
+  const view = dispatchView(artifact)
+  const total = view.summary.total || view.tasks.length
+  const doneCount = view.summary.done || view.tasks.filter((t) => t.status === 'done').length
+  const achievement = total > 0 ? Math.round((doneCount / total) * 100) : 0
+  const unfinished = view.tasks
+    .filter((t) => t.status !== 'done')
+    .map((t) => ({ code: t.code, title: t.title, status: t.status, label: t.statusLabel }))
+  const deliverables = view.tasks.map((t) => ({
+    code: t.code,
+    title: t.title,
+    status: t.status,
+    label: t.statusLabel,
+    headline: t.headline || t.title
+  }))
+  return { present: true, achievement, doneCount, total, unfinished, deliverables }
 }
 
 export function verdictView(artifact) {
@@ -396,4 +430,43 @@ function safeJson(obj) {
   } catch (e) {
     return String(obj)
   }
+}
+
+// Step 5 确定性验收机检证据视图（第一梯队 #1，domain 纯函数）：
+// 把后端 acceptance_checks() 的结构化结果归一为可渲染列表；旧数据缺字段时
+// 落入 ok=false 且 checks 为空，界面不崩、不误报「已通过」。
+const CHECK_LABELS = {
+  status_enum: '验收结论合法（PASS / REJECTED）',
+  issues_guard: '无遗留问题方可判通过',
+  dispatch_guard: '子任务无失败/阻塞方可判通过'
+}
+
+export function acceptanceView(acceptance) {
+  const a = acceptance && typeof acceptance === 'object' ? acceptance : {}
+  const checks = asList(a.checks).map((c) => ({
+    id: asText(c && c.id),
+    ok: !!(c && c.ok),
+    label: CHECK_LABELS[asText(c && c.id)] || asText(c && c.id),
+    detail: asText(c && c.detail)
+  }))
+  return {
+    present: !!a.checks && checks.length > 0,
+    ok: !!a.ok,
+    checks
+  }
+}
+
+// 步骤级「沿用待复核」判定（domain 纯函数，T2）：
+// 以**最后一次**退回的 from_step 为界——之前的步骤被沿用，含该步及之后是本轮重跑。
+// 与后端 _collect_flow_steps 的作废口径同源，不自行维护另一套状态。
+export function stepReuseView(step, rollbacks) {
+  const s = step && typeof step === 'object' ? step : {}
+  const no = Number(s.step_no) || 0
+  const list = Array.isArray(rollbacks) ? rollbacks : []
+  if (!list.length || !no) return { kind: 'fresh', label: '本轮新生成' }
+  const last = list[list.length - 1]
+  const from = Number(last && last.from_step) || 0
+  return no < from
+    ? { kind: 'reused', label: '沿用待复核' }
+    : { kind: 'fresh', label: '本轮新生成' }
 }

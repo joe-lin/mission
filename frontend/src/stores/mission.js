@@ -18,6 +18,7 @@ import { CLOCK_DEFAULT, ROLES_DEFAULT } from '@/domain/fixtures.js'
 import { createInitialState, snapshotState, clonePlan } from '@/domain/state.js'
 import { stamp, toUtcIso } from '@/domain/format.js'
 import * as E from '@/domain/engine.js'
+import * as FA from '@/domain/flowArtifact.js'
 
 // runner 调度钩子：由 composables/useAutoRunner.js 注入（services 层单向依赖 store，
 // store 不 import runner，避免循环依赖；见 arch.md §4 分层图）。
@@ -83,9 +84,11 @@ export const useMissionStore = defineStore('mission', {
     // —— Mission Control · 5 步 Agent 编排（产物只存服务端 audit_log）——
     flowStatus: 'idle',       // idle | loading | ready | failed
     flowSteps: [],            // [{step_no, name, artifact, run_ids, at}]
+    flowRollbacks: [],        // 最近一轮的退回链（append-only 审计复原，T4）
+    flowAcceptance: null,     // Step 5 确定性机检证据 {ok, checks[]}（第一梯队 #1）
     flowFinalReport: null,
     flowId: '',
-    flowMode: 'dry_run',
+    flowMode: 'live',   // 默认真实接口（用户拍板 2026-11-18）；radio 可切回 dry_run
     flowError: null,
     flowPanelOpen: false,
 
@@ -117,13 +120,24 @@ export const useMissionStore = defineStore('mission', {
     planError: null,
 
     // —— 顶栏独立 Tab · 历史提案（只读；事实源是服务端 audit_log）——
-    topView: 'mission',        // mission | history
+    topView: 'mission',        // mission | history | review
     historyItems: [],          // GET /missions 原始行（视图模型在 domain 层归一）
     historyTotal: 0,
     historyLoading: false,
     historyError: null,
     historyRounds: {},         // missionId → GET /missions/{id}/flows 原样缓存
-    expandedHistoryId: null
+    expandedHistoryId: null,
+
+    // —— #7 顶栏独立 Tab · 待我处理（跨议题 Gate 审批收件箱）——
+    pendingGates: [],          // GET /gates/pending 原始行
+    pendingGatesTotal: 0,
+    pendingGatesLoading: false,
+    pendingGatesError: null,
+
+    // —— #6 交付记录（只读；requirement_id 别名 + token 用量）——
+    deliveryRecord: null,
+    deliveryLoading: false,
+    deliveryError: null
   }),
 
   getters: {
@@ -150,6 +164,9 @@ export const useMissionStore = defineStore('mission', {
     allSettled: (s) => E.allSettled(s),
     overallPct: (s) => E.overallPct(s),
     achievement: (s) => E.achievement(s),
+    // 结果交付页编排口径：走完 5 步后从 Step 4 子任务派生达成度/未完成项/产出物，
+    // 与验收报告同源（本地引擎态 achievement/unfinished 仅服务 Stage 01–04 本地推进）。
+    flowDelivery: (s) => FA.flowDeliveryView(s.flowSteps),
     planStats: (s) => E.planStats(s),
     unfinished: (s) => E.unfinished(s),
     gateImpact: (s) => E.gateImpact(s),
@@ -236,9 +253,14 @@ export const useMissionStore = defineStore('mission', {
         this.advanceInFlight = false // 重放不继承上一议题的服务端推进在途标记
         this.flowStatus = 'idle'
         this.flowSteps = []
+        this.flowRollbacks = []
+        this.flowAcceptance = null
         this.flowFinalReport = null
         this.flowId = ''
         this.flowError = null
+        // #6：交付记录属于上一议题的审计摘要，重放不继承。
+        this.deliveryRecord = null
+        this.deliveryError = null
         // D4：重放必须回到离线基线，不把上一议题的动态议事内容带进新会话。
         this.deliberationSource = 'fixture'
         this.deliberationStatus = 'idle'
@@ -480,12 +502,62 @@ export const useMissionStore = defineStore('mission', {
       }
     },
 
-    // —— 顶栏独立 Tab · 历史提案（两个只读端点，事实源为服务端审计）——
+    // —— 顶栏独立 Tab · 历史提案 / 待我处理（只读端点，事实源为服务端审计）——
     setTopView(view) {
-      this.topView = view === 'history' ? 'history' : 'mission'
+      this.topView = ['history', 'review'].includes(view) ? view : 'mission'
       if (this.topView === 'history' && !this.historyItems.length && !this.historyLoading) {
         this.loadMissionHistory()
       }
+      // 收件箱是易变视图：审批后 gate_open 被清，故每次进入都重新拉取，
+      // 不能像历史提案那样只在空态懒加载，否则会展示已处理的陈旧项。
+      if (this.topView === 'review') {
+        this.fetchPendingGates()
+      }
+    },
+    // #7：跨议题待处理 Gate 收件箱（只读；gate_open==1 为服务端事实源）。
+    async fetchPendingGates() {
+      this.pendingGatesLoading = true
+      this.pendingGatesError = null
+      try {
+        const data = await MissionRepository.getPendingGates()
+        this.pendingGates = Array.isArray(data.items) ? data.items : []
+        this.pendingGatesTotal = Number(data.total) || this.pendingGates.length
+      } catch (e) {
+        this.pendingGatesError = e.message || '加载待处理事项失败'
+        this.pendingGates = []
+        this.pendingGatesTotal = 0
+      } finally {
+        this.pendingGatesLoading = false
+      }
+    },
+    // #6：拉取交付记录（requirement_id = mission.id 别名 + 已采集 token 用量）。
+    async loadDeliveryRecord(id) {
+      const target = id ?? this.missionId
+      if (target == null) return
+      this.deliveryLoading = true
+      this.deliveryError = null
+      try {
+        const data = await MissionRepository.getDeliveryRecord(target)
+        this.deliveryRecord = data || null
+      } catch (e) {
+        this.deliveryError = e.message || '加载交付记录失败'
+        this.deliveryRecord = null
+      } finally {
+        this.deliveryLoading = false
+      }
+    },
+    // #7：从收件箱进入某议题的 Gate 审批——复用当前议题的 GateModal。
+    // 先切回工作区并复原该议题（服务端事实源），再打开 Gate 模态与审计轨迹。
+    async openPendingGate(item) {
+      const id = item && item.mission_id
+      if (id == null) return
+      this.topView = 'mission'
+      this.flowPanelOpen = true
+      this.syncMissionUrl(id)
+      await this.resumeMission(id)
+      await this.loadGateAudit(id)
+      this.gateModalOpen = true
+      this.gateFocusSeq += 1
     },
     async loadMissionHistory() {
       this.historyLoading = true
@@ -840,6 +912,8 @@ export const useMissionStore = defineStore('mission', {
     // flowPanelOpen 不清：从历史列表进来时希望在原面板里直接看到新议题。
     _clearFlowState() {
       this.flowSteps = []
+      this.flowRollbacks = []
+      this.flowAcceptance = null
       this.flowFinalReport = null
       this.flowId = ''
       this.flowStatus = 'idle'
@@ -901,7 +975,7 @@ export const useMissionStore = defineStore('mission', {
       return { grant, execGrant }
     },
 
-    async runMissionFlow(mode = 'dry_run', { resume = false, restartFrom = 0, retryTasks = [] } = {}) {
+    async runMissionFlow(mode = 'dry_run', { resume = false, restartFrom = 0, retryTasks = [], rollbackReason = '' } = {}) {
       if (this.flowStatus === 'loading') return
       if (this.missionId == null) {
         this.showToast('议题未落库，无法运行 5 步编排')
@@ -911,6 +985,8 @@ export const useMissionStore = defineStore('mission', {
       this.flowError = null
       this.flowMode = mode
       this.flowSteps = []
+      this.flowRollbacks = []
+      this.flowAcceptance = null
       this.flowFinalReport = null
       try {
         const { grant, execGrant } = await this._grantFlowTickets(mode)
@@ -922,7 +998,8 @@ export const useMissionStore = defineStore('mission', {
           resume,
           flowId: resume ? this.flowId : '',
           restartFrom,
-          retryTasks
+          retryTasks,
+          rollbackReason
         })
         if (!out) throw new Error('编排服务无响应')
         this._applyFlowResult(out)
@@ -982,9 +1059,25 @@ export const useMissionStore = defineStore('mission', {
       await this.runMissionFlow(mode, { resume: true, restartFrom: stepNo })
     },
 
+    // 退回复跑（T3）：业务语义入口，底层复用 restart_from 级联重跑，不另起引擎路径。
+    // 原因只写服务端 append-only 审计，绝不进入 LLM prompt（后端 run() 层隔离）。
+    async rollbackFlowStep(stepNo, reason, mode = 'dry_run') {
+      if (this.flowStatus === 'loading') return
+      if (this.missionId == null) { this.showToast('议题未落库，无法退回重做'); return }
+      if (!this.flowId) { this.showToast('没有可退回的编排轮次'); return }
+      const why = String(reason || '').trim()
+      if (!why) { this.showToast('请填写退回原因（将写入审计）'); return }
+      await this.runMissionFlow(mode, {
+        resume: true, restartFrom: stepNo, rollbackReason: why
+      })
+    },
+
     _applyFlowResult(out) {
       this.flowId = out.flow_id || ''
       this.flowSteps = Array.isArray(out.steps) ? out.steps : []
+      this.flowRollbacks = Array.isArray(out.rollbacks) ? out.rollbacks : []
+      // 机检证据：run() 直接给 acceptance；read() 从 verdict.acceptance 复原。
+      this.flowAcceptance = out.acceptance || (out.verdict && out.verdict.acceptance) || null
       this.flowFinalReport = out.final_report || null
       this.flowStatus = out.status === 'completed' ? 'ready' : 'failed'
       this.flowError = out.reason || null
@@ -1004,6 +1097,8 @@ export const useMissionStore = defineStore('mission', {
         this._applyFlowResult({
           flow_id: out.flow_id,
           steps: out.steps,
+          rollbacks: out.rollbacks,
+          verdict: out.verdict,
           final_report: out.final_report,
           status: out.status === 'in_progress' ? 'failed' : out.status,
           reason: out.reason

@@ -278,6 +278,183 @@ def test_llm_service_injected_backend_retry_and_scrub():
             assert secret not in str(ei.value)
 
 
+def test_praison_invoker_passes_verbose_and_logs_once(monkeypatch):
+    """同一份回答只打印一次：praison 分支传 verbose=False，invoke 打一条摘要日志。
+
+    用假 factory 注入，不加载 praisonaiagents、不联网（延续本文件不依赖 rag 组的约定）。
+    """
+    from types import SimpleNamespace
+
+    import agent.llm as llm_pkg
+    from agent.llm import service as svc_mod
+    from agent.runtime.contracts import RunMode
+
+    seen: dict = {}
+
+    class FakeLLM:
+        def get_response(self, prompt, **kwargs):
+            seen.update(kwargs)
+            return "same-answer"
+
+    # `_load_invoker` 走 `from agent.llm import factory`，命中包的 factory 属性即可，
+    # 不加载真实 praisonaiagents（延续本文件不依赖 rag 组的约定）。
+    monkeypatch.setattr(
+        llm_pkg, "factory", SimpleNamespace(praison_llm=FakeLLM()), raising=False
+    )
+
+    svc = svc_mod.LLMService(backend="praison", verbose=False)
+    assert svc.verbose is False
+    assert svc.invoke("p", RunMode.LIVE) == "same-answer"
+    # 关键：库被显式要求关闭双打印
+    assert seen.get("verbose") is False
+
+    # 显式 verbose=True 时可恢复库级详细面板（保留调试通道）
+    seen.clear()
+    svc2 = svc_mod.LLMService(backend="praison", verbose=True)
+    assert svc2.verbose is True
+    assert svc2.invoke("p", RunMode.LIVE) == "same-answer"
+    assert seen.get("verbose") is True
+
+
+def test_verbose_default_follows_settings():
+    """verbose 缺省时跟随 settings.agent_llm_verbose（默认 false）。"""
+    from agent.llm.service import LLMService
+
+    svc = LLMService()
+    assert svc.verbose == settings.agent_llm_verbose
+
+
+def test_normalize_usage_accepts_praison_and_langchain_shapes():
+    """#6：两种后端的 usage 结构统一为 prompt/completion/total；空值不伪造 0。"""
+    from agent.llm.service import LLMService
+
+    assert LLMService._normalize_usage({
+        "prompt_tokens": 12, "completion_tokens": 5, "total_tokens": 17
+    }) == {"prompt_tokens": 12, "completion_tokens": 5, "total_tokens": 17}
+    assert LLMService._normalize_usage({
+        "input_tokens": 8, "output_tokens": 3
+    }) == {"prompt_tokens": 8, "completion_tokens": 3, "total_tokens": 11}
+    assert LLMService._normalize_usage(None) == {}
+    assert LLMService._normalize_usage({"model": "x"}) == {}
+
+
+def test_praison_invoker_requests_and_extracts_token_usage(monkeypatch):
+    """#6：praison 分支显式要 usage，并把 (text, TokenUsage) 拆成正文 + 规范计数。"""
+    from types import SimpleNamespace
+
+    import agent.llm as llm_pkg
+    from agent.llm import service as svc_mod
+    from agent.runtime.contracts import RunMode
+
+    seen = {}
+
+    class FakeTokenUsage:
+        def to_dict(self):
+            return {"prompt_tokens": 9, "completion_tokens": 4, "total_tokens": 13}
+
+    class FakeLLM:
+        def get_response(self, prompt, **kwargs):
+            seen.update(kwargs)
+            return "answer", FakeTokenUsage()
+
+    monkeypatch.setattr(
+        llm_pkg, "factory", SimpleNamespace(praison_llm=FakeLLM()), raising=False
+    )
+    svc = svc_mod.LLMService(backend="praison")
+    text, usage = svc.invoke_with_usage("p", RunMode.LIVE)
+    assert text == "answer"
+    assert usage == {"prompt_tokens": 9, "completion_tokens": 4, "total_tokens": 13}
+    assert seen.get("return_token_usage") is True
+    assert seen.get("verbose") is False
+    assert seen.get("stream") is False, "必须关流式，否则 praison 返回的 usage 全 0"
+    # 只取正文的旧入口行为不变
+    assert svc.invoke("p", RunMode.LIVE) == "answer"
+
+
+def test_praison_zero_usage_falls_back_to_last_token_metrics(monkeypatch):
+    """回归：praison 流式缺陷会返回全 0 TokenUsage；须从 last_token_metrics 兜底。"""
+    from types import SimpleNamespace
+
+    import agent.llm as llm_pkg
+    from agent.llm import service as svc_mod
+    from agent.runtime.contracts import RunMode
+
+    class ZeroUsage:
+        def to_dict(self):
+            return {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+
+    class Metrics:
+        prompt_tokens = 11
+        completion_tokens = 7
+        total_tokens = 18
+
+    class FakeLLM:
+        last_token_metrics = Metrics()
+
+        def get_response(self, prompt, **kwargs):
+            return "answer", ZeroUsage()
+
+    monkeypatch.setattr(
+        llm_pkg, "factory", SimpleNamespace(praison_llm=FakeLLM()), raising=False
+    )
+    text, usage = svc_mod.LLMService(backend="praison").invoke_with_usage(
+        "p", RunMode.LIVE
+    )
+    assert text == "answer"
+    assert usage == {"prompt_tokens": 11, "completion_tokens": 7, "total_tokens": 18}
+
+
+def test_agent_run_audit_summary_carries_token_usage():
+    """#6：用量随 RunOutcome 落到 agent_run_* 审计摘要；未采集时不写该键。"""
+    from agent.runtime.contracts import RunOutcome
+
+    base = dict(
+        run_id="r1", mission_id=1, mode="live", status="completed",
+        agent_name="a", model="m", answer="x",
+    )
+    with_usage = RunOutcome(
+        **base, token_usage={"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}
+    )
+    assert with_usage.audit_summary()["token_usage"]["total_tokens"] == 5
+    without = RunOutcome(**base)
+    assert "token_usage" not in without.audit_summary()
+
+
+def test_llm_call_done_logged_via_mission_api_logger(monkeypatch):
+    """摘要须经有 handler 的 mission.api logger 打出一次，且不含正文。
+
+    回归：上一轮误用 logging.getLogger(__name__)（无 handler、继承 root WARNING），
+    info 被过滤，前端跑完但后台无日志。这里锁定 logger 身份 + info 调用次数 +
+    字段与正文脱敏；用 mock 替换 logger，避免依赖全局 caplog / logger 状态。
+    """
+    import json as _json
+    from unittest.mock import MagicMock
+
+    import agent.llm.service as svc_mod
+    from agent.runtime.contracts import RunMode
+
+    assert svc_mod.logger.name == "mission.api"  # 关键：模块绑定的是有 handler 的 logger
+
+    fake_logger = MagicMock()
+    monkeypatch.setattr(svc_mod, "logger", fake_logger)
+
+    secret_answer = "SECRET_ANSWER_BODY_不应出现在日志"
+    svc = svc_mod.LLMService(invoker=lambda p: secret_answer)
+    out = svc.invoke("SECRET_PROMPT_BODY", RunMode.LIVE)
+    assert out == secret_answer
+
+    # 只调用一次 info
+    assert fake_logger.info.call_count == 1
+    payload = _json.loads(fake_logger.info.call_args.args[0])
+    assert payload["event"] == "llm_call_done"
+    assert payload["backend"] == svc.backend
+    assert payload["answer_chars"] == len(secret_answer)
+    # 正文脱敏：prompt / 回答内容都不得进日志
+    raw = fake_logger.info.call_args.args[0]
+    assert "SECRET_ANSWER_BODY" not in raw
+    assert "SECRET_PROMPT_BODY" not in raw
+
+
 # ============================================================================
 # 代码侧缺口回归（2026-11-15）
 # P0：调用链一致 / 无模块级导入副作用 / 授权引用绑定 / 端点凭证 / actor_ref 签发

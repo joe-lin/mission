@@ -2369,3 +2369,244 @@ issues 无标题紧随其后，层次不清。
 
 **回归**：前端 10 文件 312 passed、eslint 干净、token PASS=74 FAIL=0、
 `npm run build` 通过；后端未改动。
+
+### 顶栏议题上下文与 Tab 的归属关系（2026-11-16）
+
+> 触发：Joe 截图指出顶栏里「为『小ai导购』…」这段议题标题夹在 Tab 与状态徽章之间，
+> 与左侧 Tab 信息割裂、缺少归属。
+
+**根因**：原 `.topic-abbr` 只是 `flex:1` 的裸文本，无标签、无 id、无容器，
+视觉上既不属于 Tab 也不属于状态区；且历史 Tab 激活时仍显示当前议题标题，上下文错配。
+
+**改版**（只动 `TopBar.vue`，不新增 .vue）：
+- 裸文本改为带容器/边框的「上下文胶囊」：`议题 | 标题（省略）| #id`，
+  `议题` 用强调色作归属标签，id 用 mono 灰色，hover 看全文；
+- 按 `topView` 切换上下文：历史 Tab 显示 `历史 | 服务端审计事实源 · 共 N 条`；
+- `.state-slot` 加 `margin-left:auto` 保持靠右（原由 flex:1 的裸文本顶开）。
+
+**真机（Chrome）**：当前议题视图胶囊为「议题 | 为『小ai导购』做上线前准备：完成竞品调研 | #21」；
+历史视图为「历史 | 服务端审计事实源 · 共 5 条」；状态区 x=947 靠右，视觉分组清晰。
+
+**回归**：前端 10 文件 312 passed、eslint 干净、token PASS=74 FAIL=0、build 通过。
+
+### LoopForge 对标分析与退回复跑方案简报（2026-11-17）
+
+> 触发：Joe 要求「学习 LoopForge，对比 mission 优劣势，找出借鉴点」，
+> 并要求「把分析报告沉淀为 md；退回复跑出具体改造方案与影响面评估」。
+
+**交付物**
+- `docs/loopforge-comparison.md`：LoopForge（Go 自托管交付平台，2.8k star）与 mission 的
+  定位对照、mission 五项优势证据链、七项差距、三梯队借鉴清单与推进顺序。
+  资料取自 GitHub API（README/architecture/design/validation/open-source-scope），非契约文件。
+- `docs/brief-rollback-rerun.md`：退回复跑方案简报。核心判断是**已有 `restart_from=N`
+  级联重跑，方案定位为语义升级而非新造引擎**；补退回原因审计、业务语义、
+  追溯视图与「沿用待复核」标记，含 7 项约束核对、6 项风险缓解、5 个编号步骤的
+  DoD 与 T1–T5 原子任务顺序。文末留 PM/设计/架构/试点四方签字位，**待拍板**。
+
+**边界**：本次只产出文档，**未改任何代码**；brief 未经签字不得进入 T1。
+
+### 退回复跑 T1–T5 落地（2026-11-17，Joe 签字通过「按 T1→T5 一次一条原子任务推进」）
+
+> 触发：Joe 对 `docs/brief-rollback-rerun.md` 签字通过，要求逐条原子任务推进；T1–T4 已依次完成，T5 收尾。
+
+**核心判断**：复用既有 `restart_from=N` 级联重跑，定位为语义升级而非新造引擎。新增退回原因只写 append-only 审计、**绝不进入 LLM prompt**；UI 增退回入口与「沿用待复核」标记；历史轮次可追溯退回链。
+
+**分任务落地**
+- T1 后端：`mission_flow.run()` 加 `rollback_reason`（trim、≤200 字、必须配 `restart_from`），truncate 审计 payload 扩 `kind/rollback_reason/actor_ref`，新增 `_rollback_entries()`，`read()/read_all()` 输出 `rollbacks`；API `FlowRunIn` 透传；4 个单测。
+- T2 前端 domain：`flowArtifact.js` 增 `stepReuseView()`（以最后一次退回 `from_step` 为界，界前沿用、界含及之后重跑）；`missionHistory.js` 增 `rollbackView()`，每轮带 `rollbacks`。
+- T3 service/store：`repository.js` 请求体带 `rollback_reason`；store 增 `flowRollbacks` state、`rollbackFlowStep()`（空原因/无 flowId/无 missionId 拦截）、`_applyFlowResult` 同步退回链、切议题清空。
+- T4 UI：`App.vue` Step 2–5 退回按钮 + 原因输入 + 成本确认弹窗、沿用徽章、历史轮次退回链；仅用既有 token，未新增 `.vue`。
+- T5 收尾：独立评审（`docs/review-rollback-rerun-v1.0.md`，不-self-证）+ A-PLAN 登记 + 全量回归。
+
+**独立评审发现与闭环**：评审发现 1 项 P1——退回完成后 `run()` 未返回 `rollbacks`，前端 `_applyFlowResult` 将其置空，「沿用待复核」徽章丢失（组件测试手工注入掩盖）。已修复：`run()` 返回链追加 `rollbacks`（与 `read()` 同口径）、后端断言 `out['rollbacks']`、前端 store 测试 mock 带 `rollbacks` 并断言 `flowRollbacks` 填充。另有 6 项 P2（测试证据强度/两段式弹窗 vs brief 单弹窗/乱序边界/前端长度预校验/422 API 用例），按分级不阻塞放行，登记交签字方决定是否纳入后续，本轮不擅自扩大范围。
+
+**回归（P1 修复后实测）**：后端 `pytest -q` 149 passed, 37 skipped；前端 10 文件 324 passed；eslint 干净；token PASS=74 FAIL=0；`npm run build` 通过；`.vue` 仍为 21。
+
+**签字**：`review-rollback-rerun-v1.0.md` 结论为「P0=0、P1 已闭环、P2=6 不阻塞，建议放行 D1–D4」。D1 PM（文案/成本口径）、D2 设计（沿用徽章语义）、D3 架构（prompt 隔离边界）、D4 试点负责人（T1–T5 完成确认）四项**待签**，签字后本落地项方可关闭。
+
+### 第一梯队 #1/#4 落地（2026-11-18，Joe 拍板「排期做掉」）
+
+> 触发：Joe 要求把 `loopforge-comparison.md` 第一梯队里未做的 #1、#4 排期实施（#2 部分、#3 退回复跑已完成）。
+
+**#1 确定性机检纳入 Step 5 验收证据链**
+- 后端 `mission_flow.py` 新增纯函数 `acceptance_checks()`：三条断言（status 枚举 / issues 守卫 / dispatch 守卫），dry_run 下 PENDING 为合法演练终态；
+- Step 5 跑完追加 `mission_flow_checks` 审计行（只 INSERT），verdict 带 `acceptance`；机检未通过则 `mission.verified` 不置 1、事件写 warn（不造假达成）；
+- `read()`/`read_all()` 复原 verdict 时校验 flow_id + 有效 Step 5，防止 truncate 后旧机检冒充本轮；`run()` 返回带 acceptance；
+- 前端 store `flowAcceptance` 四路径（run/load/clear/reset）一致处理 + `acceptanceView()` 纯函数 + Step 5 机检证据条（三条断言、通过状态）。
+
+**#4 Artifact 快照 + 工具轨迹可见化**
+- `dispatch_tasks()` 对每个真实子任务调用前后计时，任务记录补 `agent/model/at/elapsed_ms`，存 Step 4 artifact（沿用 audit_log.after_json，无新增表）；
+- 前端 `dispatchView()` 暴露轨迹字段（旧数据缺字段兜底 0/空），Step 4 详情展开展示「调用 X · model · 耗时 · 时刻」；
+- reuse 任务不展示旧耗时（本轮未真实调用）。
+
+**独立评审与闭环**：`review-tierv1-1and4-v1.0.md`（不-self-证）。发现 3 项 P1 全部修复：① 重跑失败后旧 verdict/机检冒充本轮 → read 校验 flow_id + 有效 Step 5；② dry_run 机检恒失败 → PENDING 纳入演练合法终态；③ 机检阻断决定无端到端测试 → 补 feedback 因果链用例。另有 4 项 P2，3 项已修（新一轮清理、reuse 轨迹、空壳 acceptance 自洽），1 项（续跑 run() 返回 acceptance 缺失，非阻塞）留作已知。
+
+**回归**：后端 154 passed / 37 skipped；前端 10 文件 331 passed；eslint 干净；token PASS=74 FAIL=0；build 通过；`.vue` 仍 21。红线未动（无新增表、未改 guard、append-only 保持）。
+
+**签字**：评审结论「可放行」，1 项 P2 已知项由试点负责人确认是否后续处理。
+
+### 第一梯队 #2 统一角色注册表落地（2026-11-18，Joe 拍板「按方案 B 推进，两套角色是同一批」）
+
+> 触发：Joe 确认 `loopforge-comparison.md` 第一梯队 #2 按方案 B 实施，并明确「两套角色是同一批」，要求推进开发。至此第一梯队 4 项全部完成。
+
+**改造内容**
+- 新增 `backend/roles/` 统一注册表：13 个角色（6 议事人设型 + researcher + 7 个 5 步职能含 moderator）统一登记，稳定 role_id，`RoleSpec` frozen dataclass；
+- 5 步流程 `_STEP_PROMPTS`/`_STEP_AGENT` 与议事 `ROLE_PROMPTS`/rules/主持人全部从注册表派生，消除「两套角色各写一份」；
+- 人设经 `resolved_prompt()` 调用时读盘（import 期无 IO），议事 rules 提为全局单一常量，moderator 纳入统一 lookup；
+- model 覆盖位就位（默认走全局 settings），为「换模型不动引擎代码」留接口。
+
+**关键设计澄清**：两组角色是「同一注册表里的两类资产」，并非合并为同一身份——5 步职能与议事专家是各自独立的 role_id、各有 prompt 与职责；role_code / agent_name 只是各自系统内元数据。全项目其余角色散落（execution_service.REAL_MAP / agent_factory / 前端 registry.js）不在本次范围。
+
+**独立评审与闭环**：`review-roles-registry-v1.0.md`（不-self-证）。初评发现 2 项 P1 全部修复：① 行为等价 golden 锁不足（原 7 步只锁 2 步）→ 补 7 步 prompt 全文 + 6 个精确 path + rules/moderator 全文独立基线；② 唯一事实源不完整（prompt 覆盖不生效 / rules 冗余 / moderator 不在 lookup）→ `_role_prompt` 走 `resolved_prompt`、rules 提单一常量、moderator 纳入 ROLES，4 点实测通过。另 3 项 P2 措辞/测试已修，2 项（全项目收敛、运行时动态覆盖）为范围外/可接受限制。
+
+**行为等价**：运行时 7 步 agent_name + prompt、议事 rules、主持人文本与改造前逐字一致（9 个 golden 测试锁定），dry_run 基线不破。
+
+**回归**：后端 163 passed / 37 skipped（新增 9 个 test_roles）；无新增表、未改 guard、append-only 保持。
+
+**签字**：评审结论「可放行」。第一梯队 #1–#4 全部落地完成。
+
+### LLM 调用日志去重（2026-11-18，用户要求「保留只打印一次」）
+
+> 触发：用户发现真实调用时同一份回答打两遍（截图：Generating 面板 + Response 面板）。
+
+**根因**：PraisonAI 库 `get_response(verbose=True)` 固有行为——流式阶段用 `Live(display_generating)` 实时显示一次，流结束后再 `display_interaction()` 打一次完整 Response（标题 `Response (29.8s)` 来自库 `main.py:366`）。我们三处没关 verbose：factory 构造 `LLM(...)` 默认 `self.verbose=True`（库 llm.py:577）、`get_response` 默认 `verbose=True`（:3038）、`service.py` 调用也没传 → 双重打印。同一次模型调用，非重复调用。
+
+**改造**：
+- settings 新增 `agent_llm_verbose`（默认 false）；
+- `LLMService` 加 `verbose` 参数（缺省跟随 settings），praison 分支 `llm.get_response(prompt, verbose=self.verbose)`；默认 false 关掉库两遍 Rich 打印；
+- `invoke()` 用标准 `logging.getLogger(__name__)` 打**一条**摘要（backend/attempt/耗时/字数，无正文、脱敏），替代库内双打印；不 import `utils.logger_handler`（避开其 import 期 makedirs 副作用）；
+- 保留调试通道：`AGENT_LLM_VERBOSE=true` 或构造传 `verbose=True` 可恢复库级详细面板。
+
+**回归**：后端 166 passed / 37 skipped（新增 3 个测试：praison 分支传 verbose=False、缺省跟随 settings、日志经 mission.api logger 单次发出且正文脱敏）；lint 零诊断。dry_run / 产物 / 审计 / 脱敏不受影响。
+
+**二次修复（同日，用户反馈「前端跑完但后台日志没打印」）**：首版 `invoke()` 误用 `logging.getLogger(__name__)`（`agent.llm.service` 无 handler、继承 root 的 WARNING），info 摘要被过滤、控制台无输出。改为复用项目统一的 `mission.api` logger（`app.core.logging.get_logger()`，已有 stdout handler + INFO），并把摘要改成单行 JSON（与请求日志同格式）。实测确认 `llm_call_done` 输出到控制台；测试用 mock 替换 logger 锁定「单次调用 + 字段 + 正文脱敏」，避免依赖全局 caplog 状态（曾因跨测试 logger 状态污染失败，已改为 mock 隔离）。**注意：配置与代码改动需重启 uvicorn 生效。**
+
+### 5 步编排默认模式改为真实接口（2026-11-18，用户要求）
+
+> 触发：用户截图要求「默认改为真实接口」。
+
+**改造**：`frontend/src/stores/mission.js` 的 `flowMode` 初始值 `'dry_run'` → `'live'`；radio（`App.vue:112-115`）按 v-model 默认选中「真实接口（需票据 + 总闸）」。`reset` 不动 flowMode——用户手动切回「本地演练」的选择在切议题后保留，不强制回 live。
+
+**安全提示**：真实接口为默认后，直接点「运行 5 步」即发起出域 LLM 调用并计费；仍可在运行前手动切回本地演练。
+
+**回归**：前端 333 passed（新增 2 个默认值测试：初始 live、reset 保留用户选择），lint 干净。Vite HMR 自动生效，无需重启前端。
+
+**二次修复（同日，用户反馈「刷新后还是原来选项」）**：首版只改了 store 的 `flowMode` 初始值，但 App.vue:441 用的是**本地 `ref('dry_run')`**，`v-model` 绑的是它而非 store——刷新后重新初始化为 dry_run，且 radio 显示与 `store.flowMode` 长期脱节（退回/重跑传参与显示可能不一致）。修复：把本地 ref 改为 `computed({get:()=>store.flowMode, set:v=>store.flowMode=v})` 代理，radio 显示、运行传参、store 状态三者统一为单一事实源；移除未用的 `ref` import。同步更新既有退回测试的 mode 断言（dry_run→live）。回归：前端 335 passed，lint 干净。新增 2 个组件测试锁定「默认选中 live + 切换写回 store」。
+
+### 结果交付页口径统一（2026-11-18，用户拍板「统一用编排结果」）
+
+> 触发：用户发现验收结论 PASS（14 项任务全完成）但同屏「目标达成度 0%、未完成项 P1–P5 全未完成」，两套数字自相矛盾。
+
+**根因**：Stage05 下半部分（达成度/未完成项/产出物清单）读的是**本地引擎态** `store.plan`/`store.tasks`（Stage03 generatePlan 生成的 P1–P5，走本地推进），而 5 步编排的 T01–T14 是另一条链；`_applyFlowResult()` 从不回写 `store.tasks`，本地态永远 queued → 0%。同屏混了两套事实源。
+
+**改造**（用户选「统一用编排结果」）：
+- `domain/flowArtifact.js` 新增纯函数 `flowDeliveryView(flowSteps)`：从 Step 4 artifact 的子任务派生达成度（done/total）、未完成项（非 done）、产出物清单，复用 `dispatchView()` 的状态映射；无 Step 4 artifact 时 `present=false`；
+- store 新增 getter `flowDelivery`（`FA.flowDeliveryView(s.flowSteps)`，import `* as FA`）；
+- `Stage05Delivery.vue` 三块模板：编排模式（`flowDelivery.present`）用编排数据渲染并标注「与验收结论同源」，否则回退本地引擎态（保留 Stage 01–04 本地推进模式）。
+
+**回归**：前端 340 passed（新增 3 个 domain 纯函数测试 + 2 个 Stage05 集成测试），lint 干净，token PASS=74，build 成功。同屏口径现一致：验收 PASS + 达成度 100% + 无未完成项。
+
+### 第二梯队方案简报（2026-11-18，待拍板，未实施）
+
+> 触发：用户要求「继续推进第二梯队功能改造」。本次只产出方案简报，**未改任何代码**。
+
+**产出**：`docs/brief-tier2.md`（基于本地源码实证）。三项难度差异大：#7 收件箱（中，复用 gate_open+gate_approval，审批链路零改动，可独立交付）、#6 主键/交付视图（中→大，范围需拍板）、#5 声明式 SOP（大，深度绑定 step_no 整数语义，应最后做）。
+
+**建议顺序**：#7 → #6（先定范围）→ #5。#5 应复用 #6 交付契约与 #7 收件箱入口，避免二次迁移。
+
+**待拍板的分叉**：
+- #6 requirement id：A 用 `mission.id` 别名（零迁移，推荐）vs B 加列迁移（打破 11 表基线，需 ADR）；
+- #6 成本数据：1 不采集、明示"成本未采集"（推荐，因项目当前**无 token/cost 数据源**）vs 2 新增 token 采集（新增数据源，范围大）；
+- #7 入口形态、#5 是否本季度做。
+
+**边界**：签字前不实施任何代码改动；签字后按原子任务逐条推进，每条独立回归 + 独立评审。
+
+### 第二梯队 #7 待我处理收件箱落地（2026-11-18，用户签字通过；按 #7→#6→#5 原子推进的第 1 条）
+
+> 触发：用户对 `brief-tier2.md` 四个签字项全部拍板：#7 顶栏 Tab 入口、先只做 #7；#6 选 A（`mission.id` 别名）+ 成本选 2（采集）；#5 本季度做且 kind 一期含 `human_gate/script`；三项按 #7→#6→#5 顺序逐条原子推进。本次只实施 #7。
+
+**原子任务与改造**
+- **T1 后端**：`app/repositories/audit_repo.py` 新增 `list_pending_gates()`（只读，`mission.gate_open==1`，按 `updated_at` 倒序，可排除归档）；`app/schemas/gate.py` 新增 `GatePendingItem` / `GatePendingOut`；`app/services/audit_service.py` 新增 `list_pending_gates()`（默认排除归档，事实源 `mission.gate_open` 而非无 pending 态的 `gate_approval`）；新建 `app/api/v1/gates.py` 暴露 `GET /api/v1/gates/pending?include_archived=`，`app/main.py` 注册。**待处理项字段**：`mission_id / topic / gate_label / opened_at / budget / deadline / stage / exec_step`，`opened_at` 取 `mission.updated_at`（开门时同步刷新，无独立列）。
+- **T2 前端数据层**：`services/repository.js` 两适配器都补 `getPendingGates()`（HTTP + 离线夹具空态）；`stores/mission.js` 增 `pendingGates/Total/Loading/Error` 状态、`topView` 扩为 `mission|history|review`、`setTopView('review')` 拉取、`openPendingGate(item)` 切回工作区 + 复原目标议题 + 复用 GateModal。
+- **T3 前端 UI**：`TopBar.vue` 新增第三 Tab「待我处理」及数量 badge + 上下文区；`App.vue` 新增 `.review-view` 区块（刷新 / error / loading / empty 四态 + 列表 + 「去审批」），其余三处 `topView !== 'history'` 条件统一改为排除 `review`，避免收件箱态与工作台同屏；样式全部走设计 token。
+
+**独立评审自检发现并修复 1 项 P1（陈旧项）**：初版 `setTopView('review')` 沿用历史 Tab 的「空态才懒加载」，但审批完成后 `gate_open` 被清、本地 `pendingGates` 缓存不失效，用户返回收件箱会看到**已处理的陈旧项**。修复为每次进入 review Tab 都重新拉取（易变视图不能用不可变视图的缓存策略）；同步调整对应单测。**可见性确认**：现有审批链路 `dispatch('approve'/'reject')` 经 `_statePayload().gate_open` → `PUT /missions/{id}` 清服务端 `gate_open`（`MissionUpdate` 支持该字段），故审批后收件箱确实少一项，删除链路无需改动。
+
+**测试**：新增后端 `tests/test_gates_pending.py`（2 例：跨议题聚合 + 归档排除/倒序、空态）；新增前端 repository 2 例 + store 3 例 + components 1 例（Tab/列表/去审批入口）。
+
+**回归**：后端 **168 passed / 38 skipped**（`#7` +2）；前端 **346 passed**（`#7` +6），lint 干净，build 成功；未新增表、未改 guard、append-only 保持。
+
+**已知项（P2，不阻断本条交付）**：① `gate_label` 目前固定 `"Gate 2"`——当前系统仅 Gate 2 通过 `gate_open` 开门（Gate 1 计划确认不走该标志），扩大门类型时需改为从 `exec_step.gate` 派生；② `opened_at` 是 `updated_at` 代理值，门开期间若有其他 PUT 会刷新该字段，准确开门时间需新增列（打破表基线，不在本条范围）。
+
+**下一步**：#6（requirement id = `mission.id` 别名 + 成本按方案 2 采集），再 #5（声明式 SOP，kind 一期含 `human_gate/script`）；逐条独立回归 + 独立评审。
+
+### 第二梯队 #6 需求主键与交付/成本视图落地（2026-11-18，签字选 A + 方案 2）
+
+> 触发：用户签字「requirement id 选 A（`mission.id` 别名）+ 成本选 2（采集）」，按 #7→#6→#5 推进第 2 条。
+
+**后端改造**
+- `MissionListItem` 加 Pydantic v2 `@computed_field requirement_id = id`（零迁移、不动 11 表基线），列表与交付端点同口径；
+- **成本采集**：`LLMService` 新增 `LLMCallResult(text, usage)` 与 `invoke_with_usage()`（旧 `invoke()` 保持只返正文，行为不变）。praison 分支用真实库支持的 `get_response(..., return_token_usage=True)` 取 `(text, TokenUsage)`（已核对安装库 `llm.py:3055` 签名与 `TokenUsage.to_dict()`），langchain 分支取 `AIMessage.usage_metadata` / `response_metadata.token_usage`；`_normalize_usage()` 统一两种命名为 `prompt_tokens/completion_tokens/total_tokens`，底层未返回时给 `{}`（不伪造 0）。摘要日志增加 `token_usage` 字段；
+- `AgentRunner._run_agent_sync()` 返回 `(正文, usage)`，注入的假 invoker 仍只需返回 str（历史契约不变，旧测试全绿）；`RunOutcome.token_usage` 写入 `audit_summary()`，随既有 `agent_run_*` 审计行落 `after_json`——**无新增表、无新列**；
+- `audit_repo.sum_token_usage()` 按 mission 聚合 `agent_run_*` 行的用量，返回 `collected` 标志区分「未采集」与「零消耗」；
+- 新 `GET /api/v1/missions/{id}/delivery` → `DeliveryRecordOut`：`requirement_id` 别名、最近一轮 verdict、Step 4 `artifact.tasks` 派发摘要、token 用量聚合、`cost_note`。
+
+**前端改造**：repository 两适配器补 `getDeliveryRecord()`；store 增 `deliveryRecord/Loading/Error` + `loadDeliveryRecord()`（reset 不继承上一议题）；`Stage05Delivery.vue` 内联「交付记录」卡片（保持 21 个 `.vue` 基线），展示 REQ-* 编号、验收结论、三种 token 计数与采集调用数，未采集时明示「成本未采集：不按 0 消耗展示」。
+
+**独立评审发现并修复 1 项（派发摘要取错字段）**：初版用 `read_all()` 并读 `artifact.dispatch/items`，但 `read_all()` 轮次摘要根本不带 `steps`，Step 4 artifact 的真实键是 `tasks`（`dispatch` 是字符串模式标记）。改为 `mission_flow.read()`（最近一轮带 `steps`）+ `artifact.tasks`，补专测锁定 T01 done / T02 failed 逐项透出。另澄清测试隔离：新增测试改为「只插入自身行、按 id 过滤断言」，不再清空共享测试库（清空 mission 而残留 plan_item 会触发 SQLite 复用 id 的 UNIQUE 冲突，曾导致 4 个既有 guard 测试连带失败）。
+
+**回归**：后端 **174 passed / 39 skipped**（新增 6 例：usage 归一化两形态、praison 取用量、RunOutcome 审计摘要、交付记录聚合/别名/派发）；前端 **352 passed**（新增 6 例），lint 干净，build 成功。未新增表、未加列、append-only 保持。
+
+**口径说明**：成本只采集 token 计数，不内置供应商价目表；金额换算由 `cost_note` 明示「按供应商当期单价」，避免价目漂移写死进代码。
+
+**下一步**：#5 声明式 SOP（kind 一期含 `human_gate/script`），最后单独原子推进。
+
+### 第二梯队 #5 声明式 SOP · 阶段 1：规格层落地（2026-11-18，签字「本季度做 / 一期含 human_gate+script」）
+
+> 触发：用户签字 #5 本季度做、一期 kind 含 `human_gate/script`。按原子推进原则，本条先落地**声明式规格层 + 零漂移接线**；引擎执行循环完全由 spec 驱动属阶段 2，见下方边界说明。
+
+**阶段 1 改造**
+- 新增 `agent/runtime/flow_spec.py`：`FlowSpec` / `FlowStepSpec`（`id/no/name/kind/ref/depends_on/auth_scope/enabled/after_step`），一期三种 kind 全部建模：`agent`（走 runner）、`script`（确定性机检，如 `acceptance_checks`）、`human_gate`（复用 #7 的 `mission.gate_open` 事实源）。spec 校验 step id 唯一、依赖存在、agent 必须声明 auth_scope；
+- `DEFAULT_FLOW_SPEC` 由 `roles.FLOW_STEPS` 派生，编码现有 5 步（含 Step 2 三种角色调用与 Step 4 `execution` scope），`script`/`human_gate` 模板**预置但默认 disabled**，故默认行为逐字不变；
+- 步骤名事实源从 `mission_flow.py` 收敛到 `flow_spec.STEP_NAMES`（本地别名保持既有 import 契约）；`run(..., spec=None)` 接受可选 spec，按 spec 校验 `step_no ∈ 1..5` 并**按 `auth_scope` 选择议事/执行授权**（原硬编码 `auth`/`exec_auth` 七处全部改为 `_auth_for(ref)`）；
+- 新增 `tests/test_flow_spec.py` 3 例，锁默认 spec 的步骤名/角色 map 与原注册表逐字一致、三种 kind 齐备且默认关闭、依赖与 scope 校验生效。
+
+**行为等价**：`test_mission_flow.py` 全部 30+ 断言（9 条审计行、artifact 形状、`[1,2,3,4,5]`、`run_ids`、续跑/退回/任务级重跑）与 `test_roles.py` prompt golden 全绿——本阶段**不改执行路径**，只把元数据与授权选择收敛到 spec。
+
+**回归**：后端 **177 passed / 39 skipped**（+3）；前端 352 passed，lint 干净，build 成功。无新增表、未改 guard、append-only 保持。
+
+**阶段 2 边界（阶段 1 时登记，已于同日完成，见下）**：把 `run()` 里 `if N in completed` 的 5 段执行体抽成按 `kind` 分派的 handler，使引擎真正「按 spec 调度」；把默认关闭的 `script`/`human_gate` 步骤接入执行。
+
+### 第二梯队 #5 阶段 2：引擎按 spec 分派（2026-11-18，接续阶段 1）
+
+> 触发：用户「继续」。以阶段 1 的 30+ golden 为安全网，把 5 段执行体抽成 handler，`run()` 改为按 spec 调度。
+
+**改造**
+- `mission_flow.py` 新增 `_StepCtx`（共享 state/runs/steps/completed）与 5 个模块级 handler：`_step_constraints` / `_step_deliberation` / `_step_plan` / `_step_dispatch` / `_step_acceptance_report`，逐字搬运原执行体（prompt、artifact、run_ids 顺序、审计 action 均不变）；`_record_step` 抽取审计写入；
+- `run()` 主循环改为 `for step_no in flow_spec.step_nos(): await _AGENT_HANDLERS[step_no](ctx)`，验收段抽成 `_run_deterministic_checks(ctx)`（guard 从 `5 not in completed` 换成 `5 not in ctx.ran_steps`——两者等价，因 handler 仅在 `5 not in completed` 时置位）；
+- 接入非 agent kind：`_KIND_HANDLERS` 分派 `script=acceptance_checks`（显式启用时替代默认机检，避免重复写审计）与 `human_gate=gate_open`（`gate_open==1` 抛错中止、不放行验收；否则写 `mission_flow_human_gate` 留痕）。`after_steps` 按 `step_no` 排序，保证关口(no=4)先于验收(no=5)；未显式启用 script 时机检默认总执行；
+- `FlowSpec._validate` 增 `after_step ref` 唯一校验，防止重复写 checks/verdict。
+
+**独立评审（1 P1 质疑 + 2 P2，已处置）**
+- **P1（质疑已否证）**：评审称新增 `ctx.state["ans4"]` 改变 Step 5 prompt。真实 diff 显示原实现 Step 4 新跑分支 `ans4 = _dispatch_tasks` 的汇总文本（局部变量），resume 分支靠 `_restore_step_state`（`step_no==4` 返回 `ans4 = detail["execution_result"]`）。handler 拆分后局部变量无法跨函数，state 传递是维持等价所必需；若删除反而会让完整 run 的 Step 5 fallback 到原始报告。已加注释 + 确定性回归测试（`test_flow_step5_equivalence.py`，用唯一标记断言 Step 5 拿到汇总文本而非原始报告）锁口径。评审自述未跑 git diff、基于推测，故以真实代码为准。
+- **P2-1**：同时启用 gate+验收时可能「failed 但已有 verdict」→ `after_steps` 按 no 排序，关口先执行。
+- **P2-2**：after_step ref 重复会重复写审计 → spec validator 拒绝重复 ref。
+
+**回归**：后端 **182 passed / 39 skipped**（阶段 2 新增 5 例：script 机检、gate 阻塞/放行、未知 ref 失败、Step5 等价性）；前端 352 passed；lint 干净，build 成功；`py_compile` 通过。无新增表、未改 guard、append-only 保持，`run()` 新增的 `spec` 为末尾 keyword-only 默认 `None`，3 个调用点全兼容。
+
+**#5 状态：阶段 1 + 阶段 2 均完成，声明式 SOP（含 `agent`/`script`/`human_gate` 三种一期 kind）整体交付。第二梯队 #7/#6/#5 全部原子推进完毕。**
+
+### #6 成本采集缺陷修复 · praison 流式导致 token 全 0（2026-11-18，用户实测反馈）
+
+> 触发：用户截图反馈「验收 PASS，但交付记录 token 全是 `—`、成本未采集」；后台日志 `llm_call_done` 里 `token_usage` 三个值均为 0。
+
+**根因（真实库源码 + 本机真调用双向实证）**：`agent/llm/service.py` 调 praison `get_response(return_token_usage=True)` 时未关流式。praison 默认 `stream=True`：
+- 流式路径把 `final_response` 重构成只含 `choices[0].message` 的裸 dict，丢弃顶层 `usage`，且 `_final_llm_response` 未赋值 → `_extract_token_usage(None)` 返回全 0 `TokenUsage()`；
+- `_completion_with_retry` 里 `if not completion_params.get("stream")` 才写 `last_token_metrics`，流式下该兜底也不写（Responses API 流式分支另有一处写，但本项目 `openai/glm-5.3` 走 chat completions 路径）。
+- 本机同 prompt 对照实测：`stream=False` → 17/45/62；`stream=True` → 0/0/0。两个采集通道在流式下同时失效。
+
+**修复**：`service.py` 的 `_praison` 调用显式加 `stream=False`（正文一致、无 Rich 双打印），并对「全 0 TokenUsage」加 `last_token_metrics` 兜底（注意全 0 字典是 truthy，须用 `any(normalized.values())` 判空；该字段实例级、并发可能覆盖，仅兜底非主路径）。
+
+**验证**：修复后端到端真调用 `invoke_with_usage(LIVE)` 返回 `{prompt_tokens:17, completion_tokens:58, total_tokens:75}`（非零）；新增 1 例回归测试锁 `stream=False` 传参与全 0 兜底。全量后端 **183 passed / 39 skipped**、前端 352 passed。
+
+**注意**：修复只对新发起的 run 生效；历史议题已写入的 `agent_run_*` 审计行 token 为 0，需重跑编排后交付记录才会显示真实用量。

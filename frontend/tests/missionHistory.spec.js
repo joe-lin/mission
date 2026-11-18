@@ -133,3 +133,35 @@ describe('历史提案 · 编排轮次视图模型', () => {
     expect(shortTime('刚刚')).toBe('刚刚')
   })
 })
+
+describe('历史提案 · 退回记录视图模型（T2）', () => {
+  it('rollbacks 归一：时间缩略、步骤标签、退回/重跑语义', () => {
+    const model = flowRoundsView({
+      flows: [{
+        flow_id: 'f1', status: 'completed',
+        rollbacks: [
+          { from_step: 3, reason: '合规缺佐证', actor_ref: 'joe', at: '2026-11-17 02:15:33', kind: 'rollback' },
+          { from_step: 5, reason: '摘要漏列问题', actor_ref: 'joe', at: '2026-11-17 02:32:10', kind: 'rollback' }
+        ]
+      }]
+    })
+    const r = model.rounds[0].rollbacks
+    expect(r).toHaveLength(2)
+    expect(r[0]).toEqual({
+      fromStep: 3, stepLabel: 'Step 3', reason: '合规缺佐证',
+      actorRef: 'joe', at: '11-17 02:15', kind: 'rollback', label: '退回'
+    })
+    expect(r[1].fromStep).toBe(5)
+  })
+
+  it('旧数据无 kind / 缺字段 → 回落 rerun 且不抛错', () => {
+    const model = flowRoundsView({
+      flows: [{ rollbacks: [{ from_step: 4, reason: '老数据' }] }]
+    })
+    const item = model.rounds[0].rollbacks[0]
+    expect(item.kind).toBe('rerun')
+    expect(item.label).toBe('重跑')
+    expect(item.actorRef).toBe('')
+    expect(flowRoundsView({ flows: [{}] }).rounds[0].rollbacks).toEqual([])
+  })
+})

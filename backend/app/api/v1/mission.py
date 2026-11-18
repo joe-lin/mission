@@ -53,6 +53,15 @@ async def list_missions(
     return success(out.model_dump())
 
 
+@router.get("/{mission_id}/delivery")
+async def get_delivery_record(
+    mission_id: int, session: AsyncSession = Depends(get_session)
+):
+    """#6 交付记录（只读）：requirement_id 别名 + 结论 + 派发 + token 用量。"""
+    out = await mission_service.get_delivery_record(session, mission_id)
+    return success(out.model_dump())
+
+
 @router.get("/{mission_id}/flows")
 async def list_mission_flows(
     mission_id: int, session: AsyncSession = Depends(get_session)

@@ -71,6 +71,16 @@
                     <li v-for="(issue, i) in r.issues" :key="i">{{ issue }}</li>
                   </ul>
                 </template>
+                <template v-if="r.rollbacks.length">
+                  <p class="history-round-rollbacks-title">退回记录 {{ r.rollbacks.length }} 次</p>
+                  <ul class="history-round-rollbacks">
+                    <li v-for="(rb, i) in r.rollbacks" :key="i">
+                      <span class="mono">{{ rb.at }}</span>
+                      <span class="history-round-rollback-act">{{ rb.label }}到 {{ rb.stepLabel }}</span>
+                      <span class="history-round-rollback-reason">{{ rb.reason }}</span>
+                    </li>
+                  </ul>
+                </template>
                 <details class="history-round-meta">
                   <summary>技术标识</summary>
                   <span class="mono">{{ r.flowId }}</span>
@@ -83,12 +93,42 @@
       </ul>
     </section>
 
-    <div v-if="store.topView !== 'history'" class="rail-row">
+    <!-- #7 顶栏独立 Tab · 待我处理：跨议题 Gate 审批收件箱（只读聚合） -->
+    <section v-if="store.topView === 'review'" class="review-view" role="region" aria-label="待我处理">
+      <header class="review-head">
+        <div>
+          <h3>待我处理</h3>
+          <p class="review-sub">跨议题人工审批 · 事实源 mission.gate_open · 共 {{ store.pendingGatesTotal }} 项</p>
+        </div>
+        <AppButton variant="ghost" size="sm" :loading="store.pendingGatesLoading" @click="store.fetchPendingGates()">刷新</AppButton>
+      </header>
+      <p v-if="store.pendingGatesError" class="review-empty is-error" role="alert">{{ store.pendingGatesError }}</p>
+      <p v-else-if="store.pendingGatesLoading && !store.pendingGates.length" class="review-empty">正在加载待处理事项…</p>
+      <p v-else-if="!store.pendingGates.length" class="review-empty">暂无待处理的人工审批</p>
+      <ul v-else class="review-list">
+        <li v-for="g in store.pendingGates" :key="g.mission_id" class="review-item">
+          <div class="review-row">
+            <span class="review-id">#{{ g.mission_id }}</span>
+            <div class="review-main">
+              <p class="review-topic" :title="g.topic">{{ g.topic }}</p>
+              <p class="review-meta">{{ g.gate_label }} · 开门 {{ g.opened_at }} · 阶段 {{ g.stage }}/5 · 执行步 {{ g.exec_step }}</p>
+            </div>
+            <StatusBadge kind="warn" :label="g.gate_label" />
+            <div class="review-actions">
+              <AppButton variant="accent" size="sm" @click="store.openPendingGate(g)">去审批</AppButton>
+            </div>
+          </div>
+          <p class="review-budget">预算 {{ g.budget }} · 截止 {{ g.deadline }}</p>
+        </li>
+      </ul>
+    </section>
+
+    <div v-if="!['history', 'review'].includes(store.topView)" class="rail-row">
       <StageRail />
       <ModeBar />
     </div>
     <!-- Mission Control · 5 步 Agent 编排面板（内联于 L01，守住 21 个 .vue 基线） -->
-    <section v-if="store.topView !== 'history' && store.flowPanelOpen" class="flow-panel" role="region" aria-label="5 步 Agent 编排">
+    <section v-if="!['history', 'review'].includes(store.topView) && store.flowPanelOpen" class="flow-panel" role="region" aria-label="5 步 Agent 编排">
       <header class="flow-head">
         <div>
           <h3>5 步 Agent 编排</h3>
@@ -140,6 +180,16 @@
               :title="flowRestartHint(n)"
               @click="onRestartStep(n)"
             >重跑</button>
+            <button
+              v-if="flowStepOf(n) && !flowBusy && n > 1"
+              class="flow-step-rollback"
+              type="button"
+              :title="`退回到第 ${n} 步重做（需填写原因）`"
+              @click="onRollbackStep(n)"
+            >退回</button>
+            <span v-if="stepReuse(n).kind === 'reused'" class="flow-step-reused" title="该步在退回后被沿用，尚未复核">
+              沿用待复核
+            </span>
             <span class="flow-state">{{ flowStepState(n) }}</span>
           </div>
           <!-- 产物语义化渲染：不再 JSON 直陈（view model 由 domain/flowArtifact.js 产出） -->
@@ -281,6 +331,13 @@
                       <span v-else-if="t.answer" class="flow-view-answer-head">{{ t.answer }}</span>
                     </summary>
                     <p v-if="t.hint" class="flow-view-hint">{{ t.hint }}</p>
+                    <p v-if="(t.agent || t.elapsedMs) && !t.reused" class="flow-view-trace">
+                      <span v-if="t.agent">调用 {{ t.agent }}</span>
+                      <span v-if="t.model"> · {{ t.model }}</span>
+                      <span v-if="t.elapsedMs"> · 耗时 {{ (t.elapsedMs / 1000).toFixed(1) }}s</span>
+                      <span v-if="t.at"> · {{ t.at }}</span>
+                      <span v-if="t.runId" class="mono"> · {{ t.runId }}</span>
+                    </p>
                     <div v-if="t.bodyBlocks.length || t.tables.length" class="flow-view-md">
                       <template v-for="(b, i) in t.bodyBlocks" :key="'b' + i">
                         <h6 v-if="b.type === 'h'" class="flow-view-md-h">
@@ -348,9 +405,20 @@
           问题 {{ store.flowFinalReport.issues.length }} 项
         </span>
       </div>
+      <div v-if="acceptance.present" class="flow-acceptance">
+        <span class="flow-acceptance-tag">
+          确定性机检
+          <StatusBadge :kind="acceptance.ok ? 'ok' : 'bad'" :label="acceptance.ok ? '全部通过' : '未通过'" />
+        </span>
+        <ul class="flow-acceptance-list">
+          <li v-for="c in acceptance.checks" :key="c.id" :class="c.ok ? 'is-ok' : 'is-bad'">
+            <span class="mono">{{ c.ok ? '✓' : '✕' }}</span> {{ c.label }}
+          </li>
+        </ul>
+      </div>
       <p v-if="store.flowId" class="flow-meta">flow_id={{ store.flowId }} · 刷新后从服务端审计复原</p>
     </section>
-    <main v-if="store.topView !== 'history'" class="workbench">
+    <main v-if="!['history', 'review'].includes(store.topView)" class="workbench">
       <section class="stage-main">
         <Stage01Intake v-if="store.stage === 1" />
         <Stage02Deliberation v-else-if="store.stage === 2" />
@@ -378,7 +446,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted } from 'vue'
 import { useMissionStore } from '@/stores/mission.js'
 import { useAutoRunner } from '@/composables/useAutoRunner.js'
 import SvgSymbols from '@/components/common/SvgSymbols.vue'
@@ -391,7 +459,7 @@ import ToastHost from '@/components/common/ToastHost.vue'
 import AppButton from '@/components/common/AppButton.vue'
 import StatusBadge from '@/components/common/StatusBadge.vue'
 import Tag from '@/components/common/Tag.vue'
-import { flowArtifactView } from '@/domain/flowArtifact.js'
+import { flowArtifactView, stepReuseView, acceptanceView } from '@/domain/flowArtifact.js'
 import { flowRoundsView, missionHistoryView } from '@/domain/missionHistory.js'
 import Stage01Intake from '@/components/stages/Stage01Intake.vue'
 import Stage02Deliberation from '@/components/stages/Stage02Deliberation.vue'
@@ -400,7 +468,13 @@ import Stage04Execution from '@/components/stages/Stage04Execution.vue'
 import Stage05Delivery from '@/components/stages/Stage05Delivery.vue'
 
 const store = useMissionStore()
-const flowMode = ref('dry_run')
+// 模式单选直接绑定 store.flowMode（单一事实源）：radio 显示、运行传参、
+// store 内部状态三者一致。原先这里的本地 ref('dry_run') 会让刷新后回到演练，
+// 且与 store.flowMode 脱节（用户反馈 2026-11-18）。
+const flowMode = computed({
+  get: () => store.flowMode,
+  set: (v) => { store.flowMode = v }
+})
 const flowBusy = computed(() => store.flowStatus === 'loading')
 const flowNames = {
   1: '提交议题 · 约束解析',
@@ -450,6 +524,33 @@ function onRestartStep(n) {
   const tail = n >= 5 ? '第 5 步将重新验收' : `第 ${n}–5 步将重新执行，后续产物作废`
   if (!window.confirm(`确定重跑第 ${n} 步？\n前 ${n - 1} 步产物复用，${tail}。`)) return
   store.restartFlowStep(n, flowMode.value)
+}
+
+// 步骤级沿用判定（最后一次退回的 from_step 为界，domain 纯函数）。
+function stepReuse(n) {
+  const step = (store.flowSteps || []).find((s) => Number(s.step_no) === n)
+  return stepReuseView(step, store.flowRollbacks)
+}
+
+// Step 5 确定性机检证据视图（第一梯队 #1，domain 纯函数）。
+const acceptance = computed(() => acceptanceView(store.flowAcceptance))
+
+// 退回复跑：业务语义入口，原因写入 append-only 审计、不进 LLM prompt。
+function onRollbackStep(n) {
+  const input = window.prompt(
+    `退回到第 ${n} 步重做\n\n请填写退回原因（写入审计，不可删除）：`, ''
+  )
+  if (input == null) return
+  const reason = String(input).trim()
+  if (!reason) { store.showToast('请填写退回原因'); return }
+  const rounds = 6 - n
+  const tail = n >= 5 ? '第 5 步重新验收' : `第 ${n}–5 步重新执行，后续产物作废`
+  const ticket = flowMode.value === 'live' ? '\n· live 模式将重新签发执行票据' : ''
+  if (!window.confirm(
+    `确定退回到第 ${n} 步？\n· 前 ${n - 1} 步产物沿用待复核\n· ${tail}` +
+    `\n· 预计重新调用 LLM ${rounds} 次，耗时约 ${rounds * 2}–${rounds * 4} 分钟${ticket}`
+  )) return
+  store.rollbackFlowStep(n, reason, flowMode.value)
 }
 // 任务级失败重跑：只重派发该子任务，其余已成功子任务复用，Step 5 验收级联重跑。
 function onRetryTask(code) {
@@ -561,6 +662,17 @@ onMounted(() => {
   padding: 1px 6px; cursor: pointer; line-height: 1.5;
 }
 .flow-step-restart:hover { color: var(--ink); border-color: var(--muted); }
+.flow-step-rollback {
+  font-size: var(--fs-11); color: var(--accent-strong); background: transparent;
+  border: 1px solid var(--line); border-radius: var(--r-sm);
+  padding: 1px 6px; cursor: pointer; line-height: 1.5;
+}
+.flow-step-rollback:hover { border-color: var(--accent-strong); }
+.flow-step-reused {
+  font-size: var(--fs-11); color: var(--muted);
+  border: 1px dashed var(--line); border-radius: var(--r-sm);
+  padding: 1px 6px;
+}
 .flow-artifact {
   margin: 6px 0 0; padding: 6px 8px; background: var(--paper-2);
   border-radius: var(--r-sm); font-size: var(--fs-11); color: var(--ink-soft);
@@ -663,6 +775,25 @@ onMounted(() => {
 .flow-report-tag { color: var(--muted); }
 .flow-report .is-pass { color: var(--ok); }
 .flow-report .is-reject { color: var(--bad); }
+.flow-view-trace {
+  margin: var(--s2) 0 0; padding-left: var(--s2);
+  font-size: var(--fs-11); color: var(--muted); line-height: 1.7;
+}
+.flow-acceptance {
+  margin-top: var(--s3); padding: var(--s2) var(--s3);
+  border: 1px solid var(--line); border-radius: var(--r-sm);
+}
+.flow-acceptance-tag {
+  display: inline-flex; align-items: center; gap: var(--s2);
+  color: var(--muted); font-size: var(--fs-12);
+}
+.flow-acceptance-list {
+  margin: var(--s2) 0 0; padding-left: var(--s3);
+  font-size: var(--fs-11); line-height: 1.8;
+}
+.flow-acceptance-list .is-ok { color: var(--ok); }
+.flow-acceptance-list .is-bad { color: var(--bad); }
+.flow-acceptance-list .mono { margin-right: var(--s1); }
 .flow-meta { margin: var(--s2) 0 0; font-size: var(--fs-11); color: var(--muted); }
 
 /* 顶栏独立 Tab · 历史提案（只读审计，不承载引擎态） */
@@ -739,7 +870,52 @@ onMounted(() => {
   margin: var(--s1) 0 0; padding-left: 18px;
   font-size: var(--fs-11); color: var(--muted); line-height: 1.7;
 }
+.history-round-rollbacks-title {
+  margin: var(--s2) 0 0; font-size: var(--fs-11);
+  font-weight: var(--fw-600); color: var(--muted);
+}
+.history-round-rollbacks {
+  margin: var(--s1) 0 0; padding-left: 18px;
+  font-size: var(--fs-11); color: var(--muted); line-height: 1.7;
+}
+.history-round-rollbacks .mono { margin-right: var(--s1); }
+.history-round-rollback-act { color: var(--accent-strong); margin-right: var(--s1); }
+.history-round-rollback-reason { color: var(--ink-soft); }
 .history-round-meta { margin-top: var(--s2); font-size: var(--fs-11); color: var(--muted); }
 .history-round-meta summary { cursor: pointer; }
 .history-round-meta .mono { display: inline-block; margin-left: var(--s2); word-break: break-all; }
+
+/* #7 顶栏独立 Tab · 待我处理（跨议题 Gate 审批收件箱） */
+.review-view {
+  box-sizing: border-box; width: 100%; max-width: 1180px;
+  margin: 0 auto; padding: var(--s4); overflow: hidden;
+}
+.review-head {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: var(--s3); margin-bottom: var(--s3);
+}
+.review-head h3 { margin: 0; font-size: var(--fs-19); font-weight: var(--fw-800); color: var(--ink); }
+.review-sub { margin: var(--s1) 0 0; font-size: var(--fs-11); color: var(--muted); }
+.review-empty {
+  padding: var(--s4); text-align: center;
+  border: 1px solid var(--line); border-radius: var(--r-sm);
+  font-size: var(--fs-12); color: var(--muted);
+}
+.review-empty.is-error { color: var(--bad); border-color: var(--bad-line); }
+.review-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s2); }
+.review-item {
+  min-width: 0; overflow: hidden;
+  padding: var(--s3); background: var(--surface);
+  border: 1px solid var(--line); border-radius: var(--r-sm);
+}
+.review-row { display: flex; align-items: center; gap: var(--s3); min-width: 0; }
+.review-actions { display: flex; align-items: center; gap: var(--s2); flex: 0 0 auto; }
+.review-id { font-family: var(--mono); font-size: var(--fs-12); color: var(--muted); flex: 0 0 auto; }
+.review-main { flex: 1 1 auto; min-width: 0; }
+.review-topic {
+  margin: 0; font-size: var(--fs-13); font-weight: var(--fw-600); color: var(--ink);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.review-meta { margin: var(--s1) 0 0; font-size: var(--fs-11); color: var(--muted); }
+.review-budget { margin: var(--s2) 0 0; font-size: var(--fs-11); color: var(--muted); }
 </style>

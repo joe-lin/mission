@@ -119,6 +119,8 @@ class RunOutcome:
     agent_name: str
     model: str
     answer: str
+    # #6 成本采集：底层返回的 token 计数；无用量时为 {}（不等于「零消耗」）。
+    token_usage: dict = field(default_factory=dict)
     side_effects: list[str] = field(default_factory=list)
     reason: str = ""
     audit_id: int | None = None
@@ -139,6 +141,8 @@ class RunOutcome:
             "model": self.model,
             "side_effects": list(self.side_effects),
             "answer_chars": len(self.answer or ""),
+            # 只记实际采集到的用量；未采集时不写该键，避免下游把空当 0。
+            **({"token_usage": self.token_usage} if self.token_usage else {}),
             "reason": self.reason,
             "request_id": self.request_id,
             "actor_ref": self.actor_ref,

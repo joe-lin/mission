@@ -14,12 +14,28 @@
 """
 from __future__ import annotations
 
-from typing import Callable
+import json
+import time
+from dataclasses import dataclass, field
+from typing import Any, Callable
 
 import settings as app_settings
 from agent.runtime.contracts import AgentRunError, RunMode
+from app.core.logging import get_logger
 
-Invoker = Callable[[str], str]
+# 复用项目统一的结构化日志器（mission.api）：它已配好 stdout handler + INFO 级别。
+# 上一轮误用 logging.getLogger(__name__)（agent.llm.service 无 handler、继承 root
+# 的 WARNING），导致 info 摘要被过滤、控制台看不到——这里改正（独立评审后修复）。
+logger = get_logger()
+
+Invoker = Callable[[str], Any]
+
+
+@dataclass
+class LLMCallResult:
+    """一次真实调用的正文 + 用量（#6 成本采集；注入的假后端可只返回 str）。"""
+    text: str
+    usage: dict = field(default_factory=dict)
 
 
 class LLMService:
@@ -32,12 +48,16 @@ class LLMService:
         timeout: int | None = None,
         max_retries: int | None = None,
         invoker: Invoker | None = None,
+        verbose: bool | None = None,
     ) -> None:
         self.backend = backend or app_settings.agent_llm_backend
         self.timeout = app_settings.agent_llm_timeout if timeout is None else timeout
         self.max_retries = (
             app_settings.agent_llm_max_retries if max_retries is None else max_retries
         )
+        # verbose=None 走 settings；默认 False = 关掉 PraisonAI 的两遍 Rich 打印，
+        # 改由 invoke() 用标准 logging 打一条摘要（单次、脱敏）。
+        self.verbose = app_settings.agent_llm_verbose if verbose is None else verbose
         self._invoker = invoker
 
     def describe(self) -> dict:
@@ -112,6 +132,38 @@ class LLMService:
         return str(getattr(raw, "raw", None) or raw)
 
     @staticmethod
+    def _normalize_usage(raw: Any) -> dict:
+        """把 praison TokenUsage / langchain usage_metadata 统一为三个规范字段。
+
+        只取计数，不取价格：模型单价随供应商变动，金额换算留给交付视图标注口径。
+        底层未返回用量时返回空 dict（不伪造 0，避免把「未采集」误读成「零消耗」）。
+        """
+        if not raw:
+            return {}
+        if isinstance(raw, (tuple, list)) and len(raw) == 2 and isinstance(raw[1], dict):
+            raw = raw[1]
+        to_dict = getattr(raw, "to_dict", None)
+        if callable(to_dict):
+            raw = to_dict()
+        if isinstance(raw, dict):
+            prompt = raw.get("prompt_tokens", raw.get("input_tokens"))
+            completion = raw.get("completion_tokens", raw.get("output_tokens"))
+            total = raw.get("total_tokens")
+        else:
+            prompt = getattr(raw, "prompt_tokens", None) or getattr(raw, "input_tokens", None)
+            completion = getattr(raw, "completion_tokens", None) or getattr(raw, "output_tokens", None)
+            total = getattr(raw, "total_tokens", None)
+        if prompt is None and completion is None and total is None:
+            return {}
+        prompt = int(prompt or 0)
+        completion = int(completion or 0)
+        return {
+            "prompt_tokens": prompt,
+            "completion_tokens": completion,
+            "total_tokens": int(total) if total is not None else prompt + completion,
+        }
+
+    @staticmethod
     def _scrub(text: str) -> str:
         """异常可能回显请求头；落日志前抹掉任何密钥字面量。"""
         for secret in (app_settings.praison_api_key, app_settings.chat_api_key):
@@ -133,25 +185,95 @@ class LLMService:
 
         if self.backend == "praison":
             llm = factory.praison_llm
-            return lambda prompt: self._coerce(llm.get_response(prompt))
-        chat = factory.chat_model
-        return lambda prompt: self._coerce(chat.invoke(prompt))
+            # verbose=False：关掉库内「Generating 面板 + Response 面板」两遍打印，
+            # 避免同一份回答打印两次；耗时摘要由 invoke() 统一打一次。
+            # return_token_usage=True：库所有出口统一返回 (text, TokenUsage)。
+            # 假后端 / 旧版本仍可能返回纯 str，normalize 对两者都安全。
+            def _praison(prompt: str) -> LLMCallResult:
+                # stream=False 是 token 采集的必要条件：praison 默认 stream=True，
+                # 流式路径会把 final_response 重构成只含 choices 的裸 dict（丢弃顶层
+                # usage），且 _final_llm_response 未赋值 → return_token_usage 返回全 0。
+                # 实测同 prompt：stream=False 得 17/45/62，stream=True 得 0/0/0。
+                # 正文不受影响（非流式返回完整文本，只是一遍性输出，无 Rich 双打印）。
+                res = llm.get_response(
+                    prompt, verbose=self.verbose, return_token_usage=True,
+                    stream=False,
+                )
+                if isinstance(res, tuple) and len(res) == 2:
+                    text, usage = res
+                    normalized = self._normalize_usage(usage)
+                    # 全 0 也视为未采到（praison stream=True 的已知缺陷）；_normalize_usage
+                    # 对全 0 TokenUsage 返回 truthy 的 0 字典，故须显式判空。
+                    if not normalized or not any(normalized.values()):
+                        # 兜底：库内部 _track_token_usage 把用量存进 last_token_metrics。
+                        # 注意该字段是实例级、并发下可能被后一次调用覆盖；stream=False
+                        # 为正常路径，此处仅兜底老版本 / 非常规出口，不作为主数据源。
+                        fallback = self._normalize_usage(
+                            getattr(llm, "last_token_metrics", None)
+                        )
+                        if fallback and any(fallback.values()):
+                            normalized = fallback
+                    return LLMCallResult(self._coerce(text), normalized)
+                return LLMCallResult(self._coerce(res), self._normalize_usage(
+                    getattr(llm, "last_token_metrics", None)
+                ))
 
-    def invoke(self, prompt: str, mode: RunMode = RunMode.DRY_RUN) -> str:
-        """dry_run 恒不联网；live 按登记的重试策略调用 factory.py 产出的模型。"""
+            return _praison
+        chat = factory.chat_model
+
+        def _langchain(prompt: str) -> LLMCallResult:
+            raw = chat.invoke(prompt)
+            usage = getattr(raw, "usage_metadata", None) or (
+                (getattr(raw, "response_metadata", None) or {}).get("token_usage")
+            )
+            return LLMCallResult(self._coerce(raw), self._normalize_usage(usage))
+
+        return _langchain
+
+    def invoke_with_usage(
+        self, prompt: str, mode: RunMode = RunMode.DRY_RUN
+    ) -> tuple[str, dict]:
+        """dry_run 恒不联网；live 按登记的重试策略调用，返回 (正文, token 用量)。
+
+        #6 成本采集：用量取自底层响应（praison TokenUsage / langchain usage_metadata），
+        写入 agent_run_* 审计行的 after_json 供交付视图聚合；底层未返回时为空 dict。
+        单次摘要日志（含 token_usage，无正文），替代库内双打印。
+        """
         if mode is RunMode.DRY_RUN:
-            return f"[dry_run] 未发起真实 LLM 调用（prompt {len(prompt)} 字）"
+            return f"[dry_run] 未发起真实 LLM 调用（prompt {len(prompt)} 字）", {}
         call = self._load_invoker()
         last: Exception | None = None
-        for _ in range(self.max_retries + 1):
+        started = time.monotonic()
+        for attempt in range(self.max_retries + 1):
             try:
-                return call(prompt)
+                res = call(prompt)
+                if isinstance(res, LLMCallResult):
+                    text, usage = res.text, res.usage
+                else:
+                    # 注入的假后端 / 旧调用方仍返回纯 str：正文照收，用量不伪造。
+                    text, usage = self._coerce(res), {}
+                elapsed = time.monotonic() - started
+                logger.info(json.dumps({
+                    "level": "info",
+                    "event": "llm_call_done",
+                    "backend": self.backend,
+                    "attempt": attempt + 1,
+                    "elapsed_s": round(elapsed, 1),
+                    "prompt_chars": len(prompt),
+                    "answer_chars": len(text or ""),
+                    "token_usage": usage,
+                }, ensure_ascii=False))
+                return text, usage
             except Exception as exc:  # noqa: BLE001 - 重试后统一收敛为业务错误
                 last = exc
         detail = f"{type(last).__name__}: {last}" if last else "未知错误"
         raise AgentRunError(
             f"LLM 调用失败（已重试 {self.max_retries} 次）: {self._scrub(detail)}"
         )
+
+    def invoke(self, prompt: str, mode: RunMode = RunMode.DRY_RUN) -> str:
+        """只要正文的调用方沿用此入口（行为不变）；用量见 invoke_with_usage。"""
+        return self.invoke_with_usage(prompt, mode)[0]
 
 
 llm_service = LLMService()

@@ -12,8 +12,10 @@ from datetime import datetime, timezone
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from agent.runtime import mission_flow
 from app.core.errors import ConflictError, NotFoundError, ValidationError
 from app.repositories import audit_repo, mission_repo
+from app.schemas.delivery import DeliveryRecordOut, TokenUsageOut
 from app.schemas.mission import (
     EventLogOut,
     MissionListItem,
@@ -146,6 +148,52 @@ async def list_missions(
             delete_mode="hard" if m.id not in with_history else "soft",
         ))
     return MissionListOut(items=items, total=total, limit=limit, offset=offset)
+
+
+async def get_delivery_record(
+    session: AsyncSession, mission_id: int
+) -> DeliveryRecordOut:
+    """#6 交付记录：requirement_id 别名 + 最近一轮结论 + Step4 派发 + token 用量。
+
+    全部来自既有审计事实源，不新增表；无编排 / 无用量时如实给空态，不伪造。
+    """
+    mission = await mission_repo.get(session, mission_id)
+    if mission is None:
+        raise NotFoundError(f"mission {mission_id} 不存在")
+    summaries = await audit_repo.list_flow_summaries(session, [mission_id])
+    s = summaries.get(mission_id, {})
+    usage = await audit_repo.sum_token_usage(session, mission_id)
+
+    dispatch: list[dict] = []
+    try:
+        # read() 最近一轮带 steps（read_all() 的轮次摘要不带），Step4 artifact 用 tasks。
+        data = await mission_flow.read(session, mission_id)
+        for step in data.get("steps") or []:
+            if int(step.get("step_no", 0)) != 4:
+                continue
+            artifact = step.get("artifact") or {}
+            for item in artifact.get("tasks") or []:
+                if isinstance(item, dict):
+                    dispatch.append({
+                        "code": str(item.get("code") or ""),
+                        "status": str(item.get("status") or ""),
+                    })
+    except Exception:  # noqa: BLE001 - 交付视图只读，审计格式差异不得阻断导出
+        dispatch = []
+
+    return DeliveryRecordOut(
+        requirement_id=mission.id,
+        mission_id=mission.id,
+        topic=mission.topic,
+        flow_id=str(s.get("flow_id") or ""),
+        flow_status=str(s.get("flow_status") or ""),
+        verdict_status=str(s.get("verdict_status") or ""),
+        verdict_summary=str(s.get("verdict_summary") or ""),
+        steps_done=int(s.get("steps_done") or 0),
+        dispatch=dispatch,
+        token_usage=TokenUsageOut.model_validate(usage),
+        created_at=mission.created_at,
+    )
 
 
 async def delete_mission(

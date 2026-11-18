@@ -22,8 +22,28 @@
         :aria-selected="store.topView === 'history'"
         @click="store.setTopView('history')"
       >历史提案</button>
+      <button
+        class="view-tab"
+        :class="{ 'is-active': store.topView === 'review' }"
+        type="button" role="tab"
+        :aria-selected="store.topView === 'review'"
+        @click="store.setTopView('review')"
+      >待我处理<span v-if="store.pendingGatesTotal" class="review-badge">{{ store.pendingGatesTotal }}</span></button>
     </nav>
-    <div class="topic-abbr" :title="store.topic">{{ store.topicAbbr }}</div>
+    <!-- 当前视图的上下文：与左侧 Tab 明确归属，不再是一段悬空的裸文本 -->
+    <div v-if="store.topView === 'mission'" class="topic-context" :title="store.topic">
+      <span class="topic-context-label">议题</span>
+      <span class="topic-context-text">{{ store.topicAbbr }}</span>
+      <span v-if="store.missionId" class="topic-context-id">#{{ store.missionId }}</span>
+    </div>
+    <div v-else-if="store.topView === 'review'" class="topic-context is-history">
+      <span class="topic-context-label">待办</span>
+      <span class="topic-context-text">跨议题人工审批 · 共 {{ store.pendingGatesTotal }} 项</span>
+    </div>
+    <div v-else class="topic-context is-history">
+      <span class="topic-context-label">历史</span>
+      <span class="topic-context-text">服务端审计事实源 · 共 {{ store.historyTotal }} 条</span>
+    </div>
     <div class="state-slot">
       <StatusBadge :kind="chip.kind" :label="chip.label" />
       <AppButton variant="ghost" size="sm" @click="store.dispatch('reset')">
@@ -77,17 +97,41 @@ const chip = computed(() => {
   border-color: var(--line);
   font-weight: var(--fw-600);
 }
+.review-badge {
+  display: inline-block; margin-left: var(--s1);
+  min-width: 16px; padding: 0 4px;
+  font-family: var(--mono); font-size: var(--fs-11);
+  line-height: 16px; text-align: center;
+  color: var(--warn); background: var(--warn-bg);
+  border-radius: 8px;
+}
 .logo-mark { width: 20px; height: 20px; color: var(--accent-strong); }
 .logo-text { font-size: var(--fs-19); font-weight: var(--fw-800); color: var(--ink); letter-spacing: 0.02em; }
-.topic-abbr {
+.topic-context {
+  flex: 0 1 auto; min-width: 0; max-width: 360px;
+  display: flex; align-items: center; gap: var(--s2);
+  height: 28px; padding: 0 var(--s2);
+  background: var(--paper-2); border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+}
+.topic-context.is-history { background: transparent; }
+.topic-context-label {
+  flex: 0 0 auto; font-size: var(--fs-11);
+  font-weight: var(--fw-700); color: var(--accent-strong);
+}
+.topic-context-text {
   flex: 1 1 auto; min-width: 0;
-  font-size: var(--fs-13); color: var(--muted);
+  font-size: var(--fs-12); color: var(--ink);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.state-slot { flex: 0 0 auto; display: flex; align-items: center; gap: var(--s2); }
+.topic-context-id {
+  flex: 0 0 auto; font-family: var(--mono);
+  font-size: var(--fs-11); color: var(--muted);
+}
+.state-slot { flex: 0 0 auto; display: flex; align-items: center; gap: var(--s2); margin-left: auto; }
 .mini { width: 13px; height: 13px; }
 @media (max-width: 640px) {
-  .topic-abbr { display: none; }
+  .topic-context-text { display: none; }
   .logo-text { font-size: var(--fs-14); }
 }
 </style>

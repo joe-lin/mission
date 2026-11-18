@@ -81,6 +81,24 @@ export function missionHistoryView(payload) {
   }
 }
 
+// 退回记录归一（T2）：把审计里的 truncate 行变成可展示的退回链。
+function rollbackView(list) {
+  return (Array.isArray(list) ? list : []).map((r) => {
+    const row = r && typeof r === 'object' ? r : {}
+    const from = Number(row.from_step) || 0
+    const kind = asText(row.kind) === 'rollback' ? 'rollback' : 'rerun'
+    return {
+      fromStep: from,
+      stepLabel: from ? `Step ${from}` : '',
+      reason: asText(row.reason),
+      actorRef: asText(row.actor_ref),
+      at: shortTime(row.at),
+      kind,
+      label: kind === 'rollback' ? '退回' : '重跑'
+    }
+  })
+}
+
 export function flowRoundsView(payload) {
   const p = payload && typeof payload === 'object' ? payload : {}
   const flows = Array.isArray(p.flows) ? p.flows : []
@@ -112,7 +130,8 @@ export function flowRoundsView(payload) {
         verdictLabel: verdictLabel(status),
         summary: asText(verdict.summary),
         reason: asText(row.reason),
-        issues
+        issues,
+        rollbacks: rollbackView(row.rollbacks)
       }
     })
   }

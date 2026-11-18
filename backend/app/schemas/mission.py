@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 from typing import Any, Optional
 
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, computed_field, field_validator
 
 
 def _parse_json_field(v):
@@ -158,6 +158,12 @@ class MissionListItem(BaseModel):
     steps_done: int = 0
     # hard = 无任何审计/闸门记录，可物理删除；soft = 有历史，只能追加归档审计。
     delete_mode: str = "soft"
+
+    # #6：稳定需求主键 = mission.id 别名（零迁移，11 表基线不动）。
+    @computed_field
+    @property
+    def requirement_id(self) -> int:
+        return self.id
 
 
 class MissionListOut(BaseModel):

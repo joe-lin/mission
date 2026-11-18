@@ -5,8 +5,9 @@
 - ② A：只复用 `backend/prompts/*.txt` 的角色指令文本 + `LLMService.invoke(LIVE)`。
   **不 import `agent.agent_factory`**；也不 import `utils.prompt_loader`，因为后者
   在 import 期会经 `utils.logger_handler` 执行 `os.makedirs(logs/)`，属于额外的
-  文件系统副作用。这里用 `settings.backend_dir / 相对路径` 直接读纯文本，比
-  ADR §7.4 的准备口径更保守，复用的是同一批逐字原文。
+  文件系统副作用。人设经 `roles` 注册表的 `resolved_prompt()` 读取（内部仍是
+  `backend_dir / 相对路径` 读同一批逐字纯文本，且 import 期不读盘），比 ADR §7.4
+  的准备口径更保守，复用的是同一批逐字原文。
 - ① A：逐角色 `RunSpec(agent_name=...)` 全部经 `runner.run()` → `guard.check()`
   的**议事专用授权分支**，每位独立 `run_id` / 独立审计；真实出域仍只走
   `LLMService.invoke(LIVE)`，不另起调用链。
@@ -25,7 +26,6 @@ from datetime import datetime, timezone
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-import settings as app_settings
 from agent.runtime import guard
 from agent.runtime.contracts import (
     AgentRunError,
@@ -44,15 +44,23 @@ _TERMINAL_ACTIONS = (
     "deliberation_generated", "deliberation_failed", "deliberation_dry_run",
 )
 
-# 前端 registry.js 的 6 位角色 → agent_factory.py 角色名 / prompts 文本。
+# 前端 registry.js 的 6 位角色（role_code）→ 统一角色资产 id。
+# 事实源已收敛到 roles/registry.py；此处只保留 role_code 到角色 id 的映射，
+# agent_name 与人设路径由注册表派生（第一梯队 #2 方案 B）。
 # researcher 按 ADR §6 ②「最小范围不纳入」（前端 ROLES 仅 6 位）。
+from roles import DELIBERATION_RULES as _DELIBERATION_RULES  # noqa: E402
+from roles import ROLES as _ROLE_REGISTRY, get_role, role_agent_name  # noqa: E402
+
+_ROLE_CODE_TO_ID: dict[str, str] = {
+    spec.role_code: rid
+    for rid, spec in _ROLE_REGISTRY.items()
+    if spec.role_code
+}
+
+# 保持既有结构 {role_code: (agent_name, prompt_path)}，供调用方与测试继续使用。
 ROLE_PROMPTS: dict[str, tuple[str, str]] = {
-    "pm": ("productor", app_settings.product_expert_prompt),
-    "eng": ("engineer", app_settings.senior_engineer_prompt),
-    "review": ("reviewer", app_settings.senior_reviewer_prompt),
-    "legal": ("counsel", app_settings.senior_counsel_prompt),
-    "design": ("ui_designer", app_settings.ui_designer_prompt),
-    "data": ("data_analyst", app_settings.data_analyst_prompt),
+    code: (role_agent_name(rid), _ROLE_REGISTRY[rid].prompt_path)
+    for code, rid in _ROLE_CODE_TO_ID.items()
 }
 
 # 动态段与 seed 的 1..4 基线隔离；GET 只消费本段，基线零漂移。
@@ -61,17 +69,10 @@ MAX_SPEECH_CHARS = 400
 MAX_CONSENSUS_CHARS = 500
 _STANCES = ("support", "against", "cond", "close")
 
-_ROLE_RULES = (
-    "【输出要求】\n"
-    "第一行只输出一个立场标签：support / against / cond / close 之一。\n"
-    "第二行起输出一段针对本议题的中文发言，120 字以内，直接给判断与理由。\n"
-    "不要输出标题、列表、Markdown、提问、密钥或任何个人信息；只依据上面的议题信息作答。"
-)
-_MODERATOR_RULES = (
-    "你是圆桌议事主持人。请把下列逐角色发言收敛成一条可执行的共识，"
-    "150 字以内中文，只输出共识正文。\n"
-    "不要输出标题、列表、Markdown、立场标签或过程说明；不要编造未出现的指标或结论。"
-)
+# 议事输出规则与主持人提示统一由 roles/ 注册表派生（与原文逐字一致）。
+# rules 是全局单一常量（6 位议事专家共用），主持人在 ROLES 内，统一 get_role 查找。
+_ROLE_RULES = _DELIBERATION_RULES
+_MODERATOR_RULES = get_role("moderator").prompt
 
 
 def _now() -> str:
@@ -79,10 +80,14 @@ def _now() -> str:
 
 
 def _role_prompt(role: str) -> str:
-    """按 settings 登记的相对路径直读纯文本，无任何 import 期副作用。"""
-    rel = ROLE_PROMPTS[role][1]
+    """经注册表取人设：spec.prompt 覆盖优先，否则读 prompt_path 文本。
+
+    不再直接读 ROLE_PROMPTS[role][1]（独立评审 P1-2）——这样在 registry 里给
+    角色设置 prompt 覆盖即可生效，人设定义真正单一事实源。import 期不读盘。
+    """
+    rid = _ROLE_CODE_TO_ID[role]
     try:
-        return (app_settings.backend_dir / rel).read_text(encoding="utf-8").strip()
+        return get_role(rid).resolved_prompt()
     except OSError as exc:
         raise AgentRunError(f"角色指令文本不可读: {type(exc).__name__}") from exc
 

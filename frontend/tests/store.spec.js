@@ -33,6 +33,20 @@ function stubFetch(impl) {
   return vi.stubGlobal('fetch', vi.fn(impl))
 }
 
+describe('5 步编排默认模式', () => {
+  it('flowMode 初始为 live（真实接口，用户拍板 2026-11-18）', () => {
+    const s = useMissionStore()
+    expect(s.flowMode).toBe('live')
+  })
+
+  it('切议题 reset 不重置用户选择的模式', () => {
+    const s = useMissionStore()
+    s.flowMode = 'dry_run'
+    s.dispatch('reset')
+    expect(s.flowMode).toBe('dry_run') // 保留用户切换，不强制回到 live
+  })
+})
+
 describe('F03 · resumeMission 四态', () => {
   it('id 为空 → empty', async () => {
     const s = useMissionStore()
@@ -1044,7 +1058,7 @@ describe('5 步 Agent 编排 · store', () => {
     expect(runCall.body).toEqual({
       approval_ref: 'delib-xyz', execution_approval_ref: '',
       mode: 'dry_run', topic: 'AI 选品助手',
-      resume: false, flow_id: '', restart_from: 0, retry_tasks: []
+      resume: false, flow_id: '', restart_from: 0, retry_tasks: [], rollback_reason: ''
     })
     expect(s.flowStatus).toBe('ready')
     expect(s.flowSteps).toHaveLength(5)
@@ -1128,6 +1142,23 @@ describe('5 步 Agent 编排 · store', () => {
     expect(s.flowStatus).toBe('idle')
     expect(s.flowSteps).toHaveLength(0)
     expect(s.flowFinalReport).toBe(null)
+  })
+
+  it('flowAcceptance：run 的 acceptance 与 read 的 verdict.acceptance 都能复原，切议题清空', async () => {
+    const s = useMissionStore()
+    const acc = { ok: true, checks: [{ id: 'status_enum', ok: true, detail: 'status=PASS' }] }
+    stubFetch(async (url) => {
+      if (url.includes('/flow')) return jsonOk({
+        source: 'audit', flow_id: 'f9', status: 'completed',
+        steps: flowOk.steps, final_report: flowOk.final_report,
+        verdict: { acceptance: acc }
+      })
+      return jsonOk({})
+    })
+    await s.loadMissionFlow(10)
+    expect(s.flowAcceptance).toEqual(acc)
+    s.dispatch('reset')
+    expect(s.flowAcceptance).toBe(null)
   })
 
   it('编排中止 → flowCanResume=true，续跑带 resume=true + 原 flow_id', async () => {
@@ -1436,5 +1467,139 @@ describe('顶栏历史提案 · store 行为', () => {
     expect(s.flowSteps).toEqual([])
     expect(s.flowId).toBe('')
     expect(s.flowFinalReport).toBeNull()
+  })
+})
+
+// #6 交付记录：只读审计摘要，不改引擎态
+describe('交付记录 · store 行为', () => {
+  it('loadDeliveryRecord 按议题拉取并落地 requirement_id / token 用量', async () => {
+    const s = useMissionStore()
+    const spy = vi.fn(async (url) => {
+      if (url.includes('/delivery')) {
+        return jsonOk({
+          requirement_id: 7, mission_id: 7, topic: '交付议题',
+          token_usage: { prompt_tokens: 10, completion_tokens: 4, total_tokens: 14, calls: 1, collected: true }
+        })
+      }
+      return jsonOk({})
+    })
+    stubFetch(spy)
+    await s.loadDeliveryRecord(7)
+    expect(s.deliveryRecord.requirement_id).toBe(7)
+    expect(s.deliveryRecord.token_usage.total_tokens).toBe(14)
+    expect(spy.mock.calls[0][0]).toContain('/missions/7/delivery')
+  })
+
+  it('loadDeliveryRecord 失败回落空态；reset 不继承上一议题记录', async () => {
+    const s = useMissionStore()
+    stubFetch(async () => ({ ok: false, status: 500, json: async () => ({ message: 'boom' }) }))
+    await s.loadDeliveryRecord(7)
+    expect(s.deliveryRecord).toBeNull()
+    expect(s.deliveryError).toBeTruthy()
+
+    stubFetch(async () => jsonOk({
+      requirement_id: 1, mission_id: 1, topic: 'x',
+      token_usage: { collected: false, total_tokens: 0 }
+    }))
+    await s.loadDeliveryRecord(1)
+    s.dispatch('reset')
+    expect(s.deliveryRecord).toBeNull()
+    expect(s.deliveryError).toBeNull()
+  })
+})
+
+// #7 待我处理收件箱：跨议题 Gate 聚合，只读，不改变当前引擎态
+describe('待我处理收件箱 · store 行为', () => {
+  it('setTopView(review) 每次进入都刷新，避免审批后残留陈旧项', async () => {
+    const s = useMissionStore()
+    let calls = 0
+    stubFetch(async (url) => {
+      if (url.includes('/gates/pending')) {
+        calls += 1
+        return jsonOk({
+          items: [{ mission_id: 9, topic: '待审批', gate_label: 'Gate 2', opened_at: '2026-11-18 11:00:00' }],
+          total: 1
+        })
+      }
+      return jsonOk({})
+    })
+    s.setTopView('review')
+    expect(s.topView).toBe('review')
+    await vi.waitFor(() => expect(s.pendingGates).toHaveLength(1))
+    expect(s.pendingGatesTotal).toBe(1)
+    expect(calls).toBe(1)
+    s.setTopView('review')
+    await vi.waitFor(() => expect(calls).toBe(2))
+  })
+
+  it('fetchPendingGates 失败时回落空列表并记录错误', async () => {
+    const s = useMissionStore()
+    stubFetch(async () => ({ ok: false, status: 500, json: async () => ({ message: 'boom' }) }))
+    await s.fetchPendingGates()
+    expect(s.pendingGates).toEqual([])
+    expect(s.pendingGatesTotal).toBe(0)
+    expect(s.pendingGatesError).toBeTruthy()
+    expect(s.pendingGatesLoading).toBe(false)
+  })
+
+  it('openPendingGate 复原目标议题后打开 GateModal（复用现有审批入口）', async () => {
+    const s = useMissionStore()
+    const resume = vi.spyOn(s, 'resumeMission').mockResolvedValue(undefined)
+    const audit = vi.spyOn(s, 'loadGateAudit').mockResolvedValue(undefined)
+    s.topView = 'review'
+    await s.openPendingGate({ mission_id: 42 })
+    expect(s.topView).toBe('mission')
+    expect(s.flowPanelOpen).toBe(true)
+    expect(resume).toHaveBeenCalledWith(42)
+    expect(audit).toHaveBeenCalledWith(42)
+    expect(s.gateModalOpen).toBe(true)
+  })
+})
+
+// 退回复跑的 store 行为（T3）
+describe('退回复跑 · store', () => {
+  it('rollbackFlowStep 透传原因与退回步骤；空原因不请求', async () => {
+    const s = useMissionStore()
+    s.missionId = 10
+    s.flowId = 'f1'
+    let body = null
+    stubFetch(async (url, opts) => {
+      if (url.includes('/deliberation/authorize')) return jsonOk({ approval_ref: 'd' })
+      if (url.includes('/execution-authorize')) return jsonOk({ approval_ref: 'e' })
+      if (url.includes('/flow') && opts && opts.method === 'POST') {
+        body = JSON.parse(opts.body)
+        return jsonOk({
+          flow_id: 'f1', status: 'completed', steps: [], final_report: null,
+          rollbacks: [{ from_step: 3, reason: '合规缺佐证', actor_ref: 'joe', at: '2026-11-17 02:15:33', kind: 'rollback' }]
+        })
+      }
+      return jsonOk({})
+    })
+
+    await s.rollbackFlowStep(3, '  合规缺佐证  ')
+    expect(body.restart_from).toBe(3)
+    expect(body.resume).toBe(true)
+    expect(body.rollback_reason).toBe('合规缺佐证')
+    expect(s.flowStatus).toBe('ready')
+    // 后端 run() 直接带回退回链 → store 立即填充，前端「沿用待复核」无需二次刷新。
+    expect(s.flowRollbacks).toHaveLength(1)
+    expect(s.flowRollbacks[0].reason).toBe('合规缺佐证')
+
+    body = null
+    await s.rollbackFlowStep(3, '   ')
+    expect(body).toBeNull()
+  })
+
+  it('无编排轮次时拒绝退回', async () => {
+    const s = useMissionStore()
+    s.missionId = 10
+    s.flowId = ''
+    let called = false
+    stubFetch(async (url) => {
+      if (url.includes('/flow')) called = true
+      return jsonOk({})
+    })
+    await s.rollbackFlowStep(3, '原因')
+    expect(called).toBe(false)
   })
 })

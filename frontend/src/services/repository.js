@@ -177,7 +177,8 @@ export const HttpBackendAdapter = {
         resume: !!payload.resume,
         flow_id: payload.flowId || '',
         restart_from: payload.restartFrom || 0,
-        retry_tasks: payload.retryTasks || []
+        retry_tasks: payload.retryTasks || [],
+        rollback_reason: payload.rollbackReason || ''
       })
     })
     return r.data || null
@@ -206,6 +207,21 @@ export const HttpBackendAdapter = {
     return r.data && Array.isArray(r.data.flows)
       ? r.data
       : { source: 'none', mission_id: id, total: 0, flows: [] }
+  },
+  // #6 交付记录：requirement_id 别名 + 结论 + token 用量（只读）。
+  async getDeliveryRecord(id) {
+    const r = await request(`/missions/${id}/delivery`)
+    return r.data || null
+  },
+  // #7 待我处理：跨议题聚合 gate_open==1（只读）。
+  async getPendingGates(params = {}) {
+    const q = new URLSearchParams()
+    if (params.includeArchived) q.set('include_archived', 'true')
+    const suffix = q.toString() ? `?${q}` : ''
+    const r = await request(`/gates/pending${suffix}`)
+    return r.data && Array.isArray(r.data.items)
+      ? r.data
+      : { items: [], total: 0 }
   },
   // 删除：服务端按审计/闸门记录自动分流物理删或软删归档。
   async deleteMission(id) {
@@ -298,6 +314,14 @@ export const LocalFixtureAdapter = {
   },
   async getMissionFlowRounds(id) {
     return { source: 'none', mission_id: id, total: 0, flows: [] }
+  },
+  // 离线夹具无服务端交付审计：空态，不伪造已导出记录。
+  async getDeliveryRecord() {
+    return null
+  },
+  // 离线夹具无服务端跨议题数据：收件箱空态。
+  async getPendingGates() {
+    return { items: [], total: 0 }
   },
   async deleteMission() {
     return null

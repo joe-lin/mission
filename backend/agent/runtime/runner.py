@@ -92,14 +92,17 @@ class AgentRunner:
             ],
         }
 
-    def _run_agent_sync(self, spec: RunSpec) -> str:
-        """单次只读 Agent 调用；重试由 LLMService.invoke 按登记策略负责，避免双重重试。"""
+    def _run_agent_sync(self, spec: RunSpec) -> tuple[str, dict]:
+        """单次只读 Agent 调用，返回 (正文, token 用量)；重试由 LLMService 负责。
+
+        注入的 `_agent_invoker` 只需返回 str（历史契约不变），用量记为空 dict。
+        """
         if self._agent_invoker is not None:
-            return self._agent_invoker(spec)
+            return self._agent_invoker(spec), {}
         # 只读 Agent = 指令前缀 + 登记的模型直调。不 import agent.agent_factory：
         # 其模块级会加载发布 / 联网工具并构造全局 Agent，与「只读、零未授权副作用」
         # 不符，也会让 describe() 登记的 backend / 重试策略与实际调用链分叉。
-        return self.llm.invoke(
+        return self.llm.invoke_with_usage(
             f"{_READONLY_INSTRUCTIONS}\n\n{spec.prompt}", RunMode.LIVE
         )
 
@@ -111,6 +114,7 @@ class AgentRunner:
         status = RunStatus.COMPLETED.value
         reason = ""
         answer = ""
+        token_usage: dict = {}
         side_effects: list[str] = []
         model = "(dry_run)" if not spec.is_live else self.llm.describe()["model"]
 
@@ -121,13 +125,15 @@ class AgentRunner:
             try:
                 if spec.is_live:
                     loop = asyncio.get_running_loop()
-                    answer = await asyncio.wait_for(
+                    answer, token_usage = await asyncio.wait_for(
                         loop.run_in_executor(None, self._run_agent_sync, spec),
                         timeout=self.llm.timeout,
                     )
                     side_effects = [SideEffect.LLM.value, SideEffect.WRITE_DB.value]
                 else:
-                    answer = self.llm.invoke(spec.prompt, RunMode.DRY_RUN)
+                    answer, token_usage = self.llm.invoke_with_usage(
+                        spec.prompt, RunMode.DRY_RUN
+                    )
                     side_effects = [SideEffect.WRITE_DB.value]
             except asyncio.TimeoutError:
                 # 底层线程不可强制终止（Python 线程无安全终止点）：结果一律丢弃，
@@ -153,6 +159,7 @@ class AgentRunner:
             agent_name=spec.agent_name,
             model=model,
             answer=answer,
+            token_usage=token_usage,
             side_effects=side_effects,
             reason=reason,
             request_id=spec.request_id,

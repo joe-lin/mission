@@ -82,12 +82,20 @@ async def test_dry_run_completes_five_steps_and_persists_only_audit():
             rows = (await s.execute(
                 select(AuditLog).where(AuditLog.target_type == "mission_flow")
             )).scalars().all()
-            # started + 5 step + verdict(真反馈) + completed = 8
-            assert len(rows) == 8
+            # started + 5 step + checks(确定性机检) + verdict(真反馈) + completed = 9
+            assert len(rows) == 9
             assert [r.action for r in rows][0] == "mission_flow_started"
+            assert "mission_flow_checks" in [r.action for r in rows]
             assert "mission_flow_verdict" in [r.action for r in rows]
             # verdict 写在 completed 之前（Step5 验收后立即回灌业务事实源）
             assert [r.action for r in rows][-1] == "mission_flow_completed"
+            # 第1项：机检证据随 run 返回，并写入 verdict 审计（append-only）
+            assert out["acceptance"] is not None
+            assert len(out["acceptance"]["checks"]) == 3
+            verdict_row = next(r for r in rows if r.action == "mission_flow_verdict")
+            assert "acceptance" in json.loads(verdict_row.after_json)
+            checks_row = next(r for r in rows if r.action == "mission_flow_checks")
+            assert len(json.loads(checks_row.after_json)["checks"]) == 3
             # 一票一轮：结束后追加 consumed（D4 一次性票据语义，不新增表/action）
             consumed = (await s.execute(
                 select(AuditLog).where(
@@ -936,3 +944,262 @@ async def test_delete_mission_auto_split_by_audit_history(app_client, migrated_e
     lr2 = await app_client.get("/api/v1/missions", params={"limit": 100, "offset": 0})
     by_id2 = {x["id"]: x for x in lr2.json()["data"]["items"]}
     assert by_id2[fresh_id]["delete_mode"] == "hard"
+
+
+@pytest.mark.asyncio
+async def test_rollback_reason_recorded_in_audit_and_not_in_prompt():
+    """T1-1：退回原因进 truncate 审计、read() 可回溯，且不污染任何 Step 产物。"""
+    engine, path = _mk_db()
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        S = sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+        async with S() as s:
+            await _seed(s)
+            full = await mission_flow.run(s, 1, approval_ref="t", mode="dry_run")
+            out = await mission_flow.run(
+                s, 1, approval_ref="t2", mode="dry_run",
+                flow_id=full["flow_id"], resume=True, restart_from=3,
+                rollback_reason="验收发现合规结论缺佐证", actor_ref="joe",
+            )
+            assert out["status"] == "completed"
+            # run() 直接返回本轮退回链，前端退回完成后无需二次刷新即可显示「沿用待复核」。
+            assert len(out["rollbacks"]) == 1
+            assert out["rollbacks"][0]["reason"] == "验收发现合规结论缺佐证"
+            assert out["rollbacks"][0]["from_step"] == 3
+            trunc = (await s.execute(
+                select(AuditLog).where(AuditLog.action == "mission_flow_truncated")
+                .order_by(AuditLog.id.desc())
+            )).scalars().first()
+            p = json.loads(trunc.after_json)
+            assert p["kind"] == "rollback"
+            assert p["rollback_reason"] == "验收发现合规结论缺佐证"
+            assert p["actor_ref"] == "joe"
+            assert p["from_step"] == 3
+
+            rd = await mission_flow.read(s, 1)
+            assert len(rd["rollbacks"]) == 1
+            assert rd["rollbacks"][0]["reason"] == "验收发现合规结论缺佐证"
+            assert rd["rollbacks"][0]["from_step"] == 3
+
+            # 隔离边界：业务原因绝不进入 LLM 产物
+            assert all(
+                "验收发现合规结论缺佐证" not in json.dumps(st.get("artifact", {}), ensure_ascii=False)
+                for st in out["steps"]
+            )
+    finally:
+        await engine.dispose()
+        os.unlink(path)
+
+
+@pytest.mark.asyncio
+async def test_rollback_reason_requires_restart_from():
+    """T1-2：填了退回原因但没指定退回步骤 → 422（业务层 AgentRunError）。"""
+    from agent.runtime.contracts import AgentRunError
+    engine, path = _mk_db()
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        S = sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+        async with S() as s:
+            await _seed(s)
+            with pytest.raises(AgentRunError, match="必须配合 restart_from"):
+                await mission_flow.run(
+                    s, 1, approval_ref="t", mode="dry_run",
+                    rollback_reason="没有目标步骤的退回",
+                )
+            with pytest.raises(AgentRunError, match="200"):
+                await mission_flow.run(
+                    s, 1, approval_ref="t", mode="dry_run",
+                    restart_from=3, rollback_reason="原" * 201,
+                )
+    finally:
+        await engine.dispose()
+        os.unlink(path)
+
+
+@pytest.mark.asyncio
+async def test_rollback_keeps_prior_steps_and_reruns_tail():
+    """T1-3：退回到 Step 3 → 前 2 步复用，第 3–5 步全新。"""
+    engine, path = _mk_db()
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        S = sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+        async with S() as s:
+            await _seed(s)
+            full = await mission_flow.run(s, 1, approval_ref="t", mode="dry_run")
+            base = full["steps"]
+            out = await mission_flow.run(
+                s, 1, approval_ref="t2", mode="dry_run",
+                flow_id=full["flow_id"], resume=True, restart_from=3,
+                rollback_reason="专家议事结论需补充合规佐证",
+            )
+            assert out["status"] == "completed" and out["steps_done"] == 5
+            assert out["steps"][0]["run_ids"] == base[0]["run_ids"]
+            assert out["steps"][1]["run_ids"] == base[1]["run_ids"]
+            for i in (2, 3, 4):
+                assert out["steps"][i]["run_ids"] != base[i]["run_ids"]
+    finally:
+        await engine.dispose()
+        os.unlink(path)
+
+
+@pytest.mark.asyncio
+async def test_rollback_multiple_rounds_traceable():
+    """T1-4：连续两次退回 → read_all() 保留完整退回链，审计只增不减。"""
+    engine, path = _mk_db()
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        S = sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+        async with S() as s:
+            await _seed(s)
+            full = await mission_flow.run(s, 1, approval_ref="t", mode="dry_run")
+            fid = full["flow_id"]
+            for step, why in ((3, "第一次退回：合规缺佐证"), (5, "第二次退回：摘要漏列问题")):
+                out = await mission_flow.run(
+                    s, 1, approval_ref=f"t{step}", mode="dry_run",
+                    flow_id=fid, resume=True, restart_from=step, rollback_reason=why,
+                )
+                assert out["status"] == "completed"
+
+            all_rows = (await s.execute(
+                select(AuditLog).where(AuditLog.mission_id == 1)
+            )).scalars().all()
+            assert sum(r.action == "mission_flow_truncated" for r in all_rows) == 2
+
+            rd = await mission_flow.read(s, 1)
+            assert [x["reason"] for x in rd["rollbacks"]] == [
+                "第一次退回：合规缺佐证", "第二次退回：摘要漏列问题"
+            ]
+            assert [x["from_step"] for x in rd["rollbacks"]] == [3, 5]
+
+            all_flows = await mission_flow.read_all(s, 1)
+            assert all_flows["total"] == 1
+            assert [x["from_step"] for x in all_flows["flows"][0]["rollbacks"]] == [3, 5]
+    finally:
+        await engine.dispose()
+        os.unlink(path)
+
+
+# ── 第一梯队 #1：确定性验收机检（纯函数）──────────────────────────────
+def test_acceptance_checks_all_pass():
+    """合法 PASS + 无问题 + 无失败 → 三条断言全过。"""
+    r = mission_flow.FinalReport(status="PASS", summary="ok", issues=[])
+    out = mission_flow.acceptance_checks(r, {"total": 3, "done": 3, "failed": 0, "blocked": 0})
+    assert out["ok"] is True
+    assert [c["id"] for c in out["checks"]] == ["status_enum", "issues_guard", "dispatch_guard"]
+    assert all(c["ok"] for c in out["checks"])
+
+
+def test_acceptance_checks_rejects_invariants():
+    """三条不变量各自被违反时对应断言失败，且不误伤无关断言。"""
+    # status 非法
+    bad_status = mission_flow.acceptance_checks(
+        mission_flow.FinalReport(status="PENDING", issues=[]), {"failed": 0, "blocked": 0}
+    )
+    assert bad_status["ok"] is False
+    assert next(c for c in bad_status["checks"] if c["id"] == "status_enum")["ok"] is False
+    # issues 非空却判 PASS
+    bad_issues = mission_flow.acceptance_checks(
+        mission_flow.FinalReport(status="PASS", issues=["未解决"]), {"failed": 0, "blocked": 0}
+    )
+    assert next(c for c in bad_issues["checks"] if c["id"] == "issues_guard")["ok"] is False
+    # 有失败/阻塞却判 PASS
+    bad_dispatch = mission_flow.acceptance_checks(
+        mission_flow.FinalReport(status="PASS", issues=[]), {"failed": 1, "blocked": 0}
+    )
+    assert next(c for c in bad_dispatch["checks"] if c["id"] == "dispatch_guard")["ok"] is False
+    # REJECTED 是合法终态，即使有问题也过 status_enum（issues_guard 只在 PASS 时触发）
+    rejected = mission_flow.acceptance_checks(
+        mission_flow.FinalReport(status="REJECTED", issues=["有问题"]), {"failed": 0, "blocked": 0}
+    )
+    assert rejected["ok"] is True
+
+
+def test_acceptance_checks_dry_run_allows_pending():
+    """独立评审 P1-2：dry_run 演练的 PENDING 是合法终态，机检不得恒判失败。"""
+    out = mission_flow.acceptance_checks(
+        mission_flow.FinalReport(status="PENDING", summary="演练完成", issues=[]),
+        {"failed": 0, "blocked": 0}, dry_run=True,
+    )
+    assert out["ok"] is True
+    assert next(c for c in out["checks"] if c["id"] == "status_enum")["ok"] is True
+    # live 下同一 PENDING 仍非法
+    live = mission_flow.acceptance_checks(
+        mission_flow.FinalReport(status="PENDING", issues=[]),
+        {"failed": 0, "blocked": 0}, dry_run=False,
+    )
+    assert live["ok"] is False
+
+
+@pytest.mark.asyncio
+async def test_feedback_blocks_verified_when_acceptance_fails():
+    """独立评审 P1-3：核心因果链——PASS + 机检未过 → warn 事件、verified 不置 1。"""
+    engine, path = _mk_db()
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        S = sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+        async with S() as s:
+            await _seed(s)
+            clean = {"total": 2, "done": 2, "failed": 0, "blocked": 0}
+            failed_check = {"ok": False, "checks": [
+                {"id": "issues_guard", "ok": False, "detail": "issues=1 status=PASS"}
+            ]}
+            await mission_flow._feedback_to_business(
+                s, 1, mission_flow.FinalReport(status="PASS", summary="达标", issues=["未解决"]),
+                clean, flow_id="flow-acc-fail", actor_ref="joe", request_id="r-acc",
+                acceptance=failed_check,
+            )
+            evs = (await s.execute(
+                select(EventLog).where(EventLog.mission_id == 1)
+            )).scalars().all()
+            assert len(evs) == 1 and evs[0].kind == "warn"
+            assert "机检未通过" in evs[0].tx
+            m = (await s.execute(select(Mission).where(Mission.id == 1))).scalars().first()
+            assert m.verified == 0
+            verdict = (await s.execute(
+                select(AuditLog).where(AuditLog.action == "mission_flow_verdict")
+            )).scalars().first()
+            vp = json.loads(verdict.after_json)
+            assert vp["verified"] is False
+            assert vp["acceptance"]["ok"] is False
+    finally:
+        await engine.dispose()
+        os.unlink(path)
+
+
+@pytest.mark.asyncio
+async def test_read_drops_stale_verdict_when_step5_truncated():
+    """独立评审 P1-1：Step 5 被 truncate 作废后，旧 verdict/机检证据不得冒充本轮。"""
+    engine, path = _mk_db()
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        S = sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+        async with S() as s:
+            await _seed(s)
+            full = await mission_flow.run(s, 1, approval_ref="t", mode="dry_run")
+            fid = full["flow_id"]
+            # 完整轮次：verdict 与机检证据都在
+            rd = await mission_flow.read(s, 1)
+            assert rd["verdict"] is not None
+            assert "acceptance" in rd["verdict"]
+
+            # 追加一条 from_step=5 的 truncate：作废 Step 5（append-only，不改历史行）
+            s.add(AuditLog(
+                mission_id=1, action="mission_flow_truncated", target_type="mission_flow",
+                target_id=fid, occurred_at=_TS, before_json=None,
+                after_json=json.dumps({"flow_id": fid, "from_step": 5, "kind": "rerun"}),
+                actor_ref="joe", request_id="r-trunc",
+            ))
+            await s.commit()
+            # Step 5 失效 → verdict 必须清空，前端不得显示旧「机检全过」
+            rd2 = await mission_flow.read(s, 1)
+            assert rd2["verdict"] is None
+            assert all(int(x["step_no"]) < 5 for x in rd2["steps"])
+    finally:
+        await engine.dispose()
+        os.unlink(path)

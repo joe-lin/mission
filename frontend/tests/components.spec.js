@@ -785,7 +785,10 @@ describe('5 步编排 · 面板渲染', () => {
       artifact: {
         execution_result: '共 2 项任务',
         tasks: [
-          { code: 'T07', title: 'MVP 开发', status: 'done', answer: '已交付' },
+          {
+            code: 'T07', title: 'MVP 开发', status: 'done', answer: '已交付',
+            agent: '子任务执行官-T07', model: 'hy', at: '2026-11-18 10:00:00', elapsed_ms: 2300
+          },
           { code: 'T08', title: '第三方价格数据接入', status: 'failed', reason: 'execution_not_expired' }
         ],
         summary: { total: 2, done: 1, failed: 1, blocked: 0 }
@@ -795,6 +798,11 @@ describe('5 步编排 · 面板渲染', () => {
     // 失败原因是人话，不再是裸校验名
     expect(w.find('.flow-view-hint').text()).toContain('票据已过期')
     expect(w.text()).not.toContain('execution_not_expired')
+    // 第一梯队 #4：任务详情展示调用轨迹（agent/model/耗时/时刻）
+    const trace = w.find('.flow-view-trace')
+    expect(trace.exists()).toBe(true)
+    expect(trace.text()).toContain('子任务执行官-T07')
+    expect(trace.text()).toContain('耗时 2.3s')
     // 失败任务有重跑按钮，已完成任务没有
     const retryBtns = w.findAll('.flow-view-task-retry')
     expect(retryBtns).toHaveLength(1)
@@ -843,9 +851,10 @@ describe('顶栏历史提案 Tab · 渲染', () => {
     s.historyTotal = 1
     const w = mount(App, teleportStub)
     const tabs = w.findAll('.view-tab')
-    expect(tabs).toHaveLength(2)
+    expect(tabs).toHaveLength(3)
     expect(tabs[0].text()).toBe('当前议题')
     expect(tabs[1].text()).toBe('历史提案')
+    expect(tabs[2].text()).toContain('待我处理')
     expect(w.find('.history-view').exists()).toBe(false)
 
     await tabs[1].trigger('click')
@@ -868,6 +877,40 @@ describe('顶栏历史提案 Tab · 渲染', () => {
     await nextTick()
     expect(w.find('.history-view').exists()).toBe(false)
     expect(w.find('.rail-row').exists()).toBe(true)
+    w.unmount()
+  })
+
+  it('待我处理 Tab：收件箱列表与去审批入口，切换回议题恢复工作台', async () => {
+    const { default: App } = await import('@/App.vue')
+    const s = useMissionStore()
+    s.pendingGates = [{
+      mission_id: 42, topic: '发布落地页授权', gate_label: 'Gate 2',
+      opened_at: '2026-11-18 11:00:00', budget: 'B', deadline: 'D',
+      stage: 4, exec_step: 6
+    }]
+    s.pendingGatesTotal = 1
+    const pendingItem = s.pendingGates[0]
+    const openSpy = vi.spyOn(s, 'openPendingGate').mockResolvedValue(undefined)
+    const w = mount(App, teleportStub)
+    const tabs = w.findAll('.view-tab')
+
+    await tabs[2].trigger('click')
+    await nextTick()
+    expect(w.find('.review-view').exists()).toBe(true)
+    expect(w.find('.rail-row').exists()).toBe(false)
+    expect(w.find('.workbench').exists()).toBe(false)
+    expect(w.text()).toContain('发布落地页授权')
+    expect(w.text()).toContain('#42')
+    expect(w.text()).toContain('Gate 2')
+    const approveBtn = w.find('.review-actions button')
+    expect(approveBtn.text()).toContain('去审批')
+    await approveBtn.trigger('click')
+    expect(openSpy).toHaveBeenCalledWith(pendingItem)
+
+    await tabs[0].trigger('click')
+    await nextTick()
+    expect(w.find('.review-view').exists()).toBe(false)
+    expect(w.find('.workbench').exists()).toBe(true)
     w.unmount()
   })
 
@@ -918,6 +961,230 @@ describe('顶栏历史提案 Tab · 渲染', () => {
     expect(rounds[1].text()).toContain('演练结论')
     expect(rounds[1].text()).toContain('第一轮演练')
     expect(w.html()).not.toContain('&quot;status&quot;')
+    w.unmount()
+  })
+})
+
+// 退回复跑 UI（T4）：退回按钮、成本确认、沿用标、历史追溯
+describe('退回复跑 · 渲染与交互', () => {
+  it('Step 2–5 有退回按钮；最后一次退回前的步骤标「沿用待复核」', async () => {
+    const { default: App } = await import('@/App.vue')
+    const s = useMissionStore()
+    s.missionId = 21
+    s.flowPanelOpen = true
+    s.flowStatus = 'ready'
+    s.flowSteps = [1, 2, 3, 4, 5].map((n) => ({ step_no: n, artifact: {}, run_ids: [`r${n}`] }))
+    s.flowRollbacks = [{ from_step: 3, reason: '合规缺佐证', at: '2026-11-17 02:15:33' }]
+    const w = mount(App, teleportStub)
+    expect(w.findAll('.flow-step-rollback')).toHaveLength(4)
+    expect(w.findAll('.flow-step-reused')).toHaveLength(2)
+    expect(w.findAll('.flow-step-reused')[0].text()).toContain('沿用待复核')
+    w.unmount()
+  })
+
+  it('点击退回：先填原因再确认成本，reason 传入 store', async () => {
+    const { default: App } = await import('@/App.vue')
+    const s = useMissionStore()
+    s.missionId = 21
+    s.flowPanelOpen = true
+    s.flowStatus = 'ready'
+    s.flowMode = 'live'
+    s.flowSteps = [1, 2, 3, 4, 5].map((n) => ({ step_no: n, artifact: {}, run_ids: [`r${n}`] }))
+    const spy = vi.spyOn(s, 'rollbackFlowStep').mockResolvedValue(undefined)
+    const promptSpy = vi.spyOn(window, 'prompt').mockReturnValue('  合规缺佐证  ')
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const w = mount(App, teleportStub)
+    await w.findAll('.flow-step-rollback')[1].trigger('click') // Step 3
+    expect(promptSpy).toHaveBeenCalled()
+    expect(confirmSpy.mock.calls[0][0]).toContain('预计重新调用 LLM 3 次')
+    expect(spy).toHaveBeenCalledWith(3, '合规缺佐证', 'live')
+    promptSpy.mockRestore(); confirmSpy.mockRestore()
+    w.unmount()
+  })
+
+  it('历史轮次卡片展示退回链（时间、目标步、原因）', async () => {
+    const { default: App } = await import('@/App.vue')
+    const s = useMissionStore()
+    s.topView = 'history'
+    s.historyItems = [{ id: 21, topic: '历史提案', verdict_status: 'PASS' }]
+    s.historyRounds[21] = {
+      source: 'audit', mission_id: 21, total: 1,
+      flows: [{
+        flow_id: 'f1', status: 'completed', steps_done: 5,
+        verdict: { status: 'PASS', summary: '达标', issues: [] },
+        rollbacks: [
+          { from_step: 3, reason: '合规缺佐证', actor_ref: 'joe', at: '2026-11-17 02:15:33', kind: 'rollback' },
+          { from_step: 5, reason: '摘要漏列问题', actor_ref: 'joe', at: '2026-11-17 02:32:10', kind: 'rollback' }
+        ]
+      }]
+    }
+    const w = mount(App, teleportStub)
+    await w.find('.history-actions button').trigger('click')
+    await nextTick()
+    const title = w.find('.history-round-rollbacks-title')
+    expect(title.exists()).toBe(true)
+    expect(title.text()).toContain('退回记录 2 次')
+    const items = w.findAll('.history-round-rollbacks li')
+    expect(items).toHaveLength(2)
+    expect(items[0].text()).toContain('11-17 02:15')
+    expect(items[0].text()).toContain('退回到 Step 3')
+    expect(items[0].text()).toContain('合规缺佐证')
+    w.unmount()
+  })
+})
+
+// 第一梯队 #1：Step 5 确定性机检证据条
+describe('确定性机检证据展示', () => {
+  it('机检全过 → 展示「全部通过」与三条断言', async () => {
+    const { default: App } = await import('@/App.vue')
+    const s = useMissionStore()
+    s.missionId = 21
+    s.flowPanelOpen = true
+    s.flowStatus = 'ready'
+    s.flowSteps = [1, 2, 3, 4, 5].map((n) => ({ step_no: n, artifact: {}, run_ids: [] }))
+    s.flowFinalReport = { status: 'PASS', summary: '达标', issues: [] }
+    s.flowAcceptance = {
+      ok: true,
+      checks: [
+        { id: 'status_enum', ok: true, detail: 'status=PASS' },
+        { id: 'issues_guard', ok: true, detail: 'issues=0' },
+        { id: 'dispatch_guard', ok: true, detail: 'failed=0' }
+      ]
+    }
+    const w = mount(App, teleportStub)
+    const bar = w.find('.flow-acceptance')
+    expect(bar.exists()).toBe(true)
+    expect(bar.text()).toContain('确定性机检')
+    expect(bar.text()).toContain('全部通过')
+    expect(w.findAll('.flow-acceptance-list li')).toHaveLength(3)
+    w.unmount()
+  })
+
+  it('机检未通过 → 展示「未通过」且失败断言标红', async () => {
+    const { default: App } = await import('@/App.vue')
+    const s = useMissionStore()
+    s.missionId = 21
+    s.flowPanelOpen = true
+    s.flowStatus = 'ready'
+    s.flowSteps = [1, 2, 3, 4, 5].map((n) => ({ step_no: n, artifact: {}, run_ids: [] }))
+    s.flowFinalReport = { status: 'PASS', summary: '达标', issues: ['未解决'] }
+    s.flowAcceptance = {
+      ok: false,
+      checks: [{ id: 'issues_guard', ok: false, detail: 'issues=1 status=PASS' }]
+    }
+    const w = mount(App, teleportStub)
+    expect(w.find('.flow-acceptance').text()).toContain('未通过')
+    expect(w.find('.flow-acceptance-list .is-bad').exists()).toBe(true)
+    w.unmount()
+  })
+
+  it('无机检证据（旧数据）→ 不展示机检条', async () => {
+    const { default: App } = await import('@/App.vue')
+    const s = useMissionStore()
+    s.missionId = 21
+    s.flowPanelOpen = true
+    s.flowStatus = 'ready'
+    s.flowSteps = [1, 2, 3, 4, 5].map((n) => ({ step_no: n, artifact: {}, run_ids: [] }))
+    s.flowFinalReport = { status: 'PASS', summary: '达标', issues: [] }
+    s.flowAcceptance = null
+    const w = mount(App, teleportStub)
+    expect(w.find('.flow-acceptance').exists()).toBe(false)
+    w.unmount()
+  })
+})
+
+// 5 步模式单选默认真实接口（用户要求 2026-11-18；回归：原先本地 ref 导致刷新回演练）
+describe('编排模式单选绑定 store.flowMode', () => {
+  it('默认选中「真实接口」，radio 直接反映 store.flowMode', async () => {
+    const { default: App } = await import('@/App.vue')
+    const s = useMissionStore()
+    s.flowPanelOpen = true
+    s.flowMode = 'live'
+    const w = mount(App, teleportStub)
+    const radios = w.findAll('input[type="radio"]')
+    const live = radios.find((r) => r.attributes('value') === 'live')
+    const dry = radios.find((r) => r.attributes('value') === 'dry_run')
+    expect(live.element.checked).toBe(true)
+    expect(dry.element.checked).toBe(false)
+    w.unmount()
+  })
+
+  it('切换 radio 写回 store.flowMode（单一事实源，非本地 ref）', async () => {
+    const { default: App } = await import('@/App.vue')
+    const s = useMissionStore()
+    s.flowPanelOpen = true
+    s.flowMode = 'live'
+    const w = mount(App, teleportStub)
+    const dry = w.findAll('input[type="radio"]').find((r) => r.attributes('value') === 'dry_run')
+    await dry.setValue()
+    expect(s.flowMode).toBe('dry_run')
+    w.unmount()
+  })
+})
+
+// 结果交付页编排口径：走完 5 步后同屏口径一致（验收 PASS + 达成度 100%）
+describe('结果交付页 · 编排口径统一', () => {
+  it('Step4 全 done 时达成度 100% 且无「未完成项」，不被本地引擎 0% 干扰', async () => {
+    const { default: Stage05Delivery } = await import('@/components/stages/Stage05Delivery.vue')
+    const s = useMissionStore()
+    // 本地引擎态：P1-P5 仍是 queued（达成度 0% 的来源）
+    s.plan = ['P1', 'P2', 'P3'].map((id) => ({
+      id, title: id, on: true, type: 'dev', deps: [], dod: '', level: 'internal',
+      agent: '', parallel: false, fail: 'retry'
+    }))
+    s.tasks = {}
+    // 编排态：Step4 三个子任务全 done（与验收 PASS 同源）
+    s.flowSteps = [{ step_no: 4, artifact: {
+      tasks: [
+        { code: 'T01', title: '任务1', status: 'done' },
+        { code: 'T02', title: '任务2', status: 'done' },
+        { code: 'T03', title: '任务3', status: 'done' }
+      ],
+      summary: { total: 3, done: 3, failed: 0, blocked: 0 }
+    } }]
+    const w = mount(Stage05Delivery, teleportStub)
+    expect(w.find('.ach-num').text()).toContain('100')
+    expect(w.find('.ach-sub').text()).toContain('3 / 3')
+    expect(w.text()).not.toContain('未完成项')
+    w.unmount()
+  })
+
+  it('无 Step4 artifact → 回退本地引擎态（原行为不变）', async () => {
+    const { default: Stage05Delivery } = await import('@/components/stages/Stage05Delivery.vue')
+    const s = useMissionStore()
+    s.plan = []
+    s.tasks = {}
+    s.flowSteps = []
+    const w = mount(Stage05Delivery, teleportStub)
+    expect(w.find('.ach-num').text()).toContain('0')
+    w.unmount()
+  })
+
+  it('交付记录展示 requirement_id 别名与已采集 token 用量', async () => {
+    const { default: Stage05Delivery } = await import('@/components/stages/Stage05Delivery.vue')
+    const s = useMissionStore()
+    s.deliveryRecord = {
+      requirement_id: 7, mission_id: 7, verdict_status: 'PASS',
+      token_usage: { prompt_tokens: 120, completion_tokens: 50, total_tokens: 170, calls: 2, collected: true },
+      cost_note: 'token 用量按供应商当期单价换算'
+    }
+    const w = mount(Stage05Delivery, teleportStub)
+    expect(w.text()).toContain('REQ-7')
+    expect(w.text()).toContain('170')
+    expect(w.text()).toContain('token 用量按供应商当期单价换算')
+    w.unmount()
+  })
+
+  it('成本未采集时明示而非展示 0 消耗', async () => {
+    const { default: Stage05Delivery } = await import('@/components/stages/Stage05Delivery.vue')
+    const s = useMissionStore()
+    s.deliveryRecord = {
+      requirement_id: 8, mission_id: 8, verdict_status: '',
+      token_usage: { collected: false, total_tokens: 0 }, cost_note: ''
+    }
+    const w = mount(Stage05Delivery, teleportStub)
+    expect(w.text()).toContain('成本未采集')
+    expect(w.text()).not.toContain('REQ-8 0')
     w.unmount()
   })
 })

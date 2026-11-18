@@ -110,6 +110,10 @@ researcher_prompt = "prompts/researcher.txt"
 agent_llm_backend = _get("AGENT_LLM_BACKEND", "praison")  # praison | langchain
 agent_llm_timeout = _int("AGENT_LLM_TIMEOUT", 600)
 agent_llm_max_retries = _int("AGENT_LLM_MAX_RETRIES", 2)
+# PraisonAI 在 verbose=True 时会把「流式 Generating 面板 + 结束 Response 面板」各打一次，
+# 同一份回答打印两遍。默认关闭库内 Rich 打印，由 LLMService 自己用标准 logging 打
+# 一条摘要（含耗时/字数，脱敏）。需要库级详细面板时置 true。
+agent_llm_verbose = _get("AGENT_LLM_VERBOSE", "false").lower() in ("1", "true", "yes")
 agent_live_enabled = _bool("AGENT_LIVE_ENABLED", False)
 
 # B10 鉴权（2026-11-15 Joe 签字 ① C / ② A / ③ A，见 brief-b10-authentication.md §5）

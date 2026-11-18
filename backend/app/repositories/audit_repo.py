@@ -13,6 +13,21 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.audit_log import AuditLog
 from models.gate_approval import GateApproval
+from models.mission import Mission
+
+
+async def list_pending_gates(
+    session: AsyncSession, *, exclude_mission_ids: set[int] | None = None
+) -> list[Mission]:
+    """跨议题聚合待人工审批项：gate_open==1，按开门时间（updated_at）倒序。
+
+    只读查询；待处理态来自 mission.gate_open（gate_approval 无 pending 行）。
+    """
+    stmt = select(Mission).where(Mission.gate_open == 1)
+    if exclude_mission_ids:
+        stmt = stmt.where(Mission.id.notin_(exclude_mission_ids))
+    stmt = stmt.order_by(Mission.updated_at.desc(), Mission.id.desc())
+    return list((await session.execute(stmt)).scalars().all())
 
 
 async def insert_gate_approval(session: AsyncSession, data: dict) -> GateApproval:
@@ -101,6 +116,38 @@ async def list_flow_summaries(
                 "verdict_status": str(p.get("status") or ""),
                 "verdict_summary": str(p.get("summary") or ""),
             })
+    return out
+
+
+async def sum_token_usage(
+    session: AsyncSession, mission_id: int
+) -> dict:
+    """从 agent_run_* 审计行聚合某议题的 token 用量（#6 成本采集，只读）。
+
+    返回 {prompt_tokens, completion_tokens, total_tokens, calls, collected}；
+    collected=False 表示本议题从未采到用量，不得展示为 0 消耗。
+    """
+    rows = (await session.execute(
+        select(AuditLog).where(
+            AuditLog.mission_id == mission_id,
+            AuditLog.target_type == "agent_run",
+            AuditLog.action.like("agent_run_%"),
+        ).order_by(AuditLog.id)
+    )).scalars().all()
+    out = {
+        "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0,
+        "calls": 0, "collected": False,
+    }
+    for r in rows:
+        payload = _payload(r)
+        usage = payload.get("token_usage")
+        if not isinstance(usage, dict):
+            continue
+        out["collected"] = True
+        out["calls"] += 1
+        for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
+            value = usage.get(key, 0)
+            out[key] += int(value) if isinstance(value, (int, float)) else 0
     return out
 
 
