@@ -1,4 +1,4 @@
-# Mission Control Web · 架构方案（arch.md）
+# Mission Web · 架构方案（arch.md）
 
 | 字段 | 值 |
 |---|---|
@@ -8,7 +8,7 @@
 | 复杂度档位 | **档 2 · 多文件模块化架构**（规范第 3.1 节四档：单 html / 多文件模块化 / 游戏引擎 / 云原生全栈） |
 | 技术栈锁定来源 | `uni-stockweb`（`/Users/joe/Documents/HBuilderProjects/uni-stockweb`，2026-11-08 架构分析） |
 | 评审依据 | `review-v0.1.md`（P0×4 / P1×16 / P2×8）；v0.2 关闭全部 P0 及本文档相关 P1/P2 |
-| 上游输入 | `prd.md` v0.2（事实基线 / FR 含 FR-13 / BR / NFR）、`design.md` v0.2（Token / C01–C15 / 五态 / 红线）、**`design-A.html` 由 `../mission-control.html` 承担**（见 design.md 9.1，试点期不复制） |
+| 上游输入 | `prd.md` v0.2（事实基线 / FR 含 FR-13 / BR / NFR）、`design.md` v0.2（Token / C01–C15 / 五态 / 红线）、**`design-A.html` 由 `../mission.html` 承担**（见 design.md 9.1，试点期不复制） |
 | Who decides | Joe（D1–D3、技术栈是否允许调整） |
 | Who designs | UI Designer |
 | Who builds | 前端 Subagent（档 2 中小项目，**单 Agent**、CODE 阶段一次一个原子任务） |
@@ -57,7 +57,7 @@
 ## 3. 目录结构 `【实例】`
 
 ```
-mission-control-web/
+mission-web/
 ├── docs/
 │   ├── prd.md                      需求实例
 │   ├── design.md                   设计约束与页面规格
@@ -271,7 +271,7 @@ export const MissionRepository = {
 | `main.js`（见上条） | 与 SCSS 拆分规则一并执行，样式只经 `global.scss` 输出一次 |
 | `base` | **构建期**决策：v1 明确部署在域名根，`vite.config.js` 写 `base: '/'`；若将来改子路径，必须改构建配置并重新出包，`import.meta.env.BASE_URL` **只用于运行时 URL 拼接**，不能替代构建期 `base`。**禁止任何 `window.location.href='/<path>'` 硬跳**（uni-stockweb 子路径 404 的根因） |
 | dev proxy | v1 不配（无后端）；D1 通过后照 uni-stockweb 增加 `/api` proxy + 生产 Nginx 反代与 history fallback 配置入库 |
-| `.env` | v1 仅 `VITE_APP_TITLE=执行中枢 · MISSION CONTROL`（与顶栏一致）；不得把任何密钥写入前端 |
+| `.env` | v1 仅 `VITE_APP_TITLE=执行中枢 · MISSION`（与顶栏一致）；不得把任何密钥写入前端 |
 
 **环境约束（来自既往踩坑）**：内嵌 shell 的 npm 依赖树安装因 Node shim / 本地代理污染会失败（`Invalid Version` / 空壳包）。`npm install` 由 Joe 在原生 Terminal.app 执行；本轮不安装依赖、不启动任何常驻进程、不跑 dev server。
 
@@ -347,7 +347,7 @@ export const MissionRepository = {
 
 | 阶段 | 读取 | 输出 |
 |---|---|---|
-| PLAN | `prd.md` 第 4/5/8/10 节（FR 含 FR-13、BR 含 BR-13、DoD 含验收组 G、字段索引）<br>`design.md` 第 3.0/3.1/4/9/10 节（C01–C15、布局、V1–V9）<br>`arch.md` 第 3/5/7/9 节（模块、状态机、effects 契约、ADR）<br>**`design-A.html` 由 `../mission-control.html` 承担**（design.md 9.1）<br>+ 两份约束基线：design.md / arch.md 中 `【基线】` 条款集合，按条款 ID 内联摘录（试点期豁免，待 Joe 签字） | `A-PLAN.md`：原子任务拆解、并行/串行依赖、DoD、风险回退 |
+| PLAN | `prd.md` 第 4/5/8/10 节（FR 含 FR-13、BR 含 BR-13、DoD 含验收组 G、字段索引）<br>`design.md` 第 3.0/3.1/4/9/10 节（C01–C15、布局、V1–V9）<br>`arch.md` 第 3/5/7/9 节（模块、状态机、effects 契约、ADR）<br>**`design-A.html` 由 `../mission.html` 承担**（design.md 9.1）<br>+ 两份约束基线：design.md / arch.md 中 `【基线】` 条款集合，按条款 ID 内联摘录（试点期豁免，待 Joe 签字） | `A-PLAN.md`：原子任务拆解、并行/串行依赖、DoD、风险回退 |
 | CODE | `A-PLAN.md` 单条原子任务 + 相关约束片段 | 源码；**一次只给一个原子任务**，不整包投喂 |
 | Agent 分工（v0.2 统一） | **档 2 中小项目采用单 Agent**：一次只给一个原子任务 + 该任务相关约束片段，不整包投喂。若 D3/D4 获批导致档位重评，再按规范第 4 节启用前端 / 逻辑 / 测试三 Subagent | 与 prd.md / design.md 的 Who builds 一致；上下文聚焦 |
 | 人审 | 每份实例产出、每个原子任务交付 | Joe 调优 / 审核 / 兜底；通用实践反向升级基线 |

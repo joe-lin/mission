@@ -60,7 +60,7 @@ import StatusBadge from '@/components/common/StatusBadge.vue'
 import AppButton from '@/components/common/AppButton.vue'
 
 const store = useMissionStore()
-const title = import.meta.env.VITE_APP_TITLE || 'MISSION CONTROL'
+const title = import.meta.env.VITE_APP_TITLE || 'MISSION'
 
 const chip = computed(() => {
   if (store.verified) return { kind: 'ok', label: '已验收 · 已关闭' }

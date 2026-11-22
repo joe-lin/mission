@@ -127,7 +127,7 @@
       <StageRail />
       <ModeBar />
     </div>
-    <!-- Mission Control · 5 步 Agent 编排面板（内联于 L01，守住 21 个 .vue 基线） -->
+    <!-- Mission · 5 步 Agent 编排面板（内联于 L01，守住 21 个 .vue 基线） -->
     <section v-if="!['history', 'review'].includes(store.topView) && store.flowPanelOpen" class="flow-panel" role="region" aria-label="5 步 Agent 编排">
       <header class="flow-head">
         <div>

@@ -1,4 +1,4 @@
-# Mission Control Web · 架构方案（arch.md）
+# Mission Web · 架构方案（arch.md）
 
 | 字段 | 值 |
 |---|---|
@@ -7,7 +7,7 @@
 | 版本 / 状态 | v0.1 · 待 Joe 审核（含 3 项待确认决策 D1–D3） |
 | 复杂度档位 | **档 2 · 多文件模块化架构**（规范第 3.1 节四档：单 html / 多文件模块化 / 游戏引擎 / 云原生全栈） |
 | 技术栈锁定来源 | `uni-stockweb`（`/Users/joe/Documents/HBuilderProjects/uni-stockweb`，2026-11-08 架构分析） |
-| 上游输入 | `prd.md`（事实基线 / FR / BR / NFR）、`design.md`（Token / 五态 / 红线）、`mission-control.html`（原型实现） |
+| 上游输入 | `prd.md`（事实基线 / FR / BR / NFR）、`design.md`（Token / 五态 / 红线）、`mission.html`（原型实现） |
 | Who decides | Joe（D1–D3、技术栈是否允许调整） |
 | Who designs | UI Designer |
 | Who builds | 前端 / 逻辑 / 测试 Subagent（CODE 阶段分工） |
@@ -55,7 +55,7 @@
 ## 3. 目录结构 `【实例】`
 
 ```
-mission-control-web/
+mission-web/
 ├── docs/
 │   ├── prd.md                      需求实例
 │   ├── design.md                   设计约束与页面规格

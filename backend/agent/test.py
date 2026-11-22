@@ -48,8 +48,8 @@ class BaseFlow:
             await self._run_with_retry(step_name, step_func)
         self._clear_checkpoint()
 
-# ====== 内层：你的 Mission Control 工作流 ======
-class MissionControlFlow(BaseFlow):
+# ====== 内层：你的 Mission 工作流 ======
+class MissionFlow(BaseFlow):
     def __init__(self, user_input: str):
         super().__init__(".mission.json")
         self.state["user_input"] = user_input
@@ -99,7 +99,7 @@ class MissionControlFlow(BaseFlow):
 
 # 运行
 async def main():
-    flow = MissionControlFlow("为『AI 选品助手』做上线前准备")
+    flow = MissionFlow("为『AI 选品助手』做上线前准备")
     await flow.run()
 
 asyncio.run(main())

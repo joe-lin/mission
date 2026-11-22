@@ -164,7 +164,7 @@ export const HttpBackendAdapter = {
     return r.data || null
   },
 
-  // —— Mission Control · 5 步 Agent 编排 ——
+  // —— Mission · 5 步 Agent 编排 ——
   // 票据复用 D4 议事专用授权（authorizeDeliberation）；产物只写 audit_log。
   async runMissionFlow(id, payload) {
     const r = await request(`/missions/${id}/flow`, {

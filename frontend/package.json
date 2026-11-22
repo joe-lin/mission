@@ -1,9 +1,9 @@
 {
-  "name": "mission-control-web",
+  "name": "mission-web",
   "version": "0.9.0",
   "private": true,
   "type": "module",
-  "description": "Mission Control Web — 决策控制台（Vue 3 + Element Plus + Pinia + Vite）",
+  "description": "Mission Web — 决策控制台（Vue 3 + Element Plus + Pinia + Vite）",
   "scripts": {
     "dev": "vite",
     "build": "vite build",

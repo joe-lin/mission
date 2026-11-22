@@ -1,4 +1,4 @@
-"""Mission Control · 5 步 Agent 编排 HTTP 薄层。
+"""Mission · 5 步 Agent 编排 HTTP 薄层。
 
 端点：
 - POST /missions/{id}/flow    跑完 5 步（默认 dry_run；live 需有效议事票据 + 总闸）

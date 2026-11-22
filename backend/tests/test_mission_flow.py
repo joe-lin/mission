@@ -1,4 +1,4 @@
-"""Mission Control · 5 步 Agent 编排契约测试（dry_run，不联网、不真实出域）。
+"""Mission · 5 步 Agent 编排契约测试（dry_run，不联网、不真实出域）。
 
 覆盖：
 - dry_run 5 步串通、步骤间 state 串联（step5 context 含前序产物）；

@@ -1,4 +1,4 @@
-# Mission Control Web · `A-PLAN.md` v1.0 独立评审（步骤四 PLAN 产物）
+# Mission Web · `A-PLAN.md` v1.0 独立评审（步骤四 PLAN 产物）
 
 **判定：0 个 P0、3 个 P1、6 个 P2。任务拆解与三份基线的一致性全绿、4 项 P2 全部有宿主有 DoD、Gate 2 红线一条不丢；但 PLAN 的「输入事实源」与「规则自洽」层有 3 处会在 CODE 阶段第一次投喂就踩的冲突。暂不放行进入 CODE，修完 `A-PLAN.md` 出 v1.1 由 Joe 复核即可。**
 
@@ -10,7 +10,7 @@
 | P1 · 进入 CODE 前应修 | **3** | 原型输入路径基准失效；T01 缺完整版本事实源；P2 #3 方案 ② 制造事实源冲突。均改 `A-PLAN.md` |
 | P2 · 建议 / CODE 必带 | **6** | 依赖图两处、T13 措辞、非目标时态、签字留痕、非目标边界、覆盖率口径。不阻塞放行 |
 
-**评审对象**：`docs/A-PLAN.md`（203 行，v1.0，2026-11-11）。**交叉事实源**：`prd.md` v0.7（365 行）/ `design.md` v0.7（510 行）/ `arch.md` v0.7（421 行）/ `review-v0.1.md` … `review-v0.7.md` / 工作区根 `mission-control.html`（976 行）/ `.backup/*.v0.6.md`。**本轮只评审**：未修改 `A-PLAN.md` 与三份基线、未生成修订稿、未装依赖、未起 dev server / 常驻进程、未做真机渲染、未出对照稿或截图留档。
+**评审对象**：`docs/A-PLAN.md`（203 行，v1.0，2026-11-11）。**交叉事实源**：`prd.md` v0.7（365 行）/ `design.md` v0.7（510 行）/ `arch.md` v0.7（421 行）/ `review-v0.1.md` … `review-v0.7.md` / 工作区根 `mission.html`（976 行）/ `.backup/*.v0.6.md`。**本轮只评审**：未修改 `A-PLAN.md` 与三份基线、未生成修订稿、未装依赖、未起 dev server / 常驻进程、未做真机渲染、未出对照稿或截图留档。
 
 **本轮机检实测**：新写只读脚本两组（`/tmp/aplan_review_check.py` 初检 60 项 + `/tmp/aplan_review_recheck.py` 复核），初检 8 个 FAIL 逐项复核后确认 **6 项为脚本自身口径误报**（① 头部加粗标记切断字面串；② 3.0.1 表格第 1 列含路径前缀，正则字符类漏 `/` 导致只抓到 `App.vue` 1 个；③ 同②连带；④ 目录树用层级缩进写 `main.js` 而非 `src/main.js`；⑤ 目录树写 basename 而非 `tests/xxx.spec.js`；⑥ T14 的 `**第 1–4、8–18 行**` 加粗切断关键词），**2 项为真实观察型发现**（输入摘录缺第 2 节、依赖图两处差异）。修正口径后通过性断言全 PASS，**没有一项是靠改文档变绿的**。
 
@@ -30,17 +30,17 @@
 
 ### P1-1 原型输入路径基准在当前工作区不可解析（输入事实源）
 
-`A-PLAN.md:6`（头部「上游输入」）与 `:57`（第 1 节 `design-A.html` 行）都写 `../../mission-control.html`，并注明「相对 `docs/` 上溯两级到工作区根」。实测：
+`A-PLAN.md:6`（头部「上游输入」）与 `:57`（第 1 节 `design-A.html` 行）都写 `../../mission.html`，并注明「相对 `docs/` 上溯两级到工作区根」。实测：
 
 | 写法 | 解析结果 | 状态 |
 |---|---|---|
-| `docs/../../mission-control.html` | `/Users/joe/Documents/pythonProject/AI-agent/mission/mission-control.html` | **不存在** |
-| `docs/../mission-control.html` | `/Users/joe/Documents/pythonProject/AI-agent/mission/frontend/mission-control.html` | **存在，976 行** |
-| 旧口径 `/Users/joe/Documents/workbuddy/2026-09-07-18-23-56/mission-control.html` | 旧工作区原型 | 存在，976 行 |
+| `docs/../../mission.html` | `/Users/joe/Documents/pythonProject/AI-agent/mission/mission.html` | **不存在** |
+| `docs/../mission.html` | `/Users/joe/Documents/pythonProject/AI-agent/mission/frontend/mission.html` | **存在，976 行** |
+| 旧口径 `/Users/joe/Documents/workbuddy/2026-09-07-18-23-56/mission.html` | 旧工作区原型 | 存在，976 行 |
 
-三份基线（`prd.md:333`、design 9.1、`arch.md:379`）也各写 2 处 `../../`，来源是旧工作区目录结构——那时 `docs/` 上溯两级确实能落到含原型的目录。工作区迁到 `mission/frontend/` 后，`docs/` 与原型同级，上溯两级就越过了工程根。CODE 阶段按 PLAN 输入清单定位原型会失败，或误用同目录下的 `mission-control.pre-auto.html`（823 行、功能不全）作为事实源。
+三份基线（`prd.md:333`、design 9.1、`arch.md:379`）也各写 2 处 `../../`，来源是旧工作区目录结构——那时 `docs/` 上溯两级确实能落到含原型的目录。工作区迁到 `mission/frontend/` 后，`docs/` 与原型同级，上溯两级就越过了工程根。CODE 阶段按 PLAN 输入清单定位原型会失败，或误用同目录下的 `mission.pre-auto.html`（823 行、功能不全）作为事实源。
 
-**修法（只改 `A-PLAN.md`）**：`:6` / `:57` 改为「工作区根 `mission-control.html`（相对 `docs/` 为 `../mission-control.html`，976 行）」，并登记一句「三份基线中的 `../../` 为旧工作区口径，本计划以当前工作区实际路径为准；两套基准不混用」。**不改三份文档**（0.3 非目标），但需 Joe 确认这处基准覆盖——这正是 0.1 节定义的「事实源冲突」处置，不能由实现者自行择一。
+**修法（只改 `A-PLAN.md`）**：`:6` / `:57` 改为「工作区根 `mission.html`（相对 `docs/` 为 `../mission.html`，976 行）」，并登记一句「三份基线中的 `../../` 为旧工作区口径，本计划以当前工作区实际路径为准；两套基准不混用」。**不改三份文档**（0.3 非目标），但需 Joe 确认这处基准覆盖——这正是 0.1 节定义的「事实源冲突」处置，不能由实现者自行择一。
 
 ### P1-2 T01 是唯一交付 `package.json` 的任务，却拿不到完整版本事实源
 
@@ -95,7 +95,7 @@ T01 为 P2 #3 给了二选一：① `engines.node >= 20.11`；② 改 `path.reso
 
 **仍待 Joe 拍板（3 项，流程性，与文档缺陷无关）**：
 
-- **原型路径基准**：确认以当前工作区 `../mission-control.html` 为准，三份基线的 `../../` 登记为旧工作区口径（P1-1）。
+- **原型路径基准**：确认以当前工作区 `../mission.html` 为准，三份基线的 `../../` 登记为旧工作区口径（P1-1）。
 - **v1 / v2 双层口径复核**：确认「v1 全否 + 档 2 不升档」与「v2 D1 / D2 / D4 = 是」的登记无误，以及三份文档状态字段由 `A-PLAN.md` 0.2 覆盖即可、不改文档（P2-4）。
 - **P2 #3 默认方案**：确认默认选 ① `engines.node >= 20.11`，② 仅在签字 + ADR 下启用（P1-3）。
 
@@ -112,5 +112,5 @@ T01 为 P2 #3 给了二选一：① `engines.node >= 20.11`；② 改 `path.reso
 | `design.md` v0.7 | `:146-174` 3.0.1 21 文件映射与容器规则；`:340-347` V1–V9；`:438` 路径基准 `import.meta.dirname`；`:466-487` 附录 B 引言 / 段落界定 / 文档自检 / 第 5–7 行唯一读法 |
 | `arch.md` v0.7 | `:7/:10` 头部状态与评审依据；`:34-51` 第 2 节技术栈锁定（未进 PLAN 输入清单）；`:59-112` 目录树（`:65` 评审报告链规则、`:66` `A-PLAN.md`）；`:310` ADR-006；`:352-369` 第 12 节验证矩阵（`:361` Token 机检、`:363` 100% 阈值、`:365` V8 DoD、`:367` 4 执行者映射）；`:375-384` 第 13 节 PLAN/CODE 接口（`:379` 输入清单、`:380` 单任务投喂、`:381` 单 Agent、`:384` 提交前自查） |
 | `review-v0.7.md` | `:45-54` 4 项 P2；`:70-80` 签字结论与三项待拍板；`:15-17` 上轮机检口径（初检 4 FAIL 均为脚本误报） |
-| 原型 | 工作区根 `mission-control.html` 976 行、22 个 `data-act`；`mission-control.pre-auto.html` 823 行（非事实源）；旧工作区 `/Users/joe/Documents/workbuddy/2026-09-07-18-23-56/mission-control.html` 976 行 |
+| 原型 | 工作区根 `mission.html` 976 行、22 个 `data-act`；`mission.pre-auto.html` 823 行（非事实源）；旧工作区 `/Users/joe/Documents/workbuddy/2026-09-07-18-23-56/mission.html` 976 行 |
 | 本轮机检 | `/tmp/aplan_review_check.py` 60 项初检（52 PASS / 8 FAIL）+ `/tmp/aplan_review_recheck.py` 逐项复核；6 项 FAIL 为脚本口径（加粗标记 / 路径前缀 / 目录树缩进 / basename），2 项为真实发现；修正后通过性断言全 PASS，无一项靠改文档变绿 |

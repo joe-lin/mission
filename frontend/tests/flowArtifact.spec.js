@@ -1,4 +1,4 @@
-// Mission Control · 编排产物展示模型（domain/flowArtifact.js）单测
+// Mission · 编排产物展示模型（domain/flowArtifact.js）单测
 //
 // 判据：五步产物各自归一为语义化 view model；未知结构有兜底不丢产物；
 // markdown 表格被剥离成表格而不是退化成段落。

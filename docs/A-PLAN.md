@@ -1,9 +1,9 @@
-# A-PLAN.md · mission-control-web v1 工程迁移执行计划
+# A-PLAN.md · mission-web v1 工程迁移执行计划
 
 | 字段 | 值 |
 |---|---|
 | 版本 / 状态 | **v1.1**（`review-A-PLAN-v1.0.md` 的 3 项 P1 已逐条闭环，复核索引见第 10.1 节）· PLAN 阶段启动条件已具备（三份基线 **v0.9**，2026-11-12 立项授权升版 + `review-v0.8.md`）；**第 9 节 v2 已于 2026-11-12 经立项授权批准、可排期；首批切片 B03+B05+B06+B07 进入排期；2026-11-13 21:31 Joe 拍板 B08/B09 + F01–F08 转入排期（B10–B13 / F09 仍为后续迭代草案，见文末同批拍板登记）**；9.5 十项已按 Joe 2026-11-11 17:39 决策全部按建议默认确认；9.3 已改为「models 同名 py + Alembic autogenerate，无手写建表 DDL」 |
-| 上游输入 | `prd.md` v0.9 / `design.md` v0.9 / `arch.md` v0.9 / `review-v0.1.md` … `review-v0.9.md` / `../mission-control.html`（前端根 `frontend/`，976 行；三份基线的 `../../` 为旧工作区口径，本计划不混用，见第 1 节与第 10.1 节；三层根口径定义见 9.5 ⑤） |
+| 上游输入 | `prd.md` v0.9 / `design.md` v0.9 / `arch.md` v0.9 / `review-v0.1.md` … `review-v0.9.md` / `../mission.html`（前端根 `frontend/`，976 行；三份基线的 `../../` 为旧工作区口径，本计划不混用，见第 1 节与第 10.1 节；三层根口径定义见 9.5 ⑤） |
 | 判定依据 | 未关闭项清单以 `review-v0.9.md` 为准，不沿用 `review-v0.7.md` 结论；`review-A-PLAN-v1.0.md` 的 3 项 P1 已在 v1.1 逐条闭环（复核索引见第 10.1 节），**关闭状态仍以 Joe 人审判定，本文件不自证放行 CODE**；**第 9 节草案以 Joe 人审与后续独立评审报告判定，本节不自证关闭** |
 | 复杂度档位 | **档 2 · 多文件模块化**（不升档） |
 | Who builds | 前端 Subagent，**单 Agent**，CODE 阶段一次只投喂一条原子任务 + 相关约束片段 |
@@ -54,7 +54,7 @@
 | `design.md` | 第 3.0 / **3.0.1** / 3.1 / 4 / 9 / 10 节（C01–C15 五态、L01–L10 容器映射）、V1–V9、**附录 A 26 条 / 附录 A.1 11 条 / 附录 B 18 项**（含 `BROW` / `EXPECT`、`sectionB` 界定） | Token、字阶、组件契约、机检期望值 |
 | `arch.md` | **第 2 节技术栈锁定（含精确版本与 devDeps 版本系）**、第 3 / 4 / 5 / 7 / 8 / 9 节（目录树编号映射含 `tests/` 三个 spec、effects 契约、状态机、SCSS 四份职责、ADR）、第 12 节验证矩阵、第 13 节 PLAN/CODE 接口 | 目录结构、依赖、执行者、判据、**T01 取版的唯一事实源** |
 | 两份约束基线 | `design.md` / `arch.md` 中所有标注 `【基线】` 的条款集合，按条款 ID 内联摘录；**暂不拆独立母版文件**（试点期豁免，`design.md` 9.1） | A 层签核输入 |
-| `design-A.html` | 由 **`../mission-control.html`** 承担（相对 `docs/` 上溯一级到前端根 `frontend/`），976 行、功能完整；本轮不复制。**三份基线的 `../../` 为旧工作区 `/Users/joe/Documents/workbuddy/2026-09-07-18-23-56/` 口径，本计划以当前工作区实际路径为准，两套基准不混用**；不得误用同目录 `mission-control.pre-auto.html`（823 行、功能不全） | 可点击原型与事实源 |
+| `design-A.html` | 由 **`../mission.html`** 承担（相对 `docs/` 上溯一级到前端根 `frontend/`），976 行、功能完整；本轮不复制。**三份基线的 `../../` 为旧工作区 `/Users/joe/Documents/workbuddy/2026-09-07-18-23-56/` 口径，本计划以当前工作区实际路径为准，两套基准不混用**；不得误用同目录 `mission.pre-auto.html`（823 行、功能不全） | 可点击原型与事实源 |
 | 评审报告链 | `review-v0.1.md` … `review-v0.8.md`，**以 `review-v0.8.md` 的未关闭项清单为准** | 签字判定与 4 项 P2（源自 `review-v0.7.md`，经 v0.8 复核仍成立） |
 
 ---
@@ -406,7 +406,7 @@ backend/
 
 1. 写完 11 个 `models/<表名>.py`，并在 `models/__init__.py` 末尾显式 import 全部 11 个。
 2. 按 9.3.2 / 9.3.3 配好 `alembic.ini` / `alembic/env.py` / `script.py.mako`，`settings.DB_URI` 指向 SQLite 文件。
-3. `alembic revision --autogenerate -m "init mission control schema"` → 生成 `alembic/versions/<rev>_init_*.py`。
+3. `alembic revision --autogenerate -m "init mission schema"` → 生成 `alembic/versions/<rev>_init_*.py`。
 4. **人工复核**生成的迁移（Alembic 模板自带 `please adjust!`）：确认 11 张表、约束、索引齐全，无遗漏、无多表。
 5. `alembic upgrade head` → SQLite 建表完成；`alembic_version` 由框架写入。
 6. 执行 B05 独立幂等 seed 脚本（不含任何建表语句）。
@@ -492,7 +492,7 @@ backend/
 
 | P1 | `review-A-PLAN-v1.0.md` 指认 | v1.1 落点 | 复核判据 |
 |---|---|---|---|
-| P1-1 原型路径基准 | `../../mission-control.html`（相对 `docs/`）解析到 `mission/mission-control.html`，**不存在**；可用的是 `../mission-control.html`（frontend 根，976 行）。三份基线的 `../../` 是旧工作区口径 | 头部「上游输入」与第 1 节 `design-A.html` 行同改 `../mission-control.html`；登记「旧工作区口径不混用」+「不得误用 `mission-control.pre-auto.html`（823 行）」 | `docs/../mission-control.html` 存在且 976 行；三份基线 `../../` 逐字未改（0.3 非目标） |
+| P1-1 原型路径基准 | `../../mission.html`（相对 `docs/`）解析到 `mission/mission.html`，**不存在**；可用的是 `../mission.html`（frontend 根，976 行）。三份基线的 `../../` 是旧工作区口径 | 头部「上游输入」与第 1 节 `design-A.html` 行同改 `../mission.html`；登记「旧工作区口径不混用」+「不得误用 `mission.pre-auto.html`（823 行）」 | `docs/../mission.html` 存在且 976 行；三份基线 `../../` 逐字未改（0.3 非目标） |
 | P1-2 T01 版本事实源 | 第 1 节 `arch.md` 摘录漏**第 2 节技术栈锁定**，T01 拿不到精确版本与 `@vitest/coverage-v8` 等 devDeps，而 DoD 要求 v8 + 100% 阈值 | 第 1 节 `arch.md` 行补「第 2 节技术栈锁定（含精确版本与 devDeps 版本系）」并标为 **T01 取版的唯一事实源**；T01 DoD 补「精确版本与 devDeps 以 `arch.md` 第 2 节为准，不自行选版」 | 输入清单 ↔ T01 DoD 双向可指认；不再出现「只按目录树取约束」的取材口径 |
 | P1-3 P2 #3 方案 ② | 方案 ② `fileURLToPath` 与 `design.md:438` / `arch.md:361` / T14 DoD 写死的 `import.meta.dirname` 冲突；0.3 禁改基线、0.1 要求停下来找 Joe | T01 定 **① `engines.node >= 20.11` 为默认**并写「本机与 CI 均以此为前提」；② 降级为「Joe 明确签字 + 另记 ADR + 同步登记两条基线条款例外」；T14 固定 `import.meta.dirname`；T16 补「路径写法逐字一致」自查 | `design.md:438` / `arch.md:361` / T14 / T16 四处写法一致；T01 不再有「二选一必做其一」的开放表述 |
 
@@ -1541,7 +1541,7 @@ seq 3 与 4 的模拟时钟同为 `09:05`，真实时刻却相隔 32 分钟 —�
   - 清理未使用 import（`Field` / `Optional` / `AgentTeam`）。
 - **测试**：新增 `backend/tests/test_praisonai_mission_contract.py` 4 项 AST 静态契约（构造无 `output_pydantic`、7 处 `stream=False` 且 5 处结构化参数、无 `.pydantic` 访问、`as_model` 有定义与调用）。用 AST 而非 import：该脚本模块级构造 7 个 Agent 需真实库/LLM 配置，静态测试不依赖 praisonaiagents 安装、不联网、不签票据。**反向验证成立**：注入旧写法后 1 项变红，还原后全绿。
 - **验证**：真实 `agentenv` python3.12 下 `import agent.praisonai_mission` 成功构造 7 个 Agent（TypeError 消失）；`as_model` 三种分支（实例 / JSON 字符串 / 非法输入）行为正确。全量 **后端 98 passed / 39 skipped（+4）**，`alembic check` 零漂移，lint 0 错误。
-- **边界**：仅修 API 兼容，未执行 `MissionControlFlow.run()`、未发起任何真实出域调用、未签票据、未碰真机数据；F09/B13 冻结与 D3/D4/C5–C7 待签状态不变。
+- **边界**：仅修 API 兼容，未执行 `MissionFlow.run()`、未发起任何真实出域调用、未签票据、未碰真机数据；F09/B13 冻结与 D3/D4/C5–C7 待签状态不变。
 
 ### 5 步 Agent 编排接进主流程（2026-11-16）
 
@@ -1745,7 +1745,7 @@ body 断言更新为「codes 只含启用项 + items 含全量计划」。全量
 
 | 项 | 结论 |
 |---|---|
-| 文件集合 | `mission/docs/` 是 `frontend/docs/` 的**超集**（多 11 个文件：`brief-b10-authentication.md`、`brief-b13-unfreeze-materials.md`、`signoff-d4-*`、`mission-control*.html` 等；无反向差集） |
+| 文件集合 | `mission/docs/` 是 `frontend/docs/` 的**超集**（多 11 个文件：`brief-b10-authentication.md`、`brief-b13-unfreeze-materials.md`、`signoff-d4-*`、`mission*.html` 等；无反向差集） |
 | 共有文件内容 | 25 个文件中 **23 个 md5 完全一致**（含 `design.md` / `arch.md` / `prd.md` 三份基线，各 519 / 451 / 367 行） |
 | 内容差异 2 个 | `signoff-b10-landing-adr.md`（mission 76 行 vs frontend 38 行，多出 §7 放行闭环登记）与 `usability-test-f04-gate2.md`（226 vs 166 行，多出「未执行｜签字豁免待补测」状态更新）→ **mission/docs 为更新版** |
 | A-PLAN.md | `mission/docs/A-PLAN.md` 1633 行 vs frontend 1022 行；diff 显示 mission 版多 797 行、少 5 行 —— 那 5 行（§「放行前置」章节）在 mission 版**已有等价且更详细的内容**（line 593「结论归属」、line 688「仍冻结」、line 605 放行前置表），**不是缺失** |

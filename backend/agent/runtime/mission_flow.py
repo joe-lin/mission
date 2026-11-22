@@ -1,4 +1,4 @@
-"""Mission Control · 5 步 Agent 编排（参考 agent/praisonai_mission.py）。
+"""Mission · 5 步 Agent 编排（参考 agent/praisonai_mission.py）。
 
 与实验脚本的差别（**全部守住既有 B10/D4 治理边界**）：
 - 真实 LLM 调用一律经 `runner.run(session, RunSpec)` → `guard.check()` 唯一闸门；

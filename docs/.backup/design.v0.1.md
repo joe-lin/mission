@@ -1,11 +1,11 @@
-# Mission Control Web · 设计约束与页面规格（design.md）
+# Mission Web · 设计约束与页面规格（design.md）
 
 | 字段 | 值 |
 |---|---|
 | 文档层级 | 项目级实例（SDD `design-A` 位置），字段结构按设计约束基线组织 |
 | 条款标记 | `【基线】` = 可复用为组织级设计宪法；`【实例】` = 本需求专属 |
 | 版本 / 状态 | v0.1 · 待 Joe 审核 |
-| 视觉来源 | `mission-control.html` 的 `:root` 与 298 行 CSS；暖色编辑风（纸底 + 墨色 + 朱橙点缀） |
+| 视觉来源 | `mission.html` 的 `:root` 与 298 行 CSS；暖色编辑风（纸底 + 墨色 + 朱橙点缀） |
 | 上游输入 | `prd.md` 第 2 节事实基线、第 4 节 FR、第 6 节 NFR |
 | 目标组件库 | Element Plus 2.7（Vue 3） + 自有 token 覆盖层，不引入第二套 UI 库 |
 | Who decides | Joe（视觉是否允许偏离原型） |
@@ -145,7 +145,7 @@
 
 ```
 ┌─ Topbar 56px ─────────────────────────────────────────────┐
-│ 圆 · 执行中枢 / MISSION CONTROL │ 议题 pill │ 状态 chip · 重放 │
+│ 圆 · 执行中枢 / MISSION │ 议题 pill │ 状态 chip · 重放 │
 ├─ StageRail sticky top:56px · 5 等分 · max-width 1240 ─────┤
 ├─ ModeBar · 开关 / 说明 / 授权选项 / 进度 / 一键运行 ───────┤
 ├─ Main max-width 1240 · grid 1.62fr / 1fr · gap 22 ───────┤

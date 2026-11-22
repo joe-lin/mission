@@ -1,4 +1,4 @@
-"""Mission Control 5 步异步工作流（PraisonAI 独立实验脚本，非主流程入口）。
+"""Mission 5 步异步工作流（PraisonAI 独立实验脚本，非主流程入口）。
 
 依赖 praisonaiagents==1.7.14：结构化输出是「调用时参数」而非构造函数参数，
 且 achat/astart 直接返回已校验的 Pydantic 实例（不是带 .pydantic 的 TaskOutput）。
@@ -125,8 +125,8 @@ step5_auditor = Agent(
 
 # ====== 异步 Flow 引擎 ======
 
-class MissionControlFlow:
-    """Mission Control 5步异步工作流引擎"""
+class MissionFlow:
+    """Mission 5步异步工作流引擎"""
 
     def __init__(self, user_input: str):
         self.user_input = user_input
@@ -246,7 +246,7 @@ class MissionControlFlow:
     async def run(self):
         """完整运行 5 步工作流"""
         print("=" * 60)
-        print(f"🎯 Mission Control 启动")
+        print(f"🎯 Mission 启动")
         print(f"   议题：{self.user_input}")
         print("=" * 60 + "\n")
 
@@ -277,7 +277,7 @@ async def main():
     约束：不得侵犯第三方知识产权，用户数据必须脱敏存储。
     """
 
-    flow = MissionControlFlow(user_request)
+    flow = MissionFlow(user_request)
     await flow.run()
 
 if __name__ == "__main__":

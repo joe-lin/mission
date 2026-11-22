@@ -81,7 +81,7 @@ export const useMissionStore = defineStore('mission', {
     // —— 服务端驱动推进（/advance）在途标记：按钮 loading + 防重入 ——
     advanceInFlight: false,
 
-    // —— Mission Control · 5 步 Agent 编排（产物只存服务端 audit_log）——
+    // —— Mission · 5 步 Agent 编排（产物只存服务端 audit_log）——
     flowStatus: 'idle',       // idle | loading | ready | failed
     flowSteps: [],            // [{step_no, name, artifact, run_ids, at}]
     flowRollbacks: [],        // 最近一轮的退回链（append-only 审计复原，T4）
@@ -952,7 +952,7 @@ export const useMissionStore = defineStore('mission', {
     },
 
     // ======================================================================
-    // Mission Control · 5 步 Agent 编排
+    // Mission · 5 步 Agent 编排
     // 票据复用 D4 议事专用授权；每步真实调用经服务端 guard.check() 唯一闸门。
     // 产物只写服务端 audit_log（append-only），前端不持有任何密钥。
     // ======================================================================
