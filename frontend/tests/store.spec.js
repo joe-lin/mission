@@ -63,6 +63,50 @@ describe('事件工作台 store', () => {
     expect(ev).toHaveBeenCalled()
   })
 
+  it('saveWorkflow 按后端契约提交 name 与 definition', async () => {
+    vi.spyOn(MissionRepository, 'listWorkflows').mockResolvedValue([])
+    const spy = vi.spyOn(MissionRepository, 'saveWorkflow').mockResolvedValue({ id: 'wf-1' })
+    const def = { version: 1, name: 'old', nodes: [], edges: [] }
+    const store = useMissionStore()
+    await store.saveWorkflow('wf-1', 'new', def)
+    expect(spy).toHaveBeenCalledWith({ id: 'wf-1', name: 'new', definition: def })
+  })
+
+  it('renameWorkflow 走专用 rename 接口', async () => {
+    vi.spyOn(MissionRepository, 'listWorkflows').mockResolvedValue([])
+    const spy = vi.spyOn(MissionRepository, 'renameWorkflow').mockResolvedValue({ id: 'wf-2' })
+    const store = useMissionStore()
+    await store.renameWorkflow('wf-2', '新名称')
+    expect(spy).toHaveBeenCalledWith('wf-2', '新名称')
+  })
+
+  it('loadWorkflow 与 loadWorkflowRuns 传递版本', async () => {
+    const wf = vi.spyOn(MissionRepository, 'getWorkflow').mockResolvedValue({ workflow_id: 'wf-1' })
+    const runs = vi.spyOn(MissionRepository, 'listWorkflowRuns').mockResolvedValue([])
+    const store = useMissionStore()
+    await store.loadWorkflow('wf-1', 3)
+    await store.loadWorkflowRuns('wf-1', 3)
+    expect(wf).toHaveBeenCalledWith('wf-1', 3)
+    expect(runs).toHaveBeenCalledWith('wf-1', 3)
+  })
+
+  it('工作流审批决策传 node_id', async () => {
+    const spy = vi.spyOn(MissionRepository, 'decideWorkflowGate').mockResolvedValue({})
+    vi.spyOn(MissionRepository, 'getWorkflowRun').mockResolvedValue({})
+    const store = useMissionStore()
+    await store.decideWorkflowGate('wf-1', 'run-1', 'gate-1', 'approve')
+    expect(spy).toHaveBeenCalledWith('wf-1', 'run-1', 'gate-1', 'approve')
+  })
+
+  it('cloneWorkflow 调用复制接口', async () => {
+    const spy = vi.spyOn(MissionRepository, 'cloneWorkflow').mockResolvedValue({ workflow_id: 'wf-new' })
+    vi.spyOn(MissionRepository, 'listWorkflows').mockResolvedValue([])
+    const store = useMissionStore()
+    const out = await store.cloneWorkflow('wf-1', '副本', 2)
+    expect(spy).toHaveBeenCalledWith('wf-1', '副本', 2)
+    expect(out.workflow_id).toBe('wf-new')
+  })
+
   it('审批决策后刷新审批、时间线与事件列表', async () => {
     vi.spyOn(MissionRepository, 'decideApproval').mockResolvedValue({ id: 1 })
     const store = useMissionStore()

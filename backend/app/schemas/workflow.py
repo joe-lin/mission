@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -39,6 +40,13 @@ class WorkflowNode(BaseModel):
     depends_on: list[str] = Field(default_factory=list)
     retry: int = Field(default=0, ge=0, le=5)
     carry_over: bool = False
+    # 受控 script 节点执行参数；旧节点不填，沿用 meta.template 的模板替换行为。
+    script_language: str = "python"
+    script: str = Field(default="", max_length=200000)
+    script_path: str = Field(default="", max_length=500)
+    timeout_s: int = Field(default=30, ge=1, le=300)
+    cwd: str = Field(default="", max_length=500)
+    env_allowlist: list[str] = Field(default_factory=list, max_length=32)
     meta: dict[str, Any] = Field(default_factory=dict)
 
     @field_validator("kind")
@@ -47,6 +55,20 @@ class WorkflowNode(BaseModel):
         if v not in ALLOWED_KINDS:
             raise ValueError(f"不支持的节点类型: {v}")
         return v
+
+    @field_validator("script_language")
+    @classmethod
+    def _script_language(cls, v: str) -> str:
+        if v not in ("python", "shell"):
+            raise ValueError(f"不支持的脚本语言: {v}")
+        return v
+
+    @model_validator(mode="after")
+    def _script_path(self):
+        value = self.script_path.strip()
+        if value and (Path(value).is_absolute() or ".." in Path(value).parts):
+            raise ValueError("script_path 必须是相对 backend 根目录且不含 .. 的路径")
+        return self
 
 
 class WorkflowEdge(BaseModel):
@@ -90,6 +112,12 @@ class WorkflowSaveIn(BaseModel):
 class WorkflowRenameIn(BaseModel):
     """只改工作流名称，不改节点定义（仍以新版本快照落库）。"""
     name: str = Field(min_length=1, max_length=200)
+
+
+class WorkflowCloneIn(BaseModel):
+    """从现有工作流（可指定版本）复制为新工作流。"""
+    name: str = Field(default="", max_length=200)
+    version: int | None = None
 
 
 class WorkflowOut(BaseModel):

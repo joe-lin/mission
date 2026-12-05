@@ -112,3 +112,49 @@ async def test_duplicate_ingest_is_idempotent(app_client):
     r = await app_client.get("/api/v1/event-inbox")
     matches = [i for i in r.json()["data"]["items"] if i["key"] == "evt-dup"]
     assert len(matches) == 1
+
+
+@pytest.mark.asyncio
+async def test_workflow_clone_and_version_get(app_client):
+    definition = {
+        "version": 1, "name": "源工作流",
+        "nodes": [{"id": "start", "kind": "echo", "position": {"x": 40, "y": 40}, "meta": {"output": "hi"}}],
+        "edges": [],
+    }
+    r = await app_client.put("/api/v1/workflows/wf-src", json={
+        "name": "源工作流", "definition": definition,
+    })
+    assert r.status_code == 200, r.text
+    version = r.json()["data"]["version"]
+
+    r = await app_client.get(f"/api/v1/workflows/wf-src?version={version}")
+    assert r.status_code == 200
+    assert r.json()["data"]["definition"]["name"] == "源工作流"
+
+    r = await app_client.post("/api/v1/workflows/wf-src/clone", json={"name": "复制工作流"})
+    assert r.status_code == 200, r.text
+    clone = r.json()["data"]
+    assert clone["workflow_id"].startswith("wf-")
+    assert clone["definition"]["name"] == "复制工作流"
+    assert [n["id"] for n in clone["definition"]["nodes"]] == ["start"]
+
+
+@pytest.mark.asyncio
+async def test_script_node_dry_run_and_live(monkeypatch):
+    import settings
+    from agent.runtime.workflow_engine import _script_handler
+
+    script = "import json,sys; print(json.load(sys.stdin)['x'].upper())"
+    meta = {"script": script, "_ctx": {"mode": "dry_run"}}
+    out, err = await _script_handler({"x": "hi"}, meta)
+    assert "未执行" in out and err == ""
+
+    monkeypatch.setattr(settings, "agent_live_enabled", True)
+    out, err = await _script_handler({"x": "hi"}, {**meta, "_ctx": {"mode": "live"}})
+    assert out.strip() == "HI" and err == ""
+
+    with pytest.raises(ValueError):
+        await _script_handler({}, {
+            "script": script, "script_path": "../outside.py",
+            "_ctx": {"mode": "live"},
+        })

@@ -3,37 +3,27 @@
        role=status + aria-live=polite，不抢焦点、pointer-events none） -->
   <Teleport to="body">
     <div class="toast-host" role="status" aria-live="polite" aria-atomic="true">
-      <div v-if="toast" :key="toast.seq" class="toast on">
-        <svg class="ico"><use href="#i-alert" /></svg>
-        <span>{{ toast.text }}</span>
+      <div v-if="toast" :key="toast.id" class="toast on">
+        <svg class="ico"><use :href="iconHref" /></svg>
+        <span>{{ toast.message }}</span>
       </div>
     </div>
   </Teleport>
 </template>
 
 <script setup>
-import { computed, watch, onBeforeUnmount } from 'vue'
+import { computed } from 'vue'
 import { useMissionStore } from '@/stores/mission.js'
 
 const store = useMissionStore()
-let timer = null
-let currentSeq = 0
 
 // 宿主组件从 store getter 取值（arch.md §7.2）
 const toast = computed(() => store.toast)
-
-watch(
-  toast,
-  (val) => {
-    if (!val) return
-    if (val.seq === currentSeq) return
-    currentSeq = val.seq
-    clearTimeout(timer)
-    timer = setTimeout(() => store.clearToast(), 2600)
-  }
-)
-
-onBeforeUnmount(() => clearTimeout(timer))
+const iconHref = computed(() => {
+  if (toast.value?.kind === 'success') return '#i-check'
+  if (toast.value?.kind === 'error') return '#i-alert'
+  return '#i-arrow'
+})
 </script>
 
 <style scoped>

@@ -244,8 +244,17 @@ async def test_case_mark_and_library(app_client):
         "label": "badcase", "note": "有误判",
     })
     assert r2.json()["data"]["version"] == 2
+
+    await app_client.post("/api/v1/sources/webhook/ingest", json={
+        "event_id": "evt-case-2", "type": "test.case", "subject": "case-demo-2",
+    })
+    await app_client.post("/api/v1/event-inbox/evt-case-2/case", json={
+        "label": "goodcase", "note": "另一个好案例",
+    })
     bad = await app_client.get("/api/v1/event-inbox/cases?label=badcase")
     assert any(i["event_id"] == "evt-case-1" for i in bad.json()["data"]["items"])
+    # 筛选 badcase 时，统计仍应反映全量案例，而不是当前筛选集。
+    assert bad.json()["data"]["counts"] == {"all": 2, "goodcase": 1, "badcase": 1}
 
 
 def test_event_model_new_fields_exist():

@@ -3,6 +3,7 @@ import { defineStore } from 'pinia'
 import MissionRepository from '../services/repository'
 
 const uid = () => Math.random().toString(36).slice(2, 10)
+let toastTimer = null
 
 export const useMissionStore = defineStore('mission', {
   state: () => ({
@@ -59,9 +60,19 @@ export const useMissionStore = defineStore('mission', {
 
   actions: {
     showToast(message, kind = 'info') {
-      this.toast = { message, kind, id: uid() }
+      const id = uid()
+      clearTimeout(toastTimer)
+      this.toast = { message, kind, id }
+      toastTimer = setTimeout(() => {
+        if (this.toast?.id === id) this.toast = null
+        toastTimer = null
+      }, 2600)
     },
-    clearToast() { this.toast = null },
+    clearToast() {
+      clearTimeout(toastTimer)
+      toastTimer = null
+      this.toast = null
+    },
     setTopView(view) {
       this.topView = view
       if (view === 'event-inbox') this.fetchEvents()
@@ -444,19 +455,24 @@ export const useMissionStore = defineStore('mission', {
       finally { this.workflowLoading = false }
     },
     async loadWorkflow(id, version = '') {
-      try { this.workflow = await MissionRepository.getWorkflow(id) }
+      try { this.workflow = await MissionRepository.getWorkflow(id, version) }
       catch (e) { this.workflowError = e.message }
     },
     async saveWorkflow(id, name, def = null) {
-      const wf = def ? { ...def, id, name } : { id, name }
       try {
-        const out = await MissionRepository.saveWorkflow(wf)
+        const out = def
+          ? await MissionRepository.saveWorkflow({ id, name, definition: def })
+          : await MissionRepository.renameWorkflow(id, name)
         await this.loadWorkflows()
-        return out || wf
+        return out || { id, name }
       } catch (e) { this.workflowError = e.message; return null }
     },
     async renameWorkflow(id, name) {
-      await MissionRepository.saveWorkflow({ id, name })
+      try {
+        const out = await MissionRepository.renameWorkflow(id, name)
+        await this.loadWorkflows()
+        return out
+      } catch (e) { this.workflowError = e.message; return null }
     },
     async deleteWorkflow(id) {
       await MissionRepository.deleteWorkflow(id); await this.loadWorkflows()
@@ -465,8 +481,15 @@ export const useMissionStore = defineStore('mission', {
       try { this.workflowVersions = await MissionRepository.listWorkflowVersions(id) }
       catch (e) { this.workflowError = e.message }
     },
+    async cloneWorkflow(id, name = '', version = '') {
+      try {
+        const out = await MissionRepository.cloneWorkflow(id, name, version)
+        await this.loadWorkflows()
+        return out
+      } catch (e) { this.workflowError = e.message; return null }
+    },
     async loadWorkflowRuns(id, version = '') {
-      try { this.workflowRuns = await MissionRepository.listWorkflowRuns(id) }
+      try { this.workflowRuns = await MissionRepository.listWorkflowRuns(id, version) }
       catch (e) { this.workflowError = e.message }
     },
     async loadWorkflowRun(workflowId, runId) {
@@ -499,15 +522,18 @@ export const useMissionStore = defineStore('mission', {
       return { kind, targetId, roles }
     },
     async decideWorkflowGate(workflowId, runId, nodeId, decision) {
-      await MissionRepository.decideWorkflowGate(workflowId, runId, decision)
+      await MissionRepository.decideWorkflowGate(workflowId, runId, nodeId, decision)
       await this.loadWorkflowRun(workflowId, runId)
     },
-    appendWorkflowChatMessages(messages) {
-      this.chatMessages.push(...messages)
+    appendWorkflowChatMessages(workflowId, messages) {
+      const list = Array.isArray(workflowId) ? workflowId : (Array.isArray(messages) ? messages : [])
+      this.chatMessages.push(...list)
     },
-    async launchWorkflowFromChat(command, context = {}) {
-      const wfId = 'code-delivery'
-      return this.startWorkflowRun({ workflow_id: wfId, input: command, context })
+    async launchWorkflowFromChat(command, context = {}, workflowId = 'code-delivery') {
+      return this.startWorkflowRun({
+        workflow_id: workflowId,
+        input: { request: command, context },
+      })
     },
 
     // ===== 定时器 =====

@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { useMissionStore } from '../src/stores/mission'
+import MissionRepository from '../src/services/repository'
 import EventInboxView from '../src/components/eventinbox/EventInboxView.vue'
 
 const item = (key, status) => ({
@@ -12,7 +13,12 @@ const item = (key, status) => ({
 })
 
 describe('事件收件箱（event-driven）', () => {
-  beforeEach(() => setActivePinia(createPinia()))
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.spyOn(MissionRepository, 'listCases').mockResolvedValue({
+      items: [], counts: { all: 0, goodcase: 0, badcase: 0 },
+    })
+  })
 
   it('点击行展开处理过程并再次点击收起', async () => {
     const store = useMissionStore()
@@ -99,6 +105,18 @@ describe('事件收件箱（event-driven）', () => {
     await w.vm.$nextTick()
     expect(buttons[0].classes()).toContain('app-btn--ghost')
     expect(buttons[1].classes()).toContain('app-btn--danger')
+    w.unmount()
+  })
+
+  it('挂载时即加载案例数量徽标', async () => {
+    vi.spyOn(MissionRepository, 'listCases').mockResolvedValue({
+      items: [], counts: { all: 1, goodcase: 1, badcase: 0 },
+    })
+    const store = useMissionStore()
+    vi.spyOn(store, 'fetchEvents').mockResolvedValue()
+    const w = mount(EventInboxView)
+    await flushPromises()
+    expect(w.find('.case-count').text()).toContain('1')
     w.unmount()
   })
 

@@ -22,8 +22,8 @@ from app.core.responses import success
 from app.repositories import chat_repo
 from app.services import outbox_service
 from app.schemas.workflow import (
-    WorkflowApproveIn, WorkflowContinueIn, WorkflowDefinition, WorkflowNodeRerunIn,
-    WorkflowOut, WorkflowRenameIn, WorkflowRunIn, WorkflowSaveIn,
+    WorkflowApproveIn, WorkflowCloneIn, WorkflowContinueIn, WorkflowDefinition,
+    WorkflowNodeRerunIn, WorkflowOut, WorkflowRenameIn, WorkflowRunIn, WorkflowSaveIn,
 )
 from dependencies import get_session
 
@@ -223,6 +223,28 @@ async def delete_workflow(
     )
     await session.commit()
     return success({"workflow_id": workflow_id, "deleted": True})
+
+
+@router.post("/{workflow_id}/clone")
+async def clone_workflow(
+    workflow_id: str, body: WorkflowCloneIn, request: Request,
+    session: AsyncSession = Depends(get_session),
+):
+    """从现有定义复制出新工作流；历史运行与版本仍归原工作流。"""
+    actor_ref, request_id = _ctx(request)
+    definition = await _resolve_definition(session, workflow_id, body.version)
+    definition.name = body.name.strip() or f"{definition.name or workflow_id} 副本"
+    new_id = f"wf-{uuid.uuid4().hex[:12]}"
+    while await chat_repo.latest_workflow(session, new_id) is not None:
+        new_id = f"wf-{uuid.uuid4().hex[:12]}"
+    definition = await _persist_definition(
+        session, new_id, definition, actor_ref=actor_ref, request_id=request_id
+    )
+    await session.commit()
+    return success(WorkflowOut(
+        workflow_id=new_id, name=definition.name, version=definition.version,
+        definition=definition,
+    ).model_dump())
 
 
 @router.post("/{workflow_id}/runs")

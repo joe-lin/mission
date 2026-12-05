@@ -1,47 +1,16 @@
 """事件收件箱 / 时间线 / 审批 / 分流规则（event-centric）。"""
 from __future__ import annotations
 
-from typing import Any
-
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.responses import success
+from app.schemas.event_inbox import ApprovalIn, CaseMarkIn, RuleIn, StatusChangeIn
 from dependencies import get_session
 from app.repositories import event_approval_repo, event_route_rule_repo
 from app.services import event_inbox_service
 
 router = APIRouter(prefix="/event-inbox", tags=["event-inbox"])
-
-
-class CaseMarkIn(BaseModel):
-    label: str
-    note: str = ""
-    operator: str = ""
-
-
-class StatusChangeIn(BaseModel):
-    status: str
-    reason: str = ""
-
-
-class ApprovalIn(BaseModel):
-    action_type: str
-    decision: str
-    approver_ref: str = ""
-    reason: str = ""
-
-
-class RuleIn(BaseModel):
-    source: str
-    types: list[str] = Field(default_factory=list)
-    priority: int = 0
-    target_agent_id: str = ""
-    target_mode: str = "live"
-    target_group_id: str = ""
-    enabled: int = 1
-    rule_id: int | None = None
 
 
 @router.get("")

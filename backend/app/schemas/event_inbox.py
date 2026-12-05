@@ -58,3 +58,32 @@ class EventTimelineOut(BaseModel):
     event_key: str
     status: str = ""
     events: list[EventTimelineItem] = Field(default_factory=list)
+
+
+class CaseMarkIn(BaseModel):
+    label: str
+    note: str = ""
+    operator: str = ""
+
+
+class StatusChangeIn(BaseModel):
+    status: str
+    reason: str = ""
+
+
+class ApprovalIn(BaseModel):
+    action_type: str
+    decision: str
+    approver_ref: str = ""
+    reason: str = ""
+
+
+class RuleIn(BaseModel):
+    source: str
+    types: list[str] = Field(default_factory=list)
+    priority: int = 0
+    target_agent_id: str = ""
+    target_mode: str = "live"
+    target_group_id: str = ""
+    enabled: int = 1
+    rule_id: int | None = None

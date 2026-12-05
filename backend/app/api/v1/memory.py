@@ -6,12 +6,11 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Body, Depends, Request
-from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.actor_ref import server_actor_ref
 from app.core.responses import success
-from app.schemas.memory import GlobalMemoryIn
+from app.schemas.memory import DreamingConfigIn, DreamingRunIn, GlobalMemoryIn
 from app.contracts import get_memory_provider
 from dependencies import get_session
 
@@ -30,13 +29,6 @@ def _dump(out):
     if not out.index:
         exclude.add("index")
     return out.model_dump(exclude=exclude or None)
-
-
-class DreamingConfigIn(BaseModel):
-    """Dreaming 指令配置；只接受 instruction 一个字段，未知字段 422。"""
-    instruction: str = Field(default="", max_length=4000)
-
-    model_config = {"extra": "forbid"}
 
 
 @router.get("/config")
@@ -86,16 +78,6 @@ async def put_memory(
         actor_ref=actor_ref, request_id=request_id,
     )
     return success(_dump(out))
-
-
-class DreamingRunIn(BaseModel):
-    """手动触发 Dreaming 参数；缺省时退化为旧版确定性整理，行为逐字不变。"""
-    mode: str = "dry_run"
-    since_id: int = 0
-    force: bool = False
-    limit: int = 200
-
-    model_config = {"extra": "forbid"}
 
 
 @router.post("/dream")

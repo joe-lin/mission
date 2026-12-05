@@ -42,6 +42,12 @@ logger = get_logger()
 @asynccontextmanager
 async def lifespan(application: FastAPI):
     """后台常驻任务生命周期：Event Worker + 钉钉 Stream（均默认关闭）。"""
+    # mission.sh 以独立进程管理 Worker/Stream 时，主进程不再重复拉起同任务。
+    if os.getenv("MISSION_EXTERNAL_WORKERS", "").strip().lower() in {"1", "true", "yes"}:
+        logger.info("external workers mode: skip in-process event worker and dingtalk stream")
+        yield
+        return
+
     from app.services import event_worker
 
     task = asyncio.create_task(event_worker.loop())

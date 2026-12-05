@@ -5,11 +5,20 @@
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
 import uuid
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
+from pathlib import Path
 
+import settings
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agent.runtime import metrics
@@ -297,16 +306,106 @@ async def _echo_handler(inputs: dict, meta: dict) -> tuple[str, str]:
     return str(meta.get("output") or inputs.get("input") or ""), ""
 
 
-async def _script_handler(inputs: dict, meta: dict) -> tuple[str, str]:
-    template = str(meta.get("template") or "")
-    if not template:
-        return "", ""
-    import re
+_SCRIPT_BASE = Path(__file__).resolve().parents[2]  # backend/
+_SCRIPT_OUTPUT_MAX = 65536
+
+
+def _resolve_script_path(value: str) -> Path:
+    path = Path(value)
+    if path.is_absolute() or ".." in path.parts:
+        raise ValueError("script_path/cwd 必须是相对 backend 根目录且不含 .. 的路径")
+    resolved = (_SCRIPT_BASE / path).resolve()
+    if resolved != _SCRIPT_BASE and _SCRIPT_BASE not in resolved.parents:
+        raise ValueError("路径越出 backend 根目录")
+    return resolved
+
+
+def _render_script_template(text: str, inputs: dict) -> str:
     return re.sub(
         r"\{\{([A-Za-z0-9_-]+)\}\}",
         lambda m: str(inputs.get(m.group(1), "")),
-        template,
-    ), ""
+        text,
+    )
+
+
+def _script_env(meta: dict) -> dict[str, str]:
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "LANG": os.environ.get("LANG", ""),
+        "PYTHONIOENCODING": "utf-8",
+        "PYTHONPATH": str(_SCRIPT_BASE),
+    }
+    for key in meta.get("env_allowlist") or []:
+        if isinstance(key, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key) and key in os.environ:
+            env[key] = os.environ[key]
+    return env
+
+
+def _execute_script_sync(
+    *, language: str, script: str, script_path: Path | None,
+    cwd: Path, timeout_s: int, env: dict[str, str], inputs: dict,
+) -> tuple[str, str]:
+    if script_path is not None:
+        argv = [sys.executable, str(script_path)] if language == "python" else ["/bin/sh", str(script_path)]
+    else:
+        argv = [sys.executable, "-c", script] if language == "python" else ["/bin/sh", "-c", script]
+    proc = subprocess.Popen(
+        argv, cwd=str(cwd), env=env,
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, start_new_session=True,
+    )
+    try:
+        out, err = proc.communicate(input=json.dumps(inputs or {}, ensure_ascii=False), timeout=timeout_s)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        except Exception:  # noqa: BLE001 - 进程可能已退出
+            proc.kill()
+        out, err = proc.communicate()
+        raise RuntimeError(f"脚本执行超时（{timeout_s}s）") from None
+    if proc.returncode != 0:
+        raise RuntimeError(f"脚本退出码 {proc.returncode}: {(err or out)[-500:]}")
+    return out[-_SCRIPT_OUTPUT_MAX:], err[-_SCRIPT_OUTPUT_MAX:]
+
+
+async def _script_handler(inputs: dict, meta: dict) -> tuple[str, str]:
+    # 兼容旧节点：只填 template 时仍走纯模板替换，不执行外部进程。
+    inline = str(meta.get("script") or "")
+    path_value = str(meta.get("script_path") or "")
+    if not inline.strip() and not path_value:
+        return _render_script_template(str(meta.get("template") or ""), inputs), ""
+
+    language = str(meta.get("script_language") or "python").lower()
+    if language not in ("python", "shell"):
+        raise ValueError(f"不支持的脚本语言: {language}")
+    script_path = _resolve_script_path(path_value) if path_value else None
+    if script_path is not None and not script_path.is_file():
+        raise ValueError(f"脚本文件不存在: {path_value}")
+    cwd_value = str(meta.get("cwd") or "")
+    cwd = _resolve_script_path(cwd_value) if cwd_value else _SCRIPT_BASE
+    if not cwd.is_dir():
+        raise ValueError(f"脚本工作目录不存在: {cwd_value}")
+    timeout_s = max(1, min(int(meta.get("timeout_s") or 30), 300))
+    rendered = _render_script_template(inline, inputs)
+    env = _script_env(meta)
+    ctx = meta.get("_ctx") or {}
+
+    if ctx.get("mode") != "live" or not settings.agent_live_enabled:
+        reason = "dry_run：未执行" if ctx.get("mode") != "live" else "服务端 live 总闸未开启：未执行"
+        preview_source = script_path.read_text(encoding="utf-8", errors="replace") if script_path else rendered
+        return f"[{reason} · {language} 脚本预览]\n{_render_script_template(preview_source, inputs)[:2000]}", ""
+
+    emit = ctx.get("emit")
+    if callable(emit):
+        emit({
+            "event": "script_exec", "language": language,
+            "timeout_s": timeout_s, "script_path": path_value,
+        })
+    return await asyncio.to_thread(
+        _execute_script_sync, language=language, script=rendered,
+        script_path=script_path, cwd=cwd, timeout_s=timeout_s,
+        env=env, inputs=inputs,
+    )
 
 
 async def _agent_handler(inputs: dict, meta: dict) -> tuple[str, str]:

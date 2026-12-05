@@ -6,13 +6,14 @@
       <button type="button" title="放大" @click="zoomAt(1.15)">＋</button>
       <button type="button" title="缩小" @click="zoomAt(1 / 1.15)">－</button>
       <button type="button" title="适配画布" @click="fit">适配</button>
+      <button type="button" title="按依赖层级自动布局" @click="autoLayout">布局</button>
       <span class="wf-zoom">{{ Math.round(scale * 100) }}%</span>
       <span class="wf-sep" />
       <button type="button" title="撤销" :disabled="!undoStack.length" @click="undo">↶</button>
       <button type="button" title="重做" :disabled="!redoStack.length" @click="redo">↷</button>
       <span class="wf-sep" />
       <button type="button" title="添加节点" @click="addNode">＋节点</button>
-      <button type="button" title="保存" :disabled="!dirty" @click="$emit('save', graph)">保存</button>
+      <button type="button" title="保存" :disabled="!dirty" @click="$emit('save', definition)">保存</button>
     </div>
 
     <div v-if="runState" class="wf-run-strip" role="status">
@@ -34,13 +35,17 @@
           </marker>
         </defs>
         <path v-for="edge in definition.edges" :key="edge.id"
-              class="wf-edge" :class="{ 'is-active': edgeActive(edge), 'is-flowing': edgeFlowing(edge) }"
+              class="wf-edge" :class="{ 'is-active': edgeActive(edge), 'is-flowing': edgeFlowing(edge), 'is-selected': selectedEdge === edge.id }"
               :d="edgePath(edge)" marker-end="url(#wf-arrow)" />
+        <path v-for="edge in definition.edges" :key="`hit-${edge.id}`"
+              class="wf-edge-hit" :data-edge-id="edge.id" :d="edgePath(edge)"
+              @pointerdown.stop="selectEdge(edge.id)" @click.stop="selectEdge(edge.id)" />
         <path v-if="linking" class="wf-edge is-linking" :d="linkPreview" />
       </svg>
 
       <div v-for="node in definition.nodes" :key="node.id"
-           class="wf-node" :class="[`kind-${node.kind}`, `status-${nodeStatus(node.id)}`, { selected: selected === node.id }]"
+           class="wf-node" :data-node-id="node.id"
+           :class="[`kind-${node.kind}`, `status-${nodeStatus(node.id)}`, { selected: selected === node.id }]"
            :style="{ transform: `translate(${node.position.x}px, ${node.position.y}px)` }"
            @pointerdown.stop="onNodeDown($event, node)" @click.stop="selectNode(node.id)">
         <div class="wf-node-head">
@@ -71,14 +76,23 @@
       </div>
     </div>
 
-    <aside v-if="selectedNode" ref="propsPanel" class="wf-props" :style="propsStyle">
+    <aside
+      v-if="selectedNode" ref="propsPanel" class="wf-props"
+      :class="{ 'is-expanded': propsExpanded }" :style="propsExpanded ? undefined : propsStyle"
+    >
       <div
-        class="wf-props-title" title="拖动标题可移动面板"
+        class="wf-props-title" :title="propsExpanded ? '' : '拖动标题可移动面板'"
         @pointerdown.stop="onPropsDown" @pointermove.stop="onPropsMove"
         @pointerup.stop="onPropsUp" @pointercancel.stop="onPropsUp"
       >
-        节点配置
-        <button type="button" class="wf-props-close" title="关闭" @pointerdown.stop @click="selected = ''">✕</button>
+        <span>节点配置</span>
+        <span class="wf-props-title-actions">
+          <button
+            type="button" class="wf-props-expand" :title="propsExpanded ? '恢复面板大小' : '铺满画布'"
+            @pointerdown.stop @click="propsExpanded = !propsExpanded"
+          >{{ propsExpanded ? '↩' : '⤢' }}</button>
+          <button type="button" class="wf-props-close" title="关闭" @pointerdown.stop @click="selected = ''; propsExpanded = false">✕</button>
+        </span>
       </div>
       <label>名称<input v-model="selectedNode.name" @change="commit" /></label>
       <label>类型<select v-model="selectedNode.kind" @change="commit">
@@ -104,9 +118,38 @@
       <details class="wf-props-advanced">
         <summary>高级设置</summary>
         <label>重试<input v-model.number="selectedNode.retry" type="number" min="0" max="5" @change="commit" /></label>
+        <label class="wf-check"><input v-model="selectedNode.carry_over" type="checkbox" @change="commit" />携带上游上下文</label>
         <label>失败策略<select v-model="selectedNode.meta.on_failure" @change="commit">
           <option value="abort">abort</option><option value="skip">skip</option>
         </select></label>
+        <label>默认产出<input v-model="selectedNode.meta.output" placeholder="echo 节点的确定性输出" @change="commit" /></label>
+        <template v-if="selectedNode.kind === 'script'">
+          <label>脚本语言
+            <select :value="selectedNode.meta.script_language || 'python'" @change="setNodeMeta('script_language', $event.target.value)">
+              <option value="python">python</option>
+              <option value="shell">shell</option>
+            </select>
+          </label>
+          <label class="wf-input-label">脚本内容
+            <textarea
+              v-model="selectedNode.meta.script" rows="6" spellcheck="false"
+              placeholder="print('hello')；上游输出从 stdin 的 JSON 读取，也支持 {{node_id}} 占位符"
+              @change="commit"
+            />
+          </label>
+          <label>脚本文件<input v-model="selectedNode.meta.script_path" placeholder="相对 backend 根目录，如 scripts/demo.py" @change="commit" /></label>
+          <label>超时（秒）<input v-model.number="selectedNode.meta.timeout_s" type="number" min="1" max="300" @change="commit" /></label>
+          <label>工作目录<input v-model="selectedNode.meta.cwd" placeholder="留空为 backend 根目录" @change="commit" /></label>
+          <label>环境变量白名单<input :value="(selectedNode.meta.env_allowlist || []).join(',')" placeholder="如 TOKEN,API_BASE" @change="setEnvAllowlist($event.target.value)" /></label>
+          <label class="wf-input-label">模板输出（兼容）
+            <textarea
+              v-model="selectedNode.meta.template" rows="3" spellcheck="false"
+              placeholder="未配置脚本内容/文件时，仍按旧逻辑做模板替换"
+              @change="commit"
+            />
+          </label>
+          <p class="wf-script-hint">dry_run 只预览不执行；live 且服务端总闸开启后才真正运行。脚本文件/工作目录均限制在 backend 根目录内。</p>
+        </template>
         <template v-if="selectedNode.kind === 'agent' && selectedUseLlm">
           <label>授权 scope<select v-model="selectedNode.meta.auth_scope" @change="commit">
             <option value="deliberation">deliberation（议事票）</option>
@@ -119,17 +162,25 @@
         type="button" class="wf-node-rerun" :disabled="!runState?.run_id"
         title="重跑该节点及其全部下游节点" @click="$emit('rerunNode', selectedNode.id)"
       >↻ 重跑此节点及下游</button>
+      <button type="button" class="wf-node-duplicate" title="复制节点（不含连线）" @click="duplicateNode">⧉ 复制节点</button>
       <button type="button" class="wf-del" @click="removeNode">删除节点</button>
     </aside>
 
-    <aside v-if="selectedEdgeDetail" ref="edgePanel" class="wf-props wf-edge-props">
+    <aside v-if="selectedEdgeDetail" ref="edgePanel" class="wf-props wf-edge-props" :class="{ 'is-expanded': propsExpanded }">
       <div class="wf-props-title">
-        连线配置
-        <button type="button" class="wf-props-close" title="关闭" @pointerdown.stop @click="selectedEdge = ''">✕</button>
+        <span>连线配置</span>
+        <span class="wf-props-title-actions">
+          <button
+            type="button" class="wf-props-expand" :title="propsExpanded ? '恢复面板大小' : '铺满画布'"
+            @pointerdown.stop @click="propsExpanded = !propsExpanded"
+          >{{ propsExpanded ? '↩' : '⤢' }}</button>
+          <button type="button" class="wf-props-close" title="关闭" @pointerdown.stop @click="selectedEdge = ''; propsExpanded = false">✕</button>
+        </span>
       </div>
       <div class="wf-edge-detail">连线：{{ selectedEdgeDetail.id }}</div>
       <div class="wf-edge-detail">起点：{{ selectedEdgeDetail.source }}</div>
       <div class="wf-edge-detail">终点：{{ selectedEdgeDetail.target }}</div>
+      <label>连线名称<input v-model="selectedEdgeDetail.label" placeholder="可选，如：通过 / 驳回" @change="commit" /></label>
       <label>触发条件<select v-model="selectedEdgeDetail.when" @change="commit">
         <option value="success">success</option>
         <option value="failure">failure</option>
@@ -141,7 +192,7 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useMissionStore } from '@/stores/mission.js'
 
 const props = defineProps({
@@ -152,13 +203,8 @@ const props = defineProps({
 const emit = defineEmits(['save', 'change', 'decide', 'rerunNode'])
 const store = useMissionStore()
 
-const graph = ref(JSON.parse(JSON.stringify(props.definition)))
-watch(() => props.definition, (v) => {
-  graph.value = JSON.parse(JSON.stringify(v))
-}, { deep: true })
-
 const runNodes = computed(() => props.runState?.node_states || [])
-const totalCount = computed(() => graph.value.nodes.length)
+const totalCount = computed(() => props.definition.nodes.length)
 const doneCount = computed(() => runNodes.value.filter(
   (n) => ['succeeded', 'skipped', 'rejected'].includes(n.status)
 ).length)
@@ -177,12 +223,14 @@ const selectedEdge = ref('')
 const dirty = ref(false)
 const undoStack = ref([])
 const redoStack = ref([])
+let lastSnapshot = JSON.stringify(props.definition)
 const linking = ref(null)
 const linkPreview = ref('')
 const drag = ref(null)
 const propsPanel = ref(null)
 const propsPos = ref(null)
 const propsDrag = ref(null)
+const propsExpanded = ref(false)
 const propsStyle = computed(() => propsPos.value
   ? { left: `${propsPos.value.x}px`, top: `${propsPos.value.y}px`, right: 'auto' }
   : {})
@@ -190,40 +238,107 @@ let panStart = null
 
 onMounted(async () => {
   if (!(store.agentCatalog?.agents || []).length) store.loadCatalogs()
+  window.addEventListener('keydown', onKeydown)
   await nextTick()
   fit()
 })
+onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 
 const viewportStyle = computed(() => ({
   transform: `translate(${tx.value}px, ${ty.value}px) scale(${scale.value})`
 }))
 const selectedNode = computed(() => props.definition.nodes.find(n => n.id === selected.value) || null)
+const selectedEdgeDetail = computed(() => props.definition.edges.find(e => e.id === selectedEdge.value) || null)
+const liveMode = computed(() => props.runMode === 'live')
+const selectedUseLlm = computed(() => liveMode.value || !!selectedNode.value?.meta?.use_llm)
+const useLlmHint = computed(() => liveMode.value
+  ? '本次运行为 live，所有 agent 节点都会真实调用。'
+  : '勾选后 dry_run 也会真实调用该节点；不勾选则只产出确定性摘要。')
+const scopeLabel = computed(() => selectedNode.value?.meta?.auth_scope || 'deliberation')
+const agentRefValue = computed(() => selectedNode.value?.ref || '')
+const agentOptions = computed(() => {
+  const catalog = store.agentCatalog?.agents
+  const agents = Array.isArray(catalog) ? catalog : (Array.isArray(catalog?.agents) ? catalog.agents : [])
+  const out = agents.map(a => ({
+    value: a.id || a.name || '',
+    label: a.name || a.id || '未命名 Agent',
+  })).filter(o => o.value)
+  const current = agentRefValue.value
+  if (current && !out.some(o => o.value === current)) {
+    out.unshift({ value: current, label: `${current}（自定义）` })
+  }
+  return out
+})
+
+function setAgentRef(value) {
+  if (!selectedNode.value) return
+  selectedNode.value.ref = value
+  selectedNode.value.meta = selectedNode.value.meta || {}
+  selectedNode.value.meta.agent_id = value
+  commit()
+}
+function setNodeMeta(key, value) {
+  if (!selectedNode.value) return
+  selectedNode.value.meta = selectedNode.value.meta || {}
+  selectedNode.value.meta[key] = value
+  commit()
+}
+function setEnvAllowlist(value) {
+  const names = String(value || '').split(',').map(s => s.trim()).filter(Boolean)
+  setNodeMeta('env_allowlist', names)
+}
+function toggleUseLlm() {
+  if (!selectedNode.value || liveMode.value) return
+  selectedNode.value.meta = selectedNode.value.meta || {}
+  selectedNode.value.meta.use_llm = !selectedNode.value.meta.use_llm
+  commit()
+}
+function removeEdge() {
+  if (!selectedEdgeDetail.value) return
+  const edge = selectedEdgeDetail.value
+  props.definition.edges = props.definition.edges.filter(e => e.id !== edge.id)
+  for (const n of props.definition.nodes) {
+    n.depends_on = (n.depends_on || []).filter(d => d !== edge.source)
+  }
+  selectedEdge.value = ''
+  commit()
+}
 
 function selectNode(id) {
   selected.value = id
   selectedEdge.value = ''
+  propsExpanded.value = false
 }
 function selectEdge(id) {
   selectedEdge.value = id
   selected.value = ''
+  propsExpanded.value = false
 }
 function commit() {
+  const current = JSON.stringify(props.definition)
+  if (current !== lastSnapshot) {
+    undoStack.value.push(lastSnapshot)
+    if (undoStack.value.length > 50) undoStack.value.shift()
+    lastSnapshot = current
+    redoStack.value = []
+  }
   dirty.value = true
-  undoStack.value.push(JSON.stringify(props.definition))
-  if (undoStack.value.length > 50) undoStack.value.shift()
-  redoStack.value = []
   emit('change', props.definition)
 }
 function undo() {
   if (!undoStack.value.length) return
   redoStack.value.push(JSON.stringify(props.definition))
-  Object.assign(props.definition, JSON.parse(undoStack.value.pop()))
+  const prev = undoStack.value.pop()
+  Object.assign(props.definition, JSON.parse(prev))
+  lastSnapshot = prev
   dirty.value = true
 }
 function redo() {
   if (!redoStack.value.length) return
   undoStack.value.push(JSON.stringify(props.definition))
-  Object.assign(props.definition, JSON.parse(redoStack.value.pop()))
+  const next = redoStack.value.pop()
+  Object.assign(props.definition, JSON.parse(next))
+  lastSnapshot = next
   dirty.value = true
 }
 function iconFor(kind) {
@@ -274,16 +389,20 @@ function fit() {
   const minY = Math.min(...nodes.map(n => n.position.y))
   const maxX = Math.max(...nodes.map(n => n.position.x)) + 128
   const maxY = Math.max(...nodes.map(n => n.position.y)) + 60
-  const w = stage.value.clientWidth - 140, h = stage.value.clientHeight - 80
+  // 预留浮层空间：顶部工具栏/运行条约 84px，右下缩略图约 110px，
+  // 右侧配置面板约 160px；否则适配后首排节点会被工具栏盖住。
+  const inset = { left: 20, top: 84, right: 160, bottom: 110 }
+  const w = Math.max(120, stage.value.clientWidth - inset.left - inset.right)
+  const h = Math.max(120, stage.value.clientHeight - inset.top - inset.bottom)
   scale.value = Math.min(2, Math.max(0.3, Math.min(w / Math.max(1, maxX - minX), h / Math.max(1, maxY - minY))))
-  tx.value = 40 - minX * scale.value
-  ty.value = 30 - minY * scale.value
+  tx.value = inset.left - minX * scale.value
+  ty.value = inset.top - minY * scale.value
 }
 function clamp(value, min, max) {
   return Math.min(max, Math.max(min, value))
 }
 function onPropsDown(e) {
-  if (e.target?.closest?.('button')) return
+  if (propsExpanded.value || e.target?.closest?.('button')) return
   if (!propsPanel.value || !stage.value) return
   const rect = stage.value.getBoundingClientRect()
   const startX = propsPos.value?.x ?? (rect.width - propsPanel.value.offsetWidth - 12)
@@ -350,6 +469,7 @@ function onStageUp(e) {
     selectNode(targetId)
   } else if (!drag.value) {
     selectNode('')  // 点画布空白处关闭节点/连线配置
+    selectedEdge.value = ''
   }
   if (drag.value?.moved || linking.value) commit()
   drag.value = null
@@ -378,9 +498,9 @@ function onPortOutDown(e, nodeId) {
 function addEdge(source, targetId) {
   if (!source || source === targetId) return
   const edgeId = `${source}->${targetId}`
-  if (graph.value.edges.some(edge => edge.id === edgeId)) return
-  graph.value.edges.push({ id: edgeId, source, target: targetId, when: 'success' })
-  const target = graph.value.nodes.find(n => n.id === targetId)
+  if (props.definition.edges.some(edge => edge.id === edgeId)) return
+  props.definition.edges.push({ id: edgeId, source, target: targetId, when: 'success' })
+  const target = props.definition.nodes.find(n => n.id === targetId)
   if (target && !target.depends_on.includes(source)) target.depends_on.push(source)
 }
 function onPortUp(e, targetId) {
@@ -416,7 +536,87 @@ function removeNode() {
   selected.value = ''
   commit()
 }
-watch(() => props.definition, () => { dirty.value = false }, { deep: true })
+function duplicateNode() {
+  if (!selectedNode.value) return
+  const copy = JSON.parse(JSON.stringify(selectedNode.value))
+  const id = `n-${Date.now().toString(36)}`
+  copy.id = id
+  copy.name = `${copy.name || copy.id} 副本`
+  copy.position = { x: copy.position.x + 40, y: copy.position.y + 40 }
+  props.definition.nodes.push(copy)
+  selected.value = id
+  commit()
+}
+function autoLayout() {
+  const nodes = props.definition.nodes
+  const level = Object.fromEntries(nodes.map(n => [n.id, 0]))
+  for (let i = 0; i < nodes.length; i += 1) {
+    for (const e of props.definition.edges) {
+      if (level[e.target] !== undefined && level[e.source] !== undefined) {
+        level[e.target] = Math.max(level[e.target], level[e.source] + 1)
+      }
+    }
+  }
+  for (const n of nodes) {
+    for (const dep of n.depends_on || []) {
+      if (level[dep] !== undefined) level[n.id] = Math.max(level[n.id], level[dep] + 1)
+    }
+  }
+  const columns = {}
+  nodes.forEach((n) => {
+    const col = level[n.id] || 0
+    ;(columns[col] || (columns[col] = [])).push(n)
+  })
+  Object.entries(columns).forEach(([col, list]) => {
+    list.forEach((n, row) => {
+      n.position = { x: 40 + Number(col) * 240, y: 40 + row * 110 }
+    })
+  })
+  commit()
+  nextTick(fit)
+}
+function onKeydown(e) {
+  const mod = e.ctrlKey || e.metaKey
+  const key = e.key.toLowerCase()
+  if (mod && key === 's') {
+    e.preventDefault()
+    if (dirty.value) emit('save', props.definition)
+    return
+  }
+  const active = document.activeElement
+  const typing = active && (
+    ['input', 'textarea', 'select'].includes(active.tagName.toLowerCase()) || active.isContentEditable
+  )
+  if (typing) return
+  if (mod && key === 'z') {
+    e.preventDefault()
+    e.shiftKey ? redo() : undo()
+  } else if (mod && key === 'y') {
+    e.preventDefault()
+    redo()
+  } else if (mod && key === 'd') {
+    e.preventDefault()
+    duplicateNode()
+  } else if (e.key === 'Delete' || e.key === 'Backspace') {
+    if (selected.value || selectedEdge.value) e.preventDefault()
+    if (selected.value) removeNode()
+    else if (selectedEdge.value) removeEdge()
+  } else if (e.key === '+' || e.key === '=') {
+    e.preventDefault()
+    zoomAt(1.15)
+  } else if (e.key === '-') {
+    e.preventDefault()
+    zoomAt(1 / 1.15)
+  }
+}
+// 只在父级整体替换定义（保存成功后）时清空脏标记；本地编辑是原地修改，
+// 不能被 deep watch 误判为“已保存”。
+watch(() => props.definition, () => {
+  dirty.value = false
+  undoStack.value = []
+  redoStack.value = []
+  lastSnapshot = JSON.stringify(props.definition)
+})
 </script>
 
 <style scoped>
@@ -511,9 +711,17 @@ watch(() => props.definition, () => { dirty.value = false }, { deep: true })
   background: var(--surface); border: 1px solid var(--line); border-radius: 8px; box-shadow: var(--sh-md);
   display: flex; flex-direction: column; gap: 8px; z-index: 10;
 }
-.wf-props-title { display: flex; align-items: center; justify-content: space-between; font-size: 12px; font-weight: 700; color: var(--ink); cursor: move; touch-action: none; user-select: none; }
-.wf-props-close { border: none; background: transparent; color: var(--muted); cursor: pointer; font-size: 13px; padding: 0 2px; }
-.wf-props-close:hover { color: var(--ink); }
+.wf-props-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; font-weight: 700; color: var(--ink); cursor: move; touch-action: none; user-select: none; }
+.wf-props-title-actions { display: inline-flex; align-items: center; gap: 6px; }
+.wf-props-close, .wf-props-expand { border: none; background: transparent; color: var(--muted); cursor: pointer; font-size: 13px; padding: 0 2px; }
+.wf-props-close:hover, .wf-props-expand:hover { color: var(--ink); }
+.wf-props.is-expanded {
+  left: 8px !important; right: 8px !important; top: 8px !important; bottom: 8px !important;
+  width: auto !important; height: auto !important; max-height: none; padding: 16px;
+  overflow: auto; z-index: 30;
+}
+.wf-props.is-expanded .wf-props-title { cursor: default; }
+.wf-props.is-expanded .wf-input-label textarea { min-height: 180px; font-size: 11px; }
 .wf-props label { display: flex; flex-direction: column; gap: 3px; font-size: 10px; color: var(--muted); }
 .wf-edge-detail { font-size: 10px; color: var(--ink); word-break: break-all; }
 .wf-props input, .wf-props select {
@@ -526,7 +734,11 @@ watch(() => props.definition, () => { dirty.value = false }, { deep: true })
 .wf-scope-hint { margin: -2px 0 2px; font-size: 9px; line-height: 1.4; color: #6366F1; }
 .wf-props-advanced { display: flex; flex-direction: column; gap: 8px; }
 .wf-props-advanced summary { font-size: 10px; color: var(--muted); cursor: pointer; }
+.wf-input-label { gap: 4px !important; }
+.wf-input-label textarea { width: 100%; box-sizing: border-box; resize: vertical; padding: 5px 6px; border: 1px solid var(--line); border-radius: 5px; font-size: 10px; font-family: var(--mono, monospace); color: var(--ink); background: var(--surface); }
+.wf-script-hint { margin: -2px 0 2px; font-size: 9px; line-height: 1.5; color: var(--muted); }
 .wf-node-rerun { border: 1px solid #6366F1; background: transparent; color: #6366F1; border-radius: 5px; padding: 5px; cursor: pointer; font-size: 11px; }
 .wf-node-rerun:disabled { opacity: .45; cursor: not-allowed; }
+.wf-node-duplicate { border: 1px solid var(--chat-brand, #8DB89E); background: transparent; color: var(--chat-brand-strong, #6F9C82); border-radius: 5px; padding: 5px; cursor: pointer; font-size: 11px; }
 .wf-del { border: 1px solid var(--bad); background: transparent; color: var(--bad); border-radius: 5px; padding: 5px; cursor: pointer; font-size: 11px; }
 </style>

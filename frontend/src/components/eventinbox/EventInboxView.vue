@@ -110,14 +110,17 @@ async function decide(decision) {
   })
 }
 
-onMounted(() => store.fetchEvents())
+onMounted(() => {
+  store.fetchEvents()
+  store.fetchCases()
+})
 </script>
 
 <template>
   <section class="event-inbox" aria-label="事件收件箱">
     <header class="inbox-head">
       <div>
-        <h3>事件收件箱</h3>
+        <h3>事件箱</h3>
         <p class="inbox-sub">事件驱动处理链路 · 共 {{ store.eventsTotal }} 个事件</p>
       </div>
       <AppButton variant="ghost" size="sm" :loading="viewTab === 'cases' ? store.casesLoading : store.eventsLoading" @click="viewTab === 'cases' ? store.fetchCases() : store.fetchEvents()">刷新</AppButton>

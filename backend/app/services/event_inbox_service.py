@@ -179,7 +179,13 @@ async def get_case(session: AsyncSession, *, key: str) -> dict[str, Any] | None:
 async def cases(
     session: AsyncSession, *, label: str = "", search: str = "",
 ) -> dict[str, Any]:
-    rows = await event_case_repo.list_cases(session, label=label, search=search)
+    # 统计始终基于未筛选标签的全量结果，避免切到 goodcase/badcase 后
+    # all/badcase 等计数被当前筛选集误算成 0。
+    all_rows = await event_case_repo.list_cases(session, label="", search=search)
+    if label in ("goodcase", "badcase"):
+        rows = [r for r in all_rows if r.label == label]
+    else:
+        rows = all_rows
     items = []
     for row in rows:
         item = _case_dict(row)
@@ -192,8 +198,8 @@ async def cases(
             item["created_at"] = event.created_at
         items.append(item)
     counts = {
-        "all": len(items),
-        "goodcase": sum(1 for i in items if i["label"] == "goodcase"),
-        "badcase": sum(1 for i in items if i["label"] == "badcase"),
+        "all": len(all_rows),
+        "goodcase": sum(1 for r in all_rows if r.label == "goodcase"),
+        "badcase": sum(1 for r in all_rows if r.label == "badcase"),
     }
     return {"items": items, "counts": counts}

@@ -62,3 +62,20 @@ class GlobalMemoryIn(BaseModel):
     """老字段 text 保留；entries 为阶段一试点的分层写入入口（可选）。"""
     text: str = Field(default="", max_length=MAX_MEMORY_CHARS)
     entries: list[MemoryEntry] | None = None
+
+
+class DreamingConfigIn(BaseModel):
+    """Dreaming 指令配置；只接受 instruction 一个字段，未知字段 422。"""
+    instruction: str = Field(default="", max_length=4000)
+
+    model_config = {"extra": "forbid"}
+
+
+class DreamingRunIn(BaseModel):
+    """手动触发 Dreaming 参数；缺省时退化为旧版确定性整理，行为逐字不变。"""
+    mode: str = "dry_run"
+    since_id: int = 0
+    force: bool = False
+    limit: int = 200
+
+    model_config = {"extra": "forbid"}

@@ -77,18 +77,22 @@ export const MissionRepository = {
 
   // 工作流
   listWorkflows: () => list('/workflows'),
-  getWorkflow: (id) => list(`/workflows/${encodeURIComponent(id)}`),
+  getWorkflow: (id, version = '') => list(`/workflows/${encodeURIComponent(id)}${version ? `?version=${encodeURIComponent(version)}` : ''}`),
   saveWorkflow: (wf) => put(`/workflows/${encodeURIComponent(wf.id || wf.workflow_id)}`, wf),
   deleteWorkflow: (id) => del(`/workflows/${encodeURIComponent(id)}`),
   renameWorkflow: (id, name) => put(`/workflows/${encodeURIComponent(id)}/rename`, { name }),
+  cloneWorkflow: (id, name = '', version = '') => post(`/workflows/${encodeURIComponent(id)}/clone`, { name, version: version === '' ? null : Number(version) }),
   listWorkflowVersions: (id) => list(`/workflows/${encodeURIComponent(id)}/versions`),
-  listWorkflowRuns: (id) => list(`/workflows/${encodeURIComponent(id)}/runs`),
+  listWorkflowRuns: (id, version = '') => list(`/workflows/${encodeURIComponent(id)}/runs${version ? `?workflow_version=${encodeURIComponent(version)}` : ''}`),
   getWorkflowRun: (id, runId) => list(`/workflows/${encodeURIComponent(id)}/runs/${encodeURIComponent(runId)}`),
   startWorkflowRun: (payload) => post(`/workflows/${encodeURIComponent(payload.workflow_id)}/runs`, payload),
   continueWorkflowRun: (id, runId) => post(`/workflows/${encodeURIComponent(id)}/runs/${encodeURIComponent(runId)}/continue`, {}),
   cancelWorkflowRun: (id, runId) => post(`/workflows/${encodeURIComponent(id)}/runs/${encodeURIComponent(runId)}/cancel`, {}),
   rerunWorkflowNode: (id, runId, nodeId) => post(`/workflows/${encodeURIComponent(id)}/runs/${encodeURIComponent(runId)}/nodes/${encodeURIComponent(nodeId)}/rerun`, {}),
-  decideWorkflowGate: (id, runId, decision) => post(`/workflows/${encodeURIComponent(id)}/runs/${encodeURIComponent(runId)}/decision`, decision),
+  decideWorkflowGate: (id, runId, nodeId, decision) => post(
+    `/workflows/${encodeURIComponent(id)}/runs/${encodeURIComponent(runId)}/decision`,
+    { run_id: runId, node_id: nodeId, decision },
+  ),
 
   // 定时器
   listTimers: () => list('/timers'),
