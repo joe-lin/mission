@@ -9,8 +9,9 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-# D4 ① A：议事专用授权 scope（真实出域仍须同时显式给 "llm"）。
-Scope = Literal["llm", "publish", "notify", "write_db", "deliberation"]
+# D4 ① A：授权 scope（真实出域/执行仍须同时显式给 "llm"）。
+# A3：补上 domain 已定义但 HTTP Literal 遗漏的 "execution"（D4 执行专用票据）。
+Scope = Literal["llm", "publish", "notify", "write_db", "deliberation", "execution"]
 
 
 class AuthorizationIn(BaseModel):

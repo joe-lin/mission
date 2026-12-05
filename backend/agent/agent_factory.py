@@ -33,6 +33,7 @@ from utils.prompt_loader import load_product_expert_prompt,load_data_analyst_pro
 from utils.trace import RunResult, begin, end
 from tools.agent_tools import rag_summarize
 from tools.wechat_publisher import publish_wechat_oa
+from tools.grill_me import grill_me_round, load_grill_me_skill
 
 # 说明：tavily_search 原先 import 了却没挂进 tools，属于"看起来能联网、实际不能"的
 # 假能力，会诱发 Agent 编造库外信息。要用时显式挂进 build_agent 的 tools 列表。
@@ -111,13 +112,20 @@ class AgentFactory:
 # 单例：模块级 Agent 实例通过它构造，保持对 agent_discussion 等文件的兼容。
 factory = AgentFactory()
 
-productor = factory.build_agent(name="产品专家", instructions=load_product_expert_prompt(), tools=[rag_summarize, web_search, publish_wechat_oa])
-data_analyst = factory.build_agent(name="数据分析师", instructions=load_data_analyst_prompt(), tools=[rag_summarize, web_search, publish_wechat_oa])
-counsel = factory.build_agent(name="法务", instructions=load_senior_counsel_prompt(), tools=[rag_summarize, web_search, publish_wechat_oa])
-engineer = factory.build_agent(name="工程师", instructions=load_senior_engineer_prompt(), tools=[rag_summarize, web_search, publish_wechat_oa])
-reviewer = factory.build_agent(name="评审员", instructions=load_senior_reviewer_prompt(), tools=[rag_summarize, web_search, publish_wechat_oa])
-ui_designer = factory.build_agent(name="UI设计师", instructions=load_ui_designer_prompt(), tools=[rag_summarize, web_search, publish_wechat_oa])
-researcher = factory.build_agent(name="行业研究员", instructions=load_researcher_prompt(), tools=[rag_summarize, web_search, publish_wechat_oa])
+productor = factory.build_agent(name="产品专家", instructions=load_product_expert_prompt()
+                                , tools=[rag_summarize, web_search, publish_wechat_oa])
+data_analyst = factory.build_agent(name="数据分析师", instructions=load_data_analyst_prompt()
+                                   , tools=[rag_summarize, web_search, publish_wechat_oa])
+counsel = factory.build_agent(name="法务", instructions=load_senior_counsel_prompt()
+                              , tools=[rag_summarize, web_search, publish_wechat_oa])
+engineer = factory.build_agent(name="工程师", instructions=load_senior_engineer_prompt()
+                               , tools=[rag_summarize, web_search, publish_wechat_oa])
+reviewer = factory.build_agent(name="评审员", instructions=load_senior_reviewer_prompt()
+                               , tools=[rag_summarize, web_search, publish_wechat_oa])
+ui_designer = factory.build_agent(name="UI设计师", instructions=load_ui_designer_prompt()
+                                  , tools=[rag_summarize, web_search, publish_wechat_oa])
+researcher = factory.build_agent(name="行业研究员", instructions=load_researcher_prompt()
+                                 , tools=[rag_summarize, web_search, publish_wechat_oa])
 
 
 # 必须用 factory.build_agent（带上 llm=llm，即阿里云百炼千问），不能裸用 Agent(...)。
@@ -156,6 +164,22 @@ finalizer = factory.build_agent(
     # finalizer 只做定稿汇总，不需要联网搜索；去掉 tools 避免 tool-calling 多轮循环，
     # 改成单次直出生成，显著降低长文档生成触发超时（APITimeoutError）的概率。
     ,tools=[]
+)
+
+# Mission：议题对话入口。grill-me 协议作为指令注入，每轮状态由 tool 按需提供。
+# 工具不经子进程、不额外发起 LLM：问题由Mission 自己生成，保持授权/审计边界不变。
+main_agent = factory.build_agent(
+    name="MissionAgent"
+    ,instructions=(
+        "你是Mission，负责与用户多轮聊透议题、组织专家圆桌、推进计划落地。\n"
+        "需求澄清阶段必须严格执行以下 grill-me 技能协议：\n\n"
+        + load_grill_me_skill()
+        + "\n\n当用户给出新回答时，先调用 grill_me_round 整理本轮访谈状态，"
+          "再按协议输出下一轮问题。frontier 为空时输出需求简报并请用户确认；"
+          "用户未确认前不得规划、分派或执行。"
+    )
+    # rag_summarize / web_search 供技能「事实自己查，不把事实问题丢给用户」使用。
+    ,tools=[grill_me_round, web_search]
 )
 
 def chat_loop(agent: Agent):

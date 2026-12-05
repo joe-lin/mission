@@ -17,8 +17,10 @@ _BACKEND_ROOT = Path(__file__).resolve().parent.parent
 if str(_BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(_BACKEND_ROOT))
 
+import asyncio
 import json
 import os
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -27,15 +29,36 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
 from app.api.v1 import (
-    mission, templates, execution, events, gates, agent_runs, deliberation, mission_flow,
+    memory, agents, workflow, runtime_ops, timers, sources, agent_adapters, event_inbox, chat,
 )
+from agent.runtime.contracts import AgentRateLimitError, AgentRunError
 from app.core.errors import AppError
-from app.core.logging import RequestIDMiddleware, get_logger
+from app.core.logging import RequestIDMiddleware, build_log_config, get_logger
 from app.core.responses import success
 
 logger = get_logger()
 
-app = FastAPI(title="mission v2 API", version="0.9.0")
+
+@asynccontextmanager
+async def lifespan(application: FastAPI):
+    """后台常驻任务生命周期：Event Worker + 钉钉 Stream（均默认关闭）。"""
+    from app.services import event_worker
+
+    task = asyncio.create_task(event_worker.loop())
+    from app.services import dingtalk_stream
+    stream_task = dingtalk_stream.start()
+    try:
+        yield
+    finally:
+        await dingtalk_stream.stop(stream_task)
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+
+app = FastAPI(title="Mission v2 API", version="0.9.0", lifespan=lifespan)
 
 
 # ④ C（2026-11-15 Joe 拍板）：启动期 key 存在性校验——只登记布尔，绝不写密钥值。
@@ -71,19 +94,20 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=_allowed,
     allow_credentials=True,
-    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
 app.add_middleware(RequestIDMiddleware)
 
-app.include_router(templates.router, prefix="/api/v1")
-app.include_router(mission.router, prefix="/api/v1")
-app.include_router(execution.router, prefix="/api/v1")
-app.include_router(events.router, prefix="/api/v1")
-app.include_router(gates.router, prefix="/api/v1")
-app.include_router(agent_runs.router, prefix="/api/v1")
-app.include_router(deliberation.router, prefix="/api/v1")
-app.include_router(mission_flow.router, prefix="/api/v1")
+app.include_router(memory.router, prefix="/api/v1")
+app.include_router(chat.router, prefix="/api/v1")
+app.include_router(agents.router, prefix="/api/v1")
+app.include_router(workflow.router, prefix="/api/v1")
+app.include_router(runtime_ops.router, prefix="/api/v1")
+app.include_router(timers.router, prefix="/api/v1")
+app.include_router(sources.router, prefix="/api/v1")
+app.include_router(agent_adapters.router, prefix="/api/v1")
+app.include_router(event_inbox.router, prefix="/api/v1")
 
 
 @app.get("/health")
@@ -120,11 +144,41 @@ async def handle_app_error(request: Request, exc: AppError):
     )
 
 
+@app.exception_handler(AgentRateLimitError)
+async def handle_agent_rate_limit(request: Request, exc: AgentRateLimitError):
+    """CLI Agent 限流（如 CodeBuddy 429）是用户可处置状态，不回落成 500。"""
+    return JSONResponse(
+        status_code=429,
+        content={
+            "code": 42900,
+            "message": str(exc),
+            "data": {"limited_until": exc.limited_until},
+        },
+    )
+
+
+@app.exception_handler(AgentRunError)
+async def handle_agent_run_error(request: Request, exc: AgentRunError):
+    """CLI Agent 执行失败（认证过期/超时/程序缺失等）是可预期的下游错误，
+    不回落成「服务器内部错误」；把可读原因透传给前端（文案已由 contracts 保证不含密钥）。
+    """
+    logger.warning(
+        json.dumps(
+            {"level": "warning", "event": "agent_run_error", "error": str(exc)},
+            ensure_ascii=False,
+        )
+    )
+    return JSONResponse(
+        status_code=502,
+        content={"code": 50200, "message": str(exc), "data": None},
+    )
+
+
 @app.exception_handler(RequestValidationError)
 async def handle_validation(request: Request, exc: RequestValidationError):
     return JSONResponse(
         status_code=422,
-        content={"code": 42200, "message": "入参校验失败", "data": exc.errors()},
+        content={"code": 42200, "message": "入参校验失败", "data": json.loads(json.dumps(exc.errors(), default=str))},
     )
 
 
@@ -144,10 +198,25 @@ async def handle_unexpected(request: Request, exc: Exception):
 
 if __name__ == "__main__":
     import uvicorn
-    # 把同一份 dictConfig 喂给 uvicorn，让 uvicorn.* 走我们的 handler / formatter。
+    # 显式 dictConfig：uvicorn.* 与 mission.api 共用同一 handler / formatter / datefmt，
+    # 不再出现 `[15:16:00] ...` 与 `2026-... - mission.api - ...` 两种前缀混排。
     uvicorn.run(
         "app.main:app",
         host="0.0.0.0",
         port=8000,
-        reload=True
+        reload=True,
+        # flat layout 下 cwd 通常是 backend/app/；默认只监听该目录会漏掉
+        # backend/agent/ 等平级包，导致工作流引擎改动不生效。
+        reload_dirs=[str(_BACKEND_ROOT)],
+        # 测试文件/缓存改动不应重启服务：否则每次改测试都会断一次钉钉长连接，
+        # 刷出 [start] network exception + stop timed out 两条无意义日志。
+        reload_excludes=[
+            str(_BACKEND_ROOT / "tests"),
+            str(_BACKEND_ROOT / "__pycache__"),
+            "**/__pycache__",
+            "*.pyc",
+            ".git",
+            ".env*",
+        ],
+        log_config=build_log_config(),
     )

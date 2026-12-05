@@ -16,6 +16,8 @@ class DeliberationRunIn(BaseModel):
     roles: list[str] = Field(default_factory=list, max_length=6)
     # 默认 dry_run：不联网、不写业务表，③ B 明确此时回落离线基线。
     mode: Literal["dry_run", "live"] = "dry_run"
+    # 博弈轮数 1..3，默认 1 与既有行为一致；多轮增加真实 LLM 调用，需显式传入。
+    rounds: int = Field(default=1, ge=1, le=3)
 
 
 class DeliberationRevokeIn(BaseModel):

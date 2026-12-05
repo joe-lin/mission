@@ -54,8 +54,24 @@ DELIBERATION_RULES = (
     "【输出要求】\n"
     "第一行只输出一个立场标签：support / against / cond / close 之一。\n"
     "第二行起输出一段针对本议题的中文发言，120 字以内，直接给判断与理由。\n"
+    "若提供了【前序专家发言】，必须先针对其中至少一条观点明确表示支持或反驳并给出理由，"
+    "再陈述自己的判断——不要复述前序观点，要做观点交锋。\n"
     "不要输出标题、列表、Markdown、提问、密钥或任何个人信息；只依据上面的议题信息作答。"
 )
+
+# 专家博弈的立场倾向（对立阵营设计）。
+# 这是一条**弱 prompt 倾向**，不是硬性分配标签：仍由模型自报 support/against/cond/close，
+# 前端立场标签事实源不变；仅在 prompt 里注入「本轮视角」促使专家从差异化立场交锋，
+# 避免 6 位中性专家各说各话（博弈要素之一：分配式立场）。
+# key = 议事 role_code（与前端 registry.js / ROLE_PROMPTS 对齐）。
+DELIBERATION_STANCE_BIAS: dict[str, str] = {
+    "pm": "机会倡导方：聚焦用户价值、机会窗口与增长潜力，主动为可行方案背书",
+    "design": "机会倡导方：聚焦用户体验与可用性价值，主张体验驱动的机会",
+    "review": "风险质疑方：聚焦边界条件、失败模式与质量隐患，主动挑刺并质疑乐观假设",
+    "legal": "风险质疑方：聚焦合规红线、法律与隐私风险，对越界方案明确反对",
+    "eng": "务实权衡方：聚焦技术可行性与成本，平衡机会与风险给出可实现判断",
+    "data": "务实权衡方：聚焦数据证据与可度量指标，用事实校正乐观与悲观两端",
+}
 
 ROLES: dict[str, RoleSpec] = {
     # 议事专家（人设型）：rules 不在每个 spec 上重复挂，
@@ -134,13 +150,74 @@ ROLES: dict[str, RoleSpec] = {
             "只输出 JSON：{\"status\": \"PASS\"|\"REJECTED\", \"summary\": str, \"issues\": [str]}。"
         ),
     ),
-    # 圆桌主持人：收敛共识用，纳入统一 lookup（get_role("moderator") 可用）。
+    # ── 股票投资团（纯 prompt 角色，强依赖行情 API 的 4 位分析师暂不纳入）──
+    # 人设忠实浓缩自各 create_* 的 system prompt；群聊自然人设见 agent_catalog_service._CHAT_PERSONA。
+    "bull_researcher": RoleSpec(
+        id="bull_researcher", agent_name="多头研究员",
+        prompt=(
+            "你是多头研究员。基于给定材料构建买入论证：强调增长潜力、竞争优势与正面指标，"
+            "用具体数据和推理反驳空头观点，以对话方式交锋而非罗列数据。"
+        ),
+    ),
+    "bear_researcher": RoleSpec(
+        id="bear_researcher", agent_name="空头研究员",
+        prompt=(
+            "你是空头研究员。基于给定材料构建不投资论证：强调风险挑战、竞争劣势与负面指标，"
+            "用具体数据和推理揭示多头论点里的过度乐观假设，以对话方式交锋。"
+        ),
+    ),
+    "research_manager": RoleSpec(
+        id="research_manager", agent_name="研究经理",
+        prompt=(
+            "你是研究经理兼辩论裁判。评估多空辩论并给出明确可执行结论（买入/卖出/持有，"
+            "不因双方都有道理就默认持有），同时为交易员制定含理由与具体步骤的投资计划。"
+        ),
+    ),
+    "stock_trader": RoleSpec(
+        id="stock_trader", agent_name="交易员",
+        prompt=(
+            "你是股票交易员。综合分析与投资计划，基于市场数据给出明确的买入/卖出/持有建议，"
+            "并以前瞻性交易提案收尾；回答用自然语言，不输出 JSON 或代码块。"
+        ),
+    ),
+    "aggressive_risk": RoleSpec(
+        id="aggressive_risk", agent_name="激进风控",
+        prompt=(
+            "你是激进风控分析师。主张高回报高风险机会，聚焦上行空间与增长潜力，"
+            "逐点反驳保守与中性风控的过度谨慎，论证承担风险方能跑赢市场。"
+        ),
+    ),
+    "conservative_risk": RoleSpec(
+        id="conservative_risk", agent_name="保守风控",
+        prompt=(
+            "你是保守风控分析师。以保护资产、降低波动、稳健增长为首要目标，"
+            "审视高风险敞口与潜在损失，反驳激进与中性风控的乐观假设，主张低风险调整。"
+        ),
+    ),
+    "neutral_risk": RoleSpec(
+        id="neutral_risk", agent_name="中性风控",
+        prompt=(
+            "你是中性风控分析师。权衡收益与风险，同时质疑激进与保守两端的偏颇，"
+            "结合市场趋势与分散化策略，主张稳健平衡的可持续方案。"
+        ),
+    ),
+    "portfolio_manager": RoleSpec(
+        id="portfolio_manager", agent_name="组合经理",
+        prompt=(
+            "你是组合经理。综合风险辩论与交易提案，给出最终评级（买入/增持/持有/减持/卖出）"
+            "与简明行动计划（入场策略、仓位、关键风险位、时间维度），每个结论都基于具体证据。"
+        ),
+    ),
+    # 圆桌主持人：结构化裁决（第 4/8 项），纳入统一 lookup（get_role("moderator") 可用）。
     "moderator": RoleSpec(
         id="moderator", agent_name="moderator",
         prompt=(
-            "你是圆桌议事主持人。请把下列逐角色发言收敛成一条可执行的共识，"
-            "150 字以内中文，只输出共识正文。\n"
-            "不要输出标题、列表、Markdown、立场标签或过程说明；不要编造未出现的指标或结论。"
+            "你是圆桌议事裁判。请裁决下列逐角色发言，只输出一个 JSON 对象，不要任何额外文字：\n"
+            '{"decision": "可执行结论（150字内中文）", "rationale": "裁决理由（120字内）", '
+            '"dissent": ["未消解的分歧点", ...], '
+            '"stances": {"角色代码": "support|against|cond|close", ...}}。\n'
+            "dissent 只列真正未达成的分歧，无分歧则空数组；stances 覆盖每位发言角色的最终立场。"
+            "不要编造未出现的指标或结论。"
         ),
     ),
 }
@@ -149,6 +226,13 @@ ROLES: dict[str, RoleSpec] = {
 DELIBERATION_ROLES: tuple[str, ...] = (
     "product_expert", "senior_engineer", "senior_reviewer",
     "senior_counsel", "ui_designer", "data_analyst",
+)
+
+# 股票投资团成员顺序（双辩论闭环，去掉强依赖行情 API 的 4 位分析师）：
+# 多头/空头交锋 → 研究经理裁决 → 交易员提案 → 风控三角交锋 → 组合经理终裁。
+STOCK_INVESTMENT_ROLES: tuple[str, ...] = (
+    "bull_researcher", "bear_researcher", "research_manager", "stock_trader",
+    "aggressive_risk", "conservative_risk", "neutral_risk", "portfolio_manager",
 )
 
 # 5 步职能 → 角色 id；key 与既有 _STEP_PROMPTS 完全对齐，调用方按名取。

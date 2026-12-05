@@ -42,8 +42,7 @@ class SideEffect(str, Enum):
     PUBLISH = "publish"     # 对外发布（Gate 2）
     NOTIFY = "notify"       # 邮件 / IM / Webhook
     WRITE_DB = "write_db"   # 内部副作用，不进 Gate 2
-    DELIBERATION = "deliberation"  # D4 议事专用授权（不新增表，复用 audit_log）
-    EXECUTION = "execution"          # D4 执行专用授权（不新增表，复用 audit_log）
+    AGENT_CALL = "agent_call"  # 通用 agent 调用（event 驱动，替代旧议事/执行专用 scope）
 
 
 ALL_SCOPES = tuple(s.value for s in SideEffect)
@@ -60,6 +59,17 @@ class AgentRunError(RuntimeError):
     """B10 可预期执行错误；错误文案不得包含 API key / 密钥。"""
 
 
+class AgentRateLimitError(AgentRunError):
+    """CLI Agent 报告用量 / 频率受限（如 CodeBuddy 429）。
+
+    这类错误不是服务端故障，不能回落成「服务器内部错误」：limited_until 是
+    CLI 给出的重置时间，可直接展示给用户，指导其稍后重试或切换模型。
+    """
+    def __init__(self, message: str, *, limited_until: str = "") -> None:
+        super().__init__(message)
+        self.limited_until = limited_until
+
+
 @dataclass
 class Authorization:
     """一次真实副作用的显式授权凭证。
@@ -72,10 +82,14 @@ class Authorization:
     actor_ref: str
     approval_ref: str
     scopes: frozenset[str] = field(default_factory=frozenset)
+    # 阶段 1：原子占用键。同一个 run/round 内复用同一票据不重复占用；
+    # 不同 run/round 即使拿到同一 ref，也只能有一个成功写入 claimed 审计行。
+    claim_key: str = ""
 
     def __post_init__(self) -> None:
         self.actor_ref = (self.actor_ref or "").strip()
         self.approval_ref = (self.approval_ref or "").strip()
+        self.claim_key = (self.claim_key or "").strip()
         self.scopes = frozenset(self.scopes or ())
         invalid = set(self.scopes) - set(ALL_SCOPES)
         if invalid:
@@ -87,7 +101,7 @@ class Authorization:
 
 @dataclass
 class RunSpec:
-    mission_id: int
+    event_id: str
     prompt: str
     agent_name: str = "productor"
     mode: RunMode = RunMode.DRY_RUN
@@ -95,8 +109,10 @@ class RunSpec:
     request_id: str = ""
     run_id: str = field(default_factory=new_run_id)
     created_at: str = field(default_factory=_now)
-    plan_item_code: str = ""           # P1-P5，路由到 REAL_MAP
-    execution_stage: str = "pre_gate2"  # 仅 pre-Gate-2 阶段允许；Gate 2 之后发布走原 approval_ref 绑定
+    # CLI Agent 后端（可选）：为空仍走 LLMService 的 SDK 调用链，审计口径不变。
+    adapter_id: str = ""
+    adapter_config: dict = field(default_factory=dict)
+    session_id: str = ""
 
     def __post_init__(self) -> None:
         self.mode = RunMode(self.mode)
@@ -113,7 +129,7 @@ class RunSpec:
 @dataclass
 class RunOutcome:
     run_id: str
-    mission_id: int
+    event_id: str
     mode: str
     status: str
     agent_name: str

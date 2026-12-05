@@ -17,7 +17,7 @@
 
 <script setup>
 const props = defineProps({
-  variant: { type: String, default: 'primary' }, // primary | accent | ghost
+  variant: { type: String, default: 'primary' }, // primary | accent | ghost | danger
   size: { type: String, default: 'md' }, // md | sm
   loading: { type: Boolean, default: false },
   disabled: { type: Boolean, default: false }
@@ -82,6 +82,15 @@ function onClick(e) {
 }
 .app-btn--ghost:hover:not(.is-disabled):not(.is-loading) {
   background: var(--paper-2);
+}
+.app-btn--danger {
+  background: var(--bad);
+  color: #fff;
+  border-color: var(--bad);
+}
+.app-btn--danger:hover:not(.is-disabled):not(.is-loading) {
+  background: var(--bad);
+  filter: brightness(0.92);
 }
 .app-btn:active:not(.is-disabled):not(.is-loading) {
   transform: translateY(0);

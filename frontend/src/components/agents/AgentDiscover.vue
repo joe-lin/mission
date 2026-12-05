@@ -1,0 +1,469 @@
+<template>
+  <section class="discover-view" role="region" :aria-label="mode === 'teams' ? 'AI 团队' : '智能体'">
+    <header class="discover-head">
+      <div class="view-tabs" role="tablist" aria-label="目录类型">
+        <button type="button" class="view-tab" :class="{ active: !isTeams }" :aria-selected="!isTeams" @click="switchMode('agents')">智能体</button>
+        <button type="button" class="view-tab" :class="{ active: isTeams }" :aria-selected="isTeams" @click="switchMode('teams')">AI 团队</button>
+      </div>
+      <div class="discover-actions">
+        <input v-model="query" class="discover-search" type="search" :placeholder="mode === 'teams' ? '搜索 AI 团队...' : '搜索智能体...'" />
+        <AppButton variant="accent" size="sm" @click="openCreate">＋ {{ mode === 'teams' ? '创建我的 AI 团队' : '创建我的智能体' }}</AppButton>
+      </div>
+    </header>
+
+    <p v-if="store.catalogError" class="discover-empty is-error" role="alert">{{ store.catalogError }}</p>
+    <p v-else-if="store.catalogLoading && !total" class="discover-empty">正在加载目录…</p>
+
+    <template v-else>
+      <div class="cat-bar" role="group" aria-label="分类筛选">
+        <button type="button" class="cat-pill" :class="{ active: category === 'all' }" @click="category = 'all'">全部</button>
+        <button
+          v-for="c in categories" :key="c.key" type="button" class="cat-pill"
+          :class="{ active: category === c.key }" @click="category = c.key"
+        >{{ c.label }} <span class="cat-count">{{ c.count }}</span></button>
+      </div>
+
+      <div v-if="!filtered.length" class="discover-empty">没有匹配项，换个关键词或分类试试。</div>
+      <div v-else class="card-grid">
+        <article v-for="item in filtered" :key="item.id" class="agent-card">
+          <span class="card-avatar" aria-hidden="true">{{ item.avatar || (mode === 'teams' ? '👥' : '🤖') }}</span>
+          <div class="card-main">
+            <div class="card-title-row">
+              <h4 class="card-name">{{ item.name }}</h4>
+              <span class="card-badge" :class="{ 'is-custom': !item.builtin }">{{ item.builtin ? '内置' : '自定义' }}</span>
+              <span v-if="bindingLabel(item)" class="card-badge is-backend" :title="`运行后端：${bindingLabel(item)}`">{{ bindingLabel(item) }}</span>
+            </div>
+            <p class="card-desc">{{ item.description || '暂无描述' }}</p>
+            <div v-if="mode === 'teams'" class="member-row">
+              <span v-for="m in (item.members || []).slice(0, 6)" :key="m.agent_id" class="member-chip" :title="m.name">{{ m.avatar || '🤖' }}</span>
+              <span v-if="(item.members || []).length > 6" class="member-more">+{{ item.members.length - 6 }}</span>
+              <span class="member-count">{{ (item.members || []).length }} 成员</span>
+            </div>
+            <div class="card-tags" v-if="item.tags?.length">
+              <span v-for="t in item.tags" :key="t" class="tag">{{ t }}</span>
+            </div>
+          </div>
+          <div class="card-foot">
+            <AppButton variant="primary" size="sm" @click="onPrimary(item)">
+              {{ mode === 'teams' ? '创建' : '聊天' }}
+            </AppButton>
+            <button v-if="!isTeams" type="button" class="card-config" title="配置提示词、工具、技能" @click="openConfig(item)">配置</button>
+            <button v-if="!item.builtin" type="button" class="card-del" title="删除" @click="onDelete(item)">删除</button>
+          </div>
+        </article>
+      </div>
+    </template>
+
+    <!-- 自定义创建弹窗 -->
+    <div v-if="createOpen" class="modal-mask" @click.self="createOpen = false">
+      <div class="modal-box" role="dialog" aria-modal="true">
+        <div class="modal-title">{{ mode === 'teams' ? '创建我的 AI 团队' : '创建我的智能体' }}</div>
+        <label class="field"><span>名称</span><input v-model="form.name" maxlength="40" placeholder="例如：增长分析团" /></label>
+        <label class="field"><span>描述</span><input v-model="form.description" maxlength="200" placeholder="一句话说明用途" /></label>
+        <template v-if="mode === 'teams'">
+          <label class="field"><span>成员（可多选，来自智能体目录）</span></label>
+          <div class="member-picker">
+            <button
+              v-for="a in store.agentCatalog.agents" :key="a.id" type="button"
+              class="pick-item" :class="{ picked: form.member_ids.includes(a.id) }"
+              @click="toggleMember(a.id)"
+            >{{ a.avatar }} {{ a.name }}</button>
+          </div>
+          <div class="field-note">已选 {{ form.member_ids.length }} 位成员</div>
+        </template>
+        <template v-else>
+          <label class="field"><span>人设 / 系统提示词</span><textarea v-model="form.prompt" rows="5" maxlength="4000" placeholder="描述它的身份、职责与回答风格…"></textarea></label>
+          <label class="field"><span>头像</span><input v-model="form.avatar" maxlength="4" placeholder="🤖" /></label>
+          <label class="field"><span>工具（可多选）</span></label>
+          <div class="option-grid">
+            <label v-for="tool in toolOptions" :key="tool" class="option-item">
+              <input v-model="form.tools" type="checkbox" :value="tool" /> {{ tool }}
+            </label>
+          </div>
+          <label class="field"><span>技能（可多选）</span></label>
+          <div class="option-grid">
+            <label v-for="skill in skillOptions" :key="skill" class="option-item">
+              <input v-model="form.skills" type="checkbox" :value="skill" /> {{ skill }}
+            </label>
+          </div>
+        </template>
+        <div v-if="formError" class="form-error" role="alert">{{ formError }}</div>
+        <div class="modal-actions">
+          <AppButton variant="ghost" size="sm" @click="createOpen = false">取消</AppButton>
+          <AppButton variant="accent" size="sm" :loading="creating" @click="submitCreate">保存</AppButton>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="configOpen" class="modal-mask" @click.self="configOpen = false">
+      <div class="modal-box config-box" role="dialog" aria-modal="true" :aria-label="`配置 ${configAgent?.name || '智能体'}`">
+        <div class="modal-title">配置智能体 · {{ configAgent?.name }}</div>
+        <p class="field-note">已自动填入当前生效提示词（{{ configAgent?.configured ? '用户覆盖配置' : '角色默认配置' }}），可直接修改；内置角色的修改会保存为覆盖配置，群聊和工作流真实调用都会按这里的人设与能力执行。</p>
+        <label class="field"><span>人设 / 系统提示词</span><textarea v-model="configForm.prompt" rows="8" maxlength="4000" placeholder="描述它的身份、职责与回答风格…" /></label>
+        <label class="field"><span>工具（可多选）</span></label>
+        <div class="option-grid">
+          <label v-for="tool in toolOptions" :key="tool" class="option-item">
+            <input v-model="configForm.tools" type="checkbox" :value="tool" /> {{ tool }}
+          </label>
+        </div>
+        <label class="field"><span>技能（可多选）</span></label>
+        <div class="option-grid">
+          <label v-for="skill in skillOptions" :key="skill" class="option-item">
+            <input v-model="configForm.skills" type="checkbox" :value="skill" /> {{ skill }}
+          </label>
+        </div>
+        <div class="backend-section">
+          <div class="backend-head">
+            <span>运行后端</span>
+            <button type="button" class="backend-refresh" @click="store.loadAgentAdapters()">刷新列表</button>
+          </div>
+          <p class="field-note">默认 SDK 走服务端既有模型；选择命令行后端后，该智能体的对话与工作流节点会启动对应 CLI 进程。CLI 内部操作不受 mission guard 约束，请按最小权限配置。</p>
+          <label class="field"><span>后端类型</span>
+            <select v-model="backendChoice" @change="onBackendChoice">
+              <option value="sdk">SDK（PraisonAI / LangChain）</option>
+              <option v-for="a in adapterOptions" :key="a.name" :value="a.name">{{ a.name }} · {{ a.check ? '未就绪' : '可用' }}</option>
+            </select>
+          </label>
+          <template v-if="backendChoice !== 'sdk'">
+            <label class="field"><span>命令模板（{prompt} / {session} / {program} / {cwd}）</span><input v-model="adapterDraft.command" maxlength="1000" placeholder="codebuddy -p {prompt}" /></label>
+            <div class="field-grid">
+              <label class="field"><span>程序名</span><input v-model="adapterDraft.program" maxlength="200" placeholder="codebuddy" /></label>
+              <label class="field"><span>超时（秒）</span><input v-model.number="adapterDraft.timeout_s" type="number" min="1" max="3600" /></label>
+              <label class="field"><span>工作目录</span><input v-model="adapterDraft.cwd" maxlength="500" placeholder="留空用服务端目录" /></label>
+              <label class="field"><span>权限声明</span><select v-model="adapterDraft.access"><option value="read">read（只读规划）</option><option value="edit">edit（自动编辑）</option><option value="full">full（完整执行）</option></select></label>
+            </div>
+            <p class="field-note">权限映射：read=只读规划、不执行命令；edit=自动接受文件编辑；full=使用 -y 跳过权限提示（可运行命令，仅对可信智能体开启）。</p>
+            <label class="field"><span>续接会话模板（resume，留空表示不启用）</span><input v-model="adapterDraft.resume" maxlength="1000" placeholder="codebuddy -p {prompt} --resume {session} --resume-create-missing" /></label>
+            <p class="field-note">CodeBuddy 会话 id 支持字母、数字、连字符、下划线与冒号（如 mission:7）；--resume-create-missing 在会话不存在时按同一 id 新建，首次运行也不会失败。</p>
+            <div class="backend-tools">
+              <AppButton variant="ghost" size="sm" :loading="checking" @click="runCheck">检测可用性</AppButton>
+              <AppButton variant="ghost" size="sm" :loading="previewing" @click="runPreview">保存并试运行（dry_run）</AppButton>
+            </div>
+            <p v-if="checkResult" class="field-note" :class="{ 'is-warn': checkResult !== '程序可用' }">{{ checkResult }}</p>
+            <pre v-if="previewResult" class="preview-out">{{ previewResult }}</pre>
+          </template>
+        </div>
+        <div v-if="configError" class="form-error" role="alert">{{ configError }}</div>
+        <div class="modal-actions">
+          <AppButton variant="ghost" size="sm" @click="configOpen = false">取消</AppButton>
+          <AppButton variant="accent" size="sm" :loading="savingConfig" @click="submitConfig">保存配置</AppButton>
+        </div>
+      </div>
+    </div>
+  </section>
+</template>
+
+<script setup>
+import { computed, onMounted, reactive, ref } from 'vue'
+import AppButton from '@/components/common/AppButton.vue'
+import { useMissionStore } from '@/stores/mission.js'
+
+const props = defineProps({ mode: { type: String, default: 'agents' } }) // agents | teams
+const store = useMissionStore()
+const query = ref('')
+const category = ref('all')
+const createOpen = ref(false)
+const creating = ref(false)
+const formError = ref('')
+const form = reactive({ name: '', description: '', prompt: '', avatar: '🤖', member_ids: [], tools: [], skills: [] })
+const toolOptions = computed(() => {
+  const names = (store.capabilityManifests?.tools || []).map((m) => m.name)
+  return names.length ? names : ['web_search', 'stock_data_search']
+})
+const skillOptions = computed(() => {
+  const names = (store.capabilityManifests?.skills || []).map((m) => m.name)
+  return names.length ? names : ['grill-me']
+})
+const configOpen = ref(false)
+const configAgent = ref(null)
+const configForm = reactive({ prompt: '', tools: [], skills: [] })
+const savingConfig = ref(false)
+const configError = ref('')
+
+// 运行后端：绑定为空即 SDK，切换 CLI 后端后可编辑命令模板并本地自检。
+const backendChoice = ref('sdk')
+const originalBinding = ref('sdk')
+const adapterDraft = reactive({
+  name: '', kind: 'command', enabled: true, program: '', command: '',
+  resume: '', timeout_s: 600, cwd: '', access: 'read', link: ''
+})
+const checking = ref(false)
+const previewing = ref(false)
+const checkResult = ref('')
+const previewResult = ref('')
+const adapterOptions = computed(() => (store.agentAdapters || []).filter((a) => a.enabled !== false))
+
+function bindingLabel(item) {
+  const bound = store.adapterBindings?.[item.id] || store.adapterBindings?.default
+  return bound && bound !== 'sdk' ? bound : ''
+}
+
+function applyAdapterDraft(name) {
+  const found = adapterOptions.value.find((a) => a.name === name)
+  adapterDraft.name = name === 'sdk' ? '' : name
+  adapterDraft.kind = found?.kind || 'command'
+  adapterDraft.enabled = found?.enabled !== false
+  adapterDraft.program = found?.program || (name === 'codebuddy' ? 'codebuddy' : '')
+  adapterDraft.command = found?.command || (name === 'codebuddy' ? 'codebuddy -p {prompt}' : '{program} {prompt}')
+  const resumeDefault = name.startsWith('codebuddy')
+    ? 'codebuddy -p {prompt} --resume {session} --resume-create-missing'
+      + (name === 'codebuddy-json' ? ' --output-format json --json-schema {schema}' : '')
+    : ''
+  adapterDraft.resume = found?.resume || resumeDefault
+  adapterDraft.timeout_s = found?.timeout_s || 600
+  adapterDraft.cwd = found?.cwd || ''
+  adapterDraft.access = found?.access || 'read'
+  adapterDraft.link = found?.link || ''
+  checkResult.value = found?.check || ''
+}
+
+function onBackendChoice() {
+  applyAdapterDraft(backendChoice.value)
+  previewResult.value = ''
+}
+
+onMounted(() => { store.loadAgentAdapters() })
+
+const isTeams = computed(() => props.mode === 'teams')
+const catalog = computed(() => isTeams.value ? store.teamCatalog : store.agentCatalog)
+const items = computed(() => isTeams.value ? (store.teamCatalog.teams || []) : (store.agentCatalog.agents || []))
+const categories = computed(() => catalog.value.categories || [{ key: 'all', label: '全部' }])
+const total = computed(() => items.value.length)
+
+const filtered = computed(() => {
+  const q = query.value.trim().toLowerCase()
+  return items.value.filter((x) => {
+    const okCat = category.value === 'all' || x.category === category.value
+    const okQ = !q || `${x.name} ${x.description} ${(x.tags || []).join(' ')}`.toLowerCase().includes(q)
+    return okCat && okQ
+  })
+})
+
+function switchMode(target) {
+  if (target !== props.mode) store.setTopView(target)
+}
+
+function openCreate() {
+  form.name = ''; form.description = ''; form.prompt = ''; form.avatar = '🤖'; form.member_ids = []
+  form.tools = ['web_search']; form.skills = []
+  formError.value = ''
+  createOpen.value = true
+}
+function toggleMember(id) {
+  const i = form.member_ids.indexOf(id)
+  if (i >= 0) form.member_ids.splice(i, 1)
+  else form.member_ids.push(id)
+}
+async function submitCreate() {
+  if (!form.name.trim()) { formError.value = '请填写名称'; return }
+  if (!isTeams.value && !form.prompt.trim()) { formError.value = '请填写人设提示词'; return }
+  if (isTeams.value && !form.member_ids.length) { formError.value = '请至少选择一位成员'; return }
+  creating.value = true
+  formError.value = ''
+  const payload = isTeams.value
+    ? { name: form.name.trim(), description: form.description.trim(), member_ids: form.member_ids.slice(), tags: [] }
+    : {
+      name: form.name.trim(), description: form.description.trim(), prompt: form.prompt.trim(),
+      avatar: form.avatar || '🤖', tools: form.tools.slice(), skills: form.skills.slice()
+    }
+  const out = isTeams.value ? await store.addTeam(payload) : await store.addAgent(payload)
+  creating.value = false
+  if (out) createOpen.value = false
+  else formError.value = '创建失败，请稍后重试'
+}
+async function openConfig(item) {
+  configAgent.value = item
+  configForm.prompt = item.prompt || ''
+  configForm.tools = [...(item.tools || [])]
+  configForm.skills = [...(item.skills || [])]
+  configError.value = ''
+  configOpen.value = true
+  await store.loadAgentAdapters()
+  const bound = store.adapterBindings?.[item.id] || store.adapterBindings?.default || ''
+  originalBinding.value = bound || 'sdk'
+  backendChoice.value = originalBinding.value
+  applyAdapterDraft(backendChoice.value)
+  previewResult.value = ''
+  try {
+    const fresh = await store.loadAgentConfig(item.id)
+    if (fresh && configOpen.value && configAgent.value?.id === item.id) {
+      configForm.prompt = fresh.prompt || ''
+      configForm.tools = [...(fresh.tools || [])]
+      configForm.skills = [...(fresh.skills || [])]
+    }
+  } catch {
+    // 服务端不可用时仍允许基于目录信息编辑，提交时再报错。
+  }
+}
+async function submitConfig() {
+  if (!configAgent.value) return
+  if (!configForm.prompt.trim()) { configError.value = '请填写人设提示词'; return }
+  savingConfig.value = true
+  configError.value = ''
+  try {
+    const out = await store.updateAgentConfig(configAgent.value.id, {
+      prompt: configForm.prompt.trim(),
+      tools: configForm.tools.slice(),
+      skills: configForm.skills.slice()
+    })
+    if (!out) {
+      configError.value = store.catalogError || '保存失败，请稍后重试'
+      return
+    }
+    if (backendChoice.value !== 'sdk') {
+      const savedAdapter = await store.saveAgentAdapter({ ...adapterDraft, name: backendChoice.value })
+      if (!savedAdapter?.name) throw new Error(store.adapterError || '运行后端配置保存失败')
+    }
+    if (backendChoice.value !== originalBinding.value) {
+      await store.bindAgentAdapter(configAgent.value.id, backendChoice.value)
+      originalBinding.value = backendChoice.value
+    }
+    configOpen.value = false
+    store.showToast(`智能体「${configAgent.value.name}」配置已保存`)
+  } catch (err) {
+    configError.value = err?.message || '保存失败，请稍后重试'
+  } finally {
+    savingConfig.value = false
+  }
+}
+async function runCheck() {
+  if (backendChoice.value === 'sdk') return
+  checking.value = true
+  checkResult.value = ''
+  try {
+    const out = await store.checkAgentAdapter(backendChoice.value)
+    checkResult.value = out?.ok ? '程序可用' : (out?.detail || '检测失败')
+  } catch (err) {
+    checkResult.value = err?.message || '检测失败'
+  } finally {
+    checking.value = false
+  }
+}
+async function runPreview() {
+  if (backendChoice.value === 'sdk') return
+  if (!adapterDraft.command.trim()) { previewResult.value = '请先填写命令模板'; return }
+  previewing.value = true
+  previewResult.value = ''
+  try {
+    const saved = await store.saveAgentAdapter({ ...adapterDraft, name: backendChoice.value })
+    if (!saved?.name) throw new Error(store.adapterError || '运行后端配置保存失败')
+    const out = await store.previewAgentAdapter({
+      name: backendChoice.value, prompt: '请只回复：连接正常', mode: 'dry_run'
+    })
+    previewResult.value = `${out?.command || ''}\n${out?.reply || ''}`.trim()
+  } catch (err) {
+    previewResult.value = err?.message || '试运行失败'
+  } finally {
+    previewing.value = false
+  }
+}
+function onPrimary(item) {
+  if (isTeams.value) {
+    store.createGroupFromTeam(item)
+  } else {
+    store.startAgentChat(item)
+  }
+}
+async function onDelete(item) {
+  if (!window.confirm(`确定删除「${item.name}」？`)) return
+  await (isTeams.value ? store.removeTeam(item.id) : store.removeAgent(item.id))
+}
+</script>
+
+<style scoped>
+.discover-view { box-sizing: border-box; width: 100%; max-width: 1180px; margin: 0 auto; padding: var(--s4); }
+.discover-head { display: flex; align-items: flex-end; justify-content: space-between; gap: var(--s3); flex-wrap: wrap; }
+.view-tabs { display: flex; gap: var(--s2); border-bottom: 1px solid var(--line); flex: 1; }
+.view-tab {
+  padding: 8px 2px; border: none; border-bottom: 2px solid transparent;
+  background: transparent; color: var(--muted); cursor: pointer;
+  font-family: var(--sans); font-size: var(--fs-14); font-weight: 600;
+  margin-bottom: -1px; transition: color .15s, border-color .15s;
+}
+.view-tab:hover { color: var(--ink); }
+.view-tab.active { color: var(--chat-brand-strong, #6F9C82); border-bottom-color: var(--chat-brand, #8DB89E); }
+.discover-actions { display: flex; gap: var(--s2); align-items: center; }
+.discover-search {
+  width: 240px; padding: 6px 12px; border: 1px solid var(--line); border-radius: 999px;
+  font-size: var(--fs-12); font-family: var(--sans); background: var(--surface); color: var(--ink);
+}
+.discover-search:focus { outline: none; border-color: var(--chat-brand); }
+.discover-empty { margin: var(--s4) 0; text-align: center; color: var(--muted); font-size: var(--fs-12); }
+.discover-empty.is-error { color: var(--bad); }
+.cat-bar { display: flex; flex-wrap: wrap; gap: 8px; margin: var(--s4) 0 var(--s3); }
+.cat-pill {
+  border: 1px solid var(--line); background: var(--surface); color: var(--muted); cursor: pointer;
+  padding: 6px 14px; border-radius: 999px; font-size: var(--fs-11); font-family: var(--sans);
+  transition: border-color .15s, background .15s, color .15s;
+}
+.cat-pill:hover { border-color: var(--chat-brand, #8DB89E); color: var(--ink); }
+.cat-pill.active { background: var(--chat-brand, #8DB89E); border-color: var(--chat-brand, #8DB89E); color: #fff; }
+.cat-count { font-size: var(--fs-10); opacity: .8; }
+.card-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: var(--s3); }
+.agent-card {
+  display: flex; align-items: flex-start; gap: var(--s3); padding: 14px 16px;
+  border: 1px solid var(--line); border-radius: var(--r-md, 10px); background: var(--surface);
+  transition: box-shadow .15s, border-color .15s;
+}
+.agent-card:hover { border-color: var(--chat-brand, #8DB89E); box-shadow: var(--sh-sm); }
+.card-avatar {
+  width: 40px; height: 40px; flex: 0 0 40px; border-radius: 12px;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 22px; background: var(--paper-2, #F3EFE9);
+}
+.card-main { flex: 1; min-width: 0; }
+.card-title-row { display: flex; align-items: center; gap: 8px; }
+.card-name { margin: 0; font-size: var(--fs-13); font-weight: 700; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.card-badge { flex: 0 0 auto; font-size: var(--fs-10); color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 2px 7px; }
+.card-badge.is-custom { color: var(--chat-brand-strong, #6F9C82); border-color: var(--chat-brand, #8DB89E); }
+.card-desc {
+  margin: 4px 0 0; font-size: var(--fs-11); line-height: 1.5; color: var(--muted);
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2;
+  overflow: hidden;
+}
+.member-row { display: flex; align-items: center; gap: 3px; flex-wrap: wrap; margin: 6px 0 0; }
+.member-chip { width: 22px; height: 22px; border-radius: 50%; background: var(--paper-2, #F3EFE9); display: inline-flex; align-items: center; justify-content: center; font-size: 13px; }
+.member-more { font-size: var(--fs-10); color: var(--muted); }
+.member-count { font-size: var(--fs-10); color: var(--muted); margin-left: auto; }
+.card-tags, .card-tags .tag { display: flex; gap: 4px; flex-wrap: wrap; }
+.card-tags { margin-top: 6px; }
+.card-tags .tag { font-size: var(--fs-10); color: var(--muted); background: var(--paper-2, #F3EFE9); border-radius: 4px; padding: 1px 6px; }
+.card-foot { flex: 0 0 auto; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+.card-del { border: none; background: transparent; color: var(--bad); cursor: pointer; font-size: var(--fs-11); }
+.card-config { border: none; background: transparent; color: var(--chat-brand-strong, #6F9C82); cursor: pointer; font-size: var(--fs-11); }
+.modal-mask { position: fixed; inset: 0; z-index: 80; display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,.35); }
+.modal-box {
+  width: min(520px, calc(100% - 40px)); max-height: 86vh; overflow: auto; box-sizing: border-box;
+  padding: var(--s4); border-radius: var(--r-md, 10px); background: var(--surface);
+  box-shadow: 0 16px 48px rgba(0,0,0,.2);
+}
+.modal-title { font-size: var(--fs-14); font-weight: 700; color: var(--ink); margin-bottom: var(--s3); }
+.field { display: flex; flex-direction: column; gap: 5px; margin-bottom: var(--s3); }
+.field > span { font-size: var(--fs-11); color: var(--muted); }
+.field input, .field textarea {
+  padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px;
+  font-size: var(--fs-12); font-family: var(--sans); color: var(--ink); background: #fff; resize: vertical;
+}
+.field input:focus, .field textarea:focus { outline: none; border-color: var(--chat-brand); }
+.field-note { font-size: var(--fs-10); color: var(--muted); margin: -8px 0 var(--s3); }
+.config-box { width: min(560px, calc(100% - 40px)); }
+.config-box .field > span { margin-top: 4px; }
+.option-grid { display: flex; flex-wrap: wrap; gap: 8px; margin: -2px 0 var(--s3); }
+.option-item { display: inline-flex; align-items: center; gap: 5px; padding: 5px 9px; border: 1px solid var(--line); border-radius: 999px; font-size: var(--fs-11); color: var(--ink); cursor: pointer; }
+.option-item:has(input:checked) { border-color: var(--chat-brand, #8DB89E); color: var(--chat-brand-strong, #6F9C82); }
+.option-item input { accent-color: var(--chat-brand, #8DB89E); }
+.member-picker { display: flex; flex-wrap: wrap; gap: 6px; max-height: 180px; overflow: auto; }
+.pick-item { border: 1px solid var(--line); background: var(--surface); border-radius: 999px; padding: 5px 10px; cursor: pointer; font-size: var(--fs-11); font-family: var(--sans); color: var(--ink); }
+.pick-item.picked { background: var(--chat-brand, #8DB89E); border-color: var(--chat-brand, #8DB89E); color: #fff; }
+.card-badge.is-backend { color: #7A5CA8; border-color: #B9A5D6; }
+.backend-section { margin: var(--s3) 0; padding-top: var(--s3); border-top: 1px solid var(--line); }
+.backend-head { display: flex; align-items: center; justify-content: space-between; font-size: var(--fs-12); font-weight: 700; color: var(--ink); margin-bottom: 8px; }
+.backend-refresh { border: none; background: transparent; color: var(--chat-brand-strong, #6F9C82); cursor: pointer; font-size: var(--fs-11); font-family: var(--sans); }
+.backend-section .field-note.is-warn { color: var(--bad); }
+.backend-section select { padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; font-size: var(--fs-12); font-family: var(--sans); color: var(--ink); background: #fff; }
+.field-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 var(--s3); }
+.backend-tools { display: flex; gap: var(--s2); flex-wrap: wrap; margin-bottom: var(--s2); }
+.preview-out { margin: 0; padding: 8px 10px; border-radius: 6px; background: var(--paper-2, #F3EFE9); color: var(--ink); font-size: var(--fs-11); white-space: pre-wrap; word-break: break-all; }
+.form-error { font-size: var(--fs-11); color: var(--bad); margin-bottom: var(--s2); }
+.modal-actions { display: flex; justify-content: flex-end; gap: var(--s2); }
+</style>

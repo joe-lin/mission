@@ -1,0 +1,174 @@
+"""阶段 2 · 工具/技能 manifest 注册表（零新增表，内置常量即事实源）。
+
+职责：
+- 声明工具的 name/version/permissions/executor/timeout/retry/sha256；
+- 校验 agent 配置只能引用已启用 manifest；
+- 统一 agent prompt 中的能力描述（带版本）；
+- 通过 guard.check_capability 拦截未声明/禁用工具，并写工具级审计。
+"""
+from __future__ import annotations
+
+import asyncio
+import time
+import uuid
+from dataclasses import dataclass
+
+from agent.runtime import metrics
+from app.schemas.agent_catalog import CapabilityManifest
+
+MANIFESTS: dict[str, CapabilityManifest] = {
+    m.name: m
+    for m in [
+        CapabilityManifest(
+            name="web_search", kind="tool", version="1.0",
+            description="公开网页检索，返回标题/链接/摘要",
+            permissions=["network_read"], enabled=True,
+            executor_binding="tools.chat_tools.dispatch_chat_tool",
+            timeout_s=30, retry=1,
+        ),
+        CapabilityManifest(
+            name="stock_data_search", kind="tool", version="1.0",
+            description="股票行情/财报/新闻的定向网页检索（非实时行情终端）",
+            permissions=["network_read"], enabled=True,
+            executor_binding="tools.chat_tools.dispatch_chat_tool",
+            timeout_s=30, retry=1,
+        ),
+        CapabilityManifest(
+            name="memory_write", kind="tool", version="1.0",
+            description="把长期有用的信息写入全局记忆（偏好/纠正/决策/身份），跨议题持续生效",
+            permissions=["memory_write"], enabled=True,
+            executor_binding="tools.chat_tools.dispatch_chat_tool",
+            timeout_s=5, retry=0,
+        ),
+        CapabilityManifest(
+            name="grill-me", kind="skill", version="1.0",
+            description="按设计树逐轮追问，直到边界条件全部明确",
+            permissions=[], enabled=True,
+            executor_binding="prompt_only", timeout_s=1, retry=0,
+        ),
+    ]
+}
+
+
+@dataclass
+class ToolInvocation:
+    name: str
+    version: str
+    output: str
+    error: str = ""
+    duration_ms: int = 0
+    request_id: str = ""
+    invocation_id: str = ""
+
+
+def iter_manifests(kind: str = "") -> list[CapabilityManifest]:
+    return [m for m in MANIFESTS.values() if not kind or m.kind == kind]
+
+
+def list_manifests(kind: str = "") -> list[dict]:
+    return [m.model_dump() for m in iter_manifests(kind)]
+
+
+def get_manifest(name: str, kind: str = "") -> CapabilityManifest | None:
+    m = MANIFESTS.get(str(name or "").strip())
+    if m is None:
+        return None
+    return m if not kind or m.kind == kind else None
+
+
+def validate_declared(tools: list[str], skills: list[str]) -> list[str]:
+    """返回非法配置引用；未知或 disabled manifest 都视为错误。"""
+    errors: list[str] = []
+    for kind, names in (("tool", tools or []), ("skill", skills or [])):
+        for name in names:
+            m = get_manifest(name, kind)
+            if m is None:
+                errors.append(f"未登记的 {kind}: {name}")
+            elif not m.enabled:
+                errors.append(f"已禁用的 {kind}: {name}")
+    return errors
+
+
+def capability_prompt(tools: list[str], skills: list[str]) -> str:
+    parts: list[str] = []
+    for kind, names in (("tool", tools or []), ("skill", skills or [])):
+        enabled = [get_manifest(n, kind) for n in names]
+        enabled = [m for m in enabled if m and m.enabled]
+        if not enabled:
+            continue
+        parts.append(f"【已配置{kind.upper()}】" + "；".join(
+            f"{m.name}@{m.version}：{m.description}" for m in enabled
+        ))
+    return "\n".join(parts)
+
+
+async def invoke_tool(
+    name: str,
+    arguments: dict | None,
+    *,
+    agent_id: str,
+    declared_tools: list[str],
+    mode: str = "live",
+    event_id: str = "",
+    run_id: str = "",
+    actor_ref: str = "",
+    request_id: str = "",
+    session=None,
+) -> ToolInvocation:
+    """受控调用工具：guard 校验 → 超时/重试 → 工具级审计。"""
+    from app.contracts import get_permission_provider
+    from app.repositories import chat_repo
+    from tools.chat_tools import dispatch_chat_tool
+
+    manifest = get_manifest(name, "tool")
+    invocation_id = uuid.uuid4().hex[:12]
+    started = time.monotonic()
+    if manifest is None:
+        return ToolInvocation(
+            name=str(name or ""), version="", output="", error=f"未登记的工具: {name}",
+            request_id=request_id, invocation_id=invocation_id,
+        )
+    verdict = get_permission_provider().check_capability(manifest, declared_tools, mode=mode)
+    if not verdict.allowed:
+        return ToolInvocation(
+            name=manifest.name, version=manifest.version, output="",
+            error=verdict.reason, request_id=request_id, invocation_id=invocation_id,
+        )
+    if mode != "live":
+        output = f"[dry_run] {manifest.name}@{manifest.version} 未出域，参数: {arguments or {}}"
+        error = ""
+    else:
+        output, error = "", ""
+        for attempt in range(manifest.retry + 1):
+            try:
+                output = await asyncio.wait_for(
+                    asyncio.to_thread(dispatch_chat_tool, manifest.name, arguments or {}),
+                    timeout=manifest.timeout_s,
+                )
+                error = ""
+                break
+            except asyncio.TimeoutError:
+                error = f"timeout:{manifest.timeout_s}s"
+            except Exception as exc:  # noqa: BLE001 - 工具失败降级不中断主流程
+                error = f"{type(exc).__name__}: {exc}"
+            if attempt < manifest.retry:
+                await asyncio.sleep(0)
+    duration_ms = int((time.monotonic() - started) * 1000)
+    metrics.inc("tool.call_total")
+    metrics.observe("tool.call_duration_ms", duration_ms / 1000)
+    if error:
+        metrics.inc("tool.call_failed")
+    result = ToolInvocation(
+        name=manifest.name, version=manifest.version, output=output,
+        error=error, duration_ms=duration_ms,
+        request_id=request_id, invocation_id=invocation_id,
+    )
+    if session is not None:
+        await chat_repo.insert_tool_call_audit(
+            session, event_id=event_id, run_id=run_id, agent_id=agent_id,
+            tool_name=manifest.name, version=manifest.version,
+            request_id=request_id, actor_ref=actor_ref,
+            invocation_id=invocation_id, status="failed" if error else "succeeded",
+            duration_ms=duration_ms, error=error,
+        )
+    return result

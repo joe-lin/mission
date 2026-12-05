@@ -396,13 +396,13 @@ var STAGES = [
   {n:1,key:'submit',    label:'提交议题', sub:'定义目标与约束'},
   {n:2,key:'deliberate',label:'专家议事', sub:'多角色讨论收敛'},
   {n:3,key:'plan',      label:'计划确认', sub:'结论编译为契约'},
-  {n:4,key:'execute',   label:'编排执行', sub:'主 Agent 派发追踪'},
+  {n:4,key:'execute',   label:'编排执行', sub:'Mission 派发追踪'},
   {n:5,key:'deliver',   label:'结果交付', sub:'汇总与验收'}
 ];
 var DISCUSSION = [
   {who:'pm',    at:'09:02', stance:'support', text:'目标拆成五块并行推进：竞品、合规、原型、埋点、落地页。先定义每块的「完成」长什么样，再谈排期。'},
   {who:'legal', at:'09:05', stance:'cond',    text:'落地页发布属于外部副作用，必须在计划里单列权限级别，执行前由用户授权，不能由 Agent 自行触发。'},
-  {who:'eng',   at:'09:09', stance:'against', text:'原型与埋点都依赖竞品结论，不能纯并行。计划里要显式声明依赖，否则主 Agent 派发顺序会错。'},
+  {who:'eng',   at:'09:09', stance:'against', text:'原型与埋点都依赖竞品结论，不能纯并行。计划里要显式声明依赖，否则Mission 派发顺序会错。'},
   {who:'review',at:'09:12', stance:'close',   text:'收敛：五条计划项，声明依赖与验收标准；发布动作设为人工审批；失败项按重试 / 改派 / 转人工三级处置。'}
 ];
 var CONSENSUS = '以「智能需求解析与选品助手」为主架构，上线前并行完成竞品调研、合规红线、MVP 原型、埋点方案与落地页文案；带依赖的任务串行，外部发布动作须人工授权。';
@@ -414,13 +414,13 @@ var PLAN_SEED = [
   {id:'P5', title:'落地页文案与发布',       type:'content',   deps:['P3'], dod:'文案过审且发布链接可访问',               level:'external', agent:'content',  parallel:false, fail:'转人工'}
 ];
 var EXEC_STEPS = [
-  {log:'主 Agent 已按能力注册表路由 5 项任务，3 项并行启动', kind:'info',
+  {log:'Mission 已按能力注册表路由 5 项任务，3 项并行启动', kind:'info',
    upd:[['P1','running',25],['P2','running',22],['P3','queued',0],['P4','queued',0],['P5','queued',0]]},
   {log:'研究子 Agent 返回竞品对比矩阵（3 家 · 来源已分级）', kind:'ok',
    upd:[['P1','done',100]]},
   {log:'工程子 Agent 报告：缺少商品库凭证，P3 阻塞', kind:'warn',
    upd:[['P3','blocked',18]]},
-  {log:'主 Agent 按失败策略自动重试 P3；P1 依赖满足，P4 启动', kind:'info',
+  {log:'Mission 按失败策略自动重试 P3；P1 依赖满足，P4 启动', kind:'info',
    upd:[['P3','running',45],['P4','running',30]]},
   {log:'合规子 Agent 输出红线清单 6 项；P3 冒烟通过', kind:'ok',
    upd:[['P2','done',100],['P3','done',100]]},
@@ -428,7 +428,7 @@ var EXEC_STEPS = [
    upd:[['P5','review',80]]},
   {log:'P4 事件字典就绪；P5 发布完成', kind:'ok',
    upd:[['P4','done',100],['P5','done',100]]},
-  {log:'主 Agent 汇总执行结果，生成目标达成度对照', kind:'info', upd:[]}
+  {log:'Mission 汇总执行结果，生成目标达成度对照', kind:'info', upd:[]}
 ];
 
 /* ============ 状态 ============ */
@@ -490,9 +490,9 @@ function renderTop(){
 var HEADS = {
   1:{kick:'Stage 01 / Intake', h:'提交议题', p:'写清目标与约束，并召集参与议事的角色。约束会随结论一起编译进计划，成为子 Agent 的边界条件。'},
   2:{kick:'Stage 02 / Deliberation', h:'专家议事', p:'角色基于同一议题交叉讨论，主持人收敛出可被编译的决议。讨论过程全程留痕，可回溯到具体论据。'},
-  3:{kick:'Stage 03 / Compilation', h:'计划确认', p:'结论被编译成带契约字段的 Plan List。这是第一道人工闸门——确认后才会派发给主 Agent。', gate:'闸门 1 · 计划确认'},
-  4:{kick:'Stage 04 / Orchestration', h:'编排执行', p:'主 Agent 按任务类型查能力注册表派发，持续回写状态；带外部副作用的动作在此拦截待授权。', gate:'闸门 2 · 副作用审批'},
-  5:{kick:'Stage 05 / Delivery', h:'结果交付', p:'主 Agent 汇总产出物，与原始共识做目标达成度对照；用户验收后议题方可关闭。', gate:'闸门 3 · 验收'}
+  3:{kick:'Stage 03 / Compilation', h:'计划确认', p:'结论被编译成带契约字段的 Plan List。这是第一道人工闸门——确认后才会派发给Mission。', gate:'闸门 1 · 计划确认'},
+  4:{kick:'Stage 04 / Orchestration', h:'编排执行', p:'Mission 按任务类型查能力注册表派发，持续回写状态；带外部副作用的动作在此拦截待授权。', gate:'闸门 2 · 副作用审批'},
+  5:{kick:'Stage 05 / Delivery', h:'结果交付', p:'Mission 汇总产出物，与原始共识做目标达成度对照；用户验收后议题方可关闭。', gate:'闸门 3 · 验收'}
 };
 function renderHead(){
   var h=HEADS[S.stage];
@@ -564,14 +564,14 @@ function stage3(){
   var ext=on.filter(function(p){return p.level==='external';}).length;
   var dep=on.filter(function(p){return p.deps.length;}).length;
   return '<div class="panel"><div class="pbody">'+
-    '<div class="callout">'+icon('shield','ic')+'<span><b>闸门 1 · 计划确认。</b>取消勾选、改派或移除都会改变派发结果。确认后主 Agent 才接收计划，此前一切操作都不产生外部动作。</span></div>'+
+    '<div class="callout">'+icon('shield','ic')+'<span><b>闸门 1 · 计划确认。</b>取消勾选、改派或移除都会改变派发结果。确认后Mission 才接收计划，此前一切操作都不产生外部动作。</span></div>'+
     '<div class="sec-t">Plan List · 计划契约</div>'+
     ps.map(planRow).join('')+
     '<button class="btn btn-ghost btn-sm" data-act="add-plan" style="margin-top:2px">'+icon('plus')+' 增加计划项</button>'+
     '<div class="stat-row"><span><b>'+on.length+'</b> 项任务</span><span><b>'+Object.keys(types).length+'</b> 类任务类型</span>'+
       '<span><b>'+dep+'</b> 项带依赖</span><span><b>'+ext+'</b> 项需人工授权</span></div>'+
     '<div class="actions"><span class="hint">派发理由会写入事件流，可回溯</span><span class="spacer"></span>'+
-      '<button class="btn btn-primary" data-act="confirm" '+(on.length<1?'disabled':'')+'>确认计划并派发给主 Agent '+icon('arrow')+'</button></div>'+
+      '<button class="btn btn-primary" data-act="confirm" '+(on.length<1?'disabled':'')+'>确认计划并派发给Mission '+icon('arrow')+'</button></div>'+
   '</div></div>';
 }
 
@@ -582,7 +582,7 @@ function taskRow(p){
   var note=st.note||'—';
   var fixes='';
   if(st.status==='blocked'||st.status==='escalated'){
-    fixes='<div class="fixes"><span class="hint" style="margin-right:auto">主 Agent 已挂起该任务，等待处置：</span>'+
+    fixes='<div class="fixes"><span class="hint" style="margin-right:auto">Mission 已挂起该任务，等待处置：</span>'+
       '<button class="btn btn-ghost btn-sm" data-act="retry" data-id="'+p.id+'">'+icon('refresh')+' 重试</button>'+
       '<button class="btn btn-ghost btn-sm" data-act="reassign" data-id="'+p.id+'">改派子 Agent</button>'+
       '<button class="btn btn-ghost btn-sm" data-act="escalate" data-id="'+p.id+'">转人工</button></div>';
@@ -599,7 +599,7 @@ function stage4(){
   var mainNote = S.gateOpen?'等待用户审批外部发布动作':(allSettled()?'执行结果已收敛，可进入交付':(S.execStep===0?'等待派发':'正在编排 '+activePlan().length+' 项任务'));
   var canAdvance = S.execStep<EXEC_STEPS.length && !S.gateOpen && S.stage===4;
   return '<div class="panel"><div class="pbody">'+
-    '<div class="orch"><span class="av">主</span><div class="tx"><div class="t1">主 Agent · Orchestrator</div>'+
+    '<div class="orch"><span class="av">主</span><div class="tx"><div class="t1">Mission · Orchestrator</div>'+
       '<div class="t2">'+esc(mainNote)+' · 按能力注册表路由，状态持续回写</div></div>'+
       '<span class="pct">'+pct+'%</span></div>'+
     '<div class="sec-t">任务执行拓扑 · '+total+' 项 / '+done+' 项已收敛</div>'+
@@ -659,7 +659,7 @@ function renderFleet(){
   var mainState = S.stage<4?'待接收计划':(S.gateOpen?'等待审批':(allSettled()&&S.stage>=4?'汇总完成':'编排执行中'));
   var pulse = (S.stage===4 && !allSettled())?'':' idle';
   el('fleetMain').innerHTML='<div class="fleet-main"><span class="av">主</span><div>'+
-    '<div class="t1">主 Agent</div><div class="t2">'+esc(mainState)+' · 管理 '+taskCount()+' 项任务</div></div>'+
+    '<div class="t1">Mission</div><div class="t2">'+esc(mainState)+' · 管理 '+taskCount()+' 项任务</div></div>'+
     '<span class="pulse'+pulse+'"></span></div>';
   el('fleetAgents').innerHTML=AGENT_ORDER.map(function(k){
     var a=AGENTS[k], own=activePlan().filter(function(p){return p.agent===k;});
@@ -679,7 +679,7 @@ function renderFleet(){
   el('evtList').innerHTML = S.log.length
     ? S.log.slice().reverse().map(function(e){
         return '<div class="evt '+e.kind+'"><span class="tm">'+esc(e.tm)+'</span><span class="tx">'+esc(e.tx)+'</span></div>';}).join('')
-    : '<div class="evt-empty">暂无事件。提交议题后，主 Agent 的派发与回写会逐条记录在这里。</div>';
+    : '<div class="evt-empty">暂无事件。提交议题后，Mission 的派发与回写会逐条记录在这里。</div>';
 }
 
 /* ============ 渲染入口 ============ */
@@ -710,13 +710,13 @@ function compile(){
 function confirmPlan(){
   var on=activePlan(); if(!on.length){toast('至少保留 1 项任务');return;}
   S.tasks={};
-  on.forEach(function(p){ S.tasks[p.id]={status:'queued',progress:0,note:'等待主 Agent 派发',out:0}; });
+  on.forEach(function(p){ S.tasks[p.id]={status:'queued',progress:0,note:'等待Mission 派发',out:0}; });
   S.execStep=0; S.gateOpen=false; S.gateDone=false;
-  pushLog('ok','闸门 1 通过：用户确认计划，'+on.length+' 项契约已移交主 Agent');
+  pushLog('ok','闸门 1 通过：用户确认计划，'+on.length+' 项契约已移交Mission');
   on.forEach(function(p){
     pushLog('info','路由 '+p.id+'：任务类型「'+TYPES[p.type].label+'」→ 能力注册表匹配 '+AGENTS[p.agent].name+'（'+LEVELS[p.level].label+'）');
   });
-  unlock(4); renderAll(); toast('已派发给主 Agent');
+  unlock(4); renderAll(); toast('已派发给Mission');
 }
 function setTask(id,status,progress,note,out){
   var t=S.tasks[id]; if(!t) return;
@@ -731,7 +731,7 @@ function advance(){
     var p=S.plan.filter(function(x){return x.id===u[0]&&x.on;})[0]; if(!p) return;
     var cur=taskOf(p.id);
     if(cur.status==='escalated'){
-      pushLog('warn',p.id+' 已转人工接管，主 Agent 不再自动推进'); return;
+      pushLog('warn',p.id+' 已转人工接管，Mission 不再自动推进'); return;
     }
     var noteMap={queued:'等待依赖满足',assigned:'已派发，等待启动',running:'执行中',review:'等待用户授权外部动作',
                  done:'验收标准已满足',blocked:'依赖或资源缺失，已挂起'};
@@ -748,7 +748,7 @@ function openGate(){
   var t=p?taskOf('P5'):null;
   el('modal').innerHTML='<div class="mkick">闸门 2 · 副作用审批</div>'+
     '<h3 id="modalTitle">内容子 Agent 请求执行「发布落地页」</h3>'+
-    '<p>该动作会向外部产生不可撤销的副作用。按计划契约中的权限级别，必须由用户显式授权后才能执行；主 Agent 不会自行放行。</p>'+
+    '<p>该动作会向外部产生不可撤销的副作用。按计划契约中的权限级别，必须由用户显式授权后才能执行；Mission 不会自行放行。</p>'+
     '<div class="impact"><div class="r"><span>任务</span><span>'+esc(p?p.title:'落地页文案与发布')+'</span></div>'+
       '<div class="r"><span>权限级别</span><span>'+esc(LEVELS.external.label)+' · '+esc(LEVELS.external.desc)+'</span></div>'+
       '<div class="r"><span>影响范围</span><span>对外发布页面，可被公开访问</span></div>'+
@@ -769,14 +769,14 @@ function approve(){
 function reject(){
   closeGate();
   setTask('P5','escalated',80,'用户拒绝授权，已转人工',0);
-  pushLog('warn','闸门 2 拒绝：P5 转人工接管，主 Agent 不再自动推进');
+  pushLog('warn','闸门 2 拒绝：P5 转人工接管，Mission 不再自动推进');
   if(S.auto){ clearTimeout(S._autoT); S.autoRunning=false; S.autoPausedByGate=false;
     pushLog('warn','自动运行已终止：后续环节需人工推进'); }
   renderAll(); toast('已拒绝，可在任务卡上重试 / 改派 / 转人工');
 }
 function fixTask(id,mode){
   var t=S.tasks[id]; if(!t) return;
-  if(mode==='retry'){ setTask(id,'running',Math.max(t.progress,20),'按失败策略重试中'); pushLog('info','主 Agent 已重试 '+id); }
+  if(mode==='retry'){ setTask(id,'running',Math.max(t.progress,20),'按失败策略重试中'); pushLog('info','Mission 已重试 '+id); }
   if(mode==='reassign'){
     var p=S.plan.filter(function(x){return x.id===id;})[0]; if(!p) return;
     var order=AGENT_ORDER, i=order.indexOf(p.agent), next=order[(i+1)%order.length];
@@ -788,7 +788,7 @@ function fixTask(id,mode){
 }
 function toDeliver(){
   if(!allSettled()){toast('仍有任务未收敛，请先处置');return;}
-  pushLog('ok','主 Agent 汇总完成，结果已同步用户，等待验收');
+  pushLog('ok','Mission 汇总完成，结果已同步用户，等待验收');
   unlock(5); renderAll(); toast('结果已交付');
 }
 function verify(){

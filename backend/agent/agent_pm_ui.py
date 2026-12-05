@@ -110,7 +110,7 @@ for _ag in (pm, ui, finalizer):
 
 
 # 需求可作为命令行参数传入：python agent_prd_design.py "你的需求..."
-requirement = sys.argv[1] if len(sys.argv) > 1 else "需求：小程序okr"
+requirement = sys.argv[1] if len(sys.argv) > 1 else "需求：图书带货"
 
 # verbose=True：框架把每一步（含 Discussion 的每一轮发言）实时打印到终端；
 # 不加则所有中间内容只在跑完后经 result 拿到。stream=True 为默认（逐 token 流式）。

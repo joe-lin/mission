@@ -1,0 +1,760 @@
+"""对话链路审计读取（只读；写入统一走 audit_repo.insert_audit）。
+
+不新增表：会话消息、两轮确认、plan.md 版本全部从既有 audit_log 派生。
+"""
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from models.audit_log import AuditLog
+
+_CHAT_ACTIONS = ("chat_turn", "intake_brief")
+_CONFIRM_ACTIONS = (
+    "intake_confirmed", "intake_reopened",
+    "deliberation_confirmed", "deliberation_rejected",
+    "deliberation_summary",
+)
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def payload(row: AuditLog) -> dict:
+    raw = row.after_json
+    if isinstance(raw, dict):
+        return raw
+    try:
+        value = json.loads(raw or "{}")
+    except (ValueError, TypeError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+async def latest_global_memory(session: AsyncSession) -> AuditLog | None:
+    """读取最新一条全局记忆（event_id=NULL 的 append-only 配置行）。"""
+    stmt = (
+        select(AuditLog)
+        .where(
+            AuditLog.event_id.is_(None),
+            AuditLog.target_type == "app_config",
+            AuditLog.action == "global_memory",
+        )
+        .order_by(AuditLog.id.desc())
+        .limit(1)
+    )
+    return (await session.execute(stmt)).scalars().first()
+
+
+async def insert_global_memory(
+    session: AsyncSession,
+    text: str,
+    *,
+    version: int,
+    entries: list | None = None,
+    index: str = "",
+    actor_ref: str = "",
+    request_id: str = "",
+) -> AuditLog:
+    """追加一条全局记忆配置行；只 INSERT，不改历史（后行覆盖前行）。
+
+    entries 为分层条目（可选）；index 为 dreaming 生成的轻量索引；老格式只写 text。
+    """
+    from app.repositories import audit_repo
+
+    after = {"text": text, "version": version, "at": _now()}
+    if entries is not None:
+        after["entries"] = entries
+    if index:
+        after["index"] = index
+    return await audit_repo.insert_audit(session, {
+        "event_id": None,
+        "action": "global_memory",
+        "target_type": "app_config",
+        "target_id": "global_memory",
+        "occurred_at": _now(),
+        "before_json": json.dumps({}, ensure_ascii=False),
+        "after_json": json.dumps(after, ensure_ascii=False),
+        "actor_ref": actor_ref,
+        "request_id": request_id,
+    })
+
+
+async def latest_workflow(session: AsyncSession, workflow_id: str) -> AuditLog | None:
+    """读取工作流最新投影（append-only 配置行，后行覆盖前行）。
+
+    最新一行是 workflow_deleted 时返回 None（已删除）。
+    """
+    stmt = (
+        select(AuditLog)
+        .where(
+            AuditLog.event_id.is_(None),
+            AuditLog.target_type == "workflow",
+            AuditLog.action.in_(["workflow_definition", "workflow_deleted"]),
+            AuditLog.target_id == workflow_id,
+        )
+        .order_by(AuditLog.id.desc())
+        .limit(1)
+    )
+    row = (await session.execute(stmt)).scalars().first()
+    return None if row is not None and row.action == "workflow_deleted" else row
+
+
+async def list_workflow_versions(session: AsyncSession, workflow_id: str) -> list[dict]:
+    """列出某工作流的所有定义版本（append-only 快照按 version 去重取最新）。"""
+    stmt = (
+        select(AuditLog)
+        .where(
+            AuditLog.event_id.is_(None),
+            AuditLog.target_type == "workflow",
+            AuditLog.action == "workflow_definition",
+            AuditLog.target_id == workflow_id,
+        )
+        .order_by(AuditLog.id)
+    )
+    rows = (await session.execute(stmt)).scalars().all()
+    by_version: dict[int, dict] = {}
+    for row in rows:
+        data = payload(row)
+        definition = data.get("definition") or {}
+        try:
+            version = int(definition.get("version") or 0)
+        except (TypeError, ValueError):
+            version = 0
+        if version <= 0:
+            continue
+        by_version[version] = {
+            "workflow_id": workflow_id,
+            "version": version,
+            "name": str(definition.get("name") or workflow_id),
+            "definition": definition,
+            "updated_at": str(data.get("at") or row.occurred_at or ""),
+        }
+    return [by_version[v] for v in sorted(by_version, reverse=True)]
+
+
+async def get_workflow_version(
+    session: AsyncSession, workflow_id: str, version: int
+) -> dict | None:
+    """读取指定版本定义；不存在返回 None。"""
+    for item in await list_workflow_versions(session, workflow_id):
+        if item["version"] == version:
+            return item
+    return None
+
+
+async def list_workflows(session: AsyncSession) -> list[AuditLog]:
+    """列出所有未删除工作流的最新定义（每个 workflow_id 取最新一行；deleted 为 tombstone）。"""
+    stmt = (
+        select(AuditLog)
+        .where(
+            AuditLog.event_id.is_(None),
+            AuditLog.target_type == "workflow",
+            AuditLog.action.in_(["workflow_definition", "workflow_deleted"]),
+        )
+        .order_by(AuditLog.id)
+    )
+    rows = (await session.execute(stmt)).scalars().all()
+    latest: dict[str, AuditLog] = {}
+    for row in rows:
+        wid = str(payload(row).get("workflow_id") or row.target_id or "")
+        latest[wid] = row  # 后行覆盖前行
+    return [row for row in latest.values() if row.action == "workflow_definition"]
+
+
+async def insert_workflow_deleted(
+    session: AsyncSession, workflow_id: str, *, actor_ref: str = "", request_id: str = ""
+) -> AuditLog:
+    """追加删除 tombstone（不物理删历史，audit_log 保持 append-only）。"""
+    from app.repositories import audit_repo
+
+    return await audit_repo.insert_audit(session, {
+        "event_id": None,
+        "action": "workflow_deleted",
+        "target_type": "workflow",
+        "target_id": workflow_id,
+        "occurred_at": _now(),
+        "before_json": json.dumps({}, ensure_ascii=False),
+        "after_json": json.dumps(
+            {"workflow_id": workflow_id, "deleted": True, "at": _now()}, ensure_ascii=False
+        ),
+        "actor_ref": actor_ref,
+        "request_id": request_id,
+    })
+
+
+async def insert_workflow(
+    session: AsyncSession,
+    workflow_id: str,
+    definition: dict,
+    *,
+    actor_ref: str = "",
+    request_id: str = "",
+) -> AuditLog:
+    """追加一条工作流定义快照；只 INSERT，不改历史。"""
+    from app.repositories import audit_repo
+
+    return await audit_repo.insert_audit(session, {
+        "event_id": None,
+        "action": "workflow_definition",
+        "target_type": "workflow",
+        "target_id": workflow_id,
+        "occurred_at": _now(),
+        "before_json": json.dumps({}, ensure_ascii=False),
+        "after_json": json.dumps(
+            {"workflow_id": workflow_id, "definition": definition, "at": _now()},
+            ensure_ascii=False,
+        ),
+        "actor_ref": actor_ref,
+        "request_id": request_id,
+    })
+
+
+async def latest_workflow_run(session: AsyncSession, run_id: str) -> AuditLog | None:
+    """读取某次运行的最新状态投影。"""
+    stmt = (
+        select(AuditLog)
+        .where(
+            AuditLog.target_type == "workflow_run",
+            AuditLog.action == "workflow_run_state",
+            AuditLog.target_id == run_id,
+        )
+        .order_by(AuditLog.id.desc())
+        .limit(1)
+    )
+    return (await session.execute(stmt)).scalars().first()
+
+
+async def list_workflow_runs(
+    session: AsyncSession, workflow_id: str, workflow_version: int | None = None
+) -> list[AuditLog]:
+    """列出某工作流（可选指定版本）的运行投影，每条 run 取最新一行。"""
+    stmt = (
+        select(AuditLog)
+        .where(
+            AuditLog.target_type == "workflow_run",
+            AuditLog.action == "workflow_run_state",
+        )
+        .order_by(AuditLog.id)
+    )
+    rows = (await session.execute(stmt)).scalars().all()
+    seen: dict[str, AuditLog] = {}
+    for row in rows:
+        data = payload(row)
+        if data.get("workflow_id") != workflow_id:
+            continue
+        if workflow_version is not None:
+            state = data.get("state") or {}
+            if state.get("workflow_version") != workflow_version:
+                continue
+        seen[str(data.get("run_id") or row.target_id or "")] = row
+    return list(seen.values())
+
+
+async def insert_workflow_run(
+    session: AsyncSession,
+    run_id: str,
+    workflow_id: str,
+    state: dict,
+    *,
+    event_id: str | None = None,
+    session_id: str = "",
+    actor_ref: str = "",
+    request_id: str = "",
+) -> AuditLog:
+    """追加一条运行状态快照；只 INSERT，不改历史。"""
+    from app.repositories import audit_repo
+
+    sid = str(session_id or state.get("session_id") or "") if isinstance(state, dict) else str(session_id or "")
+    return await audit_repo.insert_audit(session, {
+        "event_id": event_id,
+        "action": "workflow_run_state",
+        "target_type": "workflow_run",
+        "target_id": run_id,
+        "occurred_at": _now(),
+        "before_json": json.dumps({}, ensure_ascii=False),
+        "after_json": json.dumps(
+            {"run_id": run_id, "workflow_id": workflow_id, "state": state,
+             "session_id": sid, "at": _now()},
+            ensure_ascii=False,
+        ),
+        "actor_ref": actor_ref,
+        "request_id": request_id,
+    })
+
+
+async def latest_catalog_snapshot(session: AsyncSession, kind: str) -> AuditLog | None:
+    """读取目录快照（custom_agent / custom_team）：app_config 最新一条全量列表。"""
+    stmt = (
+        select(AuditLog)
+        .where(
+            AuditLog.event_id.is_(None),
+            AuditLog.target_type == "app_config",
+            AuditLog.action == "catalog_snapshot",
+            AuditLog.target_id == kind,
+        )
+        .order_by(AuditLog.id.desc())
+        .limit(1)
+    )
+    return (await session.execute(stmt)).scalars().first()
+
+
+async def insert_catalog_snapshot(
+    session: AsyncSession,
+    kind: str,
+    items: list,
+    *,
+    actor_ref: str = "",
+    request_id: str = "",
+) -> AuditLog:
+    """追加一条目录快照（全量 items + 版本号）；只 INSERT，不改历史。"""
+    from app.repositories import audit_repo
+
+    return await audit_repo.insert_audit(session, {
+        "event_id": None,
+        "action": "catalog_snapshot",
+        "target_type": "app_config",
+        "target_id": kind,
+        "occurred_at": _now(),
+        "before_json": json.dumps({}, ensure_ascii=False),
+        "after_json": json.dumps(
+            {"items": items, "version": len(items), "at": _now()}, ensure_ascii=False
+        ),
+        "actor_ref": actor_ref,
+        "request_id": request_id,
+    })
+
+
+async def claim_grant(
+    session: AsyncSession,
+    event_id: str,
+    ref: str,
+    target_type: str,
+    claim_key: str,
+    *,
+    actor_ref: str = "",
+    request_id: str = "",
+) -> bool:
+    """原子占用票据：命中同 claim_key 幂等成功，否则追加唯一 claimed 行。
+
+    依赖现有 SQLite 单进程 WAL 与 append-only audit_log；重复占用先查后写，
+    写入后立即 commit，使第二个并发 run 在校验阶段即可看到 claimed 行。
+    """
+    from app.repositories import audit_repo
+
+    rows = (await session.execute(
+        select(AuditLog).where(
+            AuditLog.event_id == event_id,
+            AuditLog.target_type == target_type,
+            AuditLog.target_id == ref,
+            AuditLog.action == f"{target_type}_claimed",
+        ).order_by(AuditLog.id)
+    )).scalars().all()
+    for row in rows:
+        if payload(row).get("claim_key") == claim_key:
+            return True
+    await audit_repo.insert_audit(session, {
+        "event_id": event_id,
+        "action": f"{target_type}_claimed",
+        "target_type": target_type,
+        "target_id": ref,
+        "occurred_at": _now(),
+        "before_json": json.dumps({}, ensure_ascii=False),
+        "after_json": json.dumps({
+            "claim_key": claim_key, "at": _now()
+        }, ensure_ascii=False),
+        "actor_ref": actor_ref,
+        "request_id": request_id,
+    })
+    await session.commit()
+    return True
+
+
+async def insert_workflow_decision_receipt(
+    session: AsyncSession,
+    run_id: str,
+    workflow_id: str,
+    receipt: dict,
+    *,
+    event_id: str | None = None,
+    actor_ref: str = "",
+    request_id: str = "",
+) -> AuditLog:
+    """追加结构化人工审批回执；与运行状态快照分离，便于审计检索。"""
+    from app.repositories import audit_repo
+
+    row = await audit_repo.insert_audit(session, {
+        "event_id": event_id,
+        "action": "workflow_gate_decision",
+        "target_type": "workflow_run",
+        "target_id": run_id,
+        "occurred_at": _now(),
+        "before_json": json.dumps({"workflow_id": workflow_id}, ensure_ascii=False),
+        "after_json": json.dumps(receipt, ensure_ascii=False),
+        "actor_ref": actor_ref,
+        "request_id": request_id,
+    })
+    await session.commit()
+    return row
+
+
+async def save_artifact(
+    session: AsyncSession, *, artifact_id: str, run_id: str, node_id: str,
+    name: str, content: str, mime: str = "text/markdown", version: int = 1,
+    sha256: str = "", actor_ref: str = "", request_id: str = "",
+) -> dict:
+    """追加工作流制品快照（零新增表）；同一 artifact_id 可重复引用，sha256 不变。"""
+    from app.repositories import audit_repo
+
+    record = {
+        "artifact_id": artifact_id, "run_id": run_id, "node_id": node_id,
+        "name": name, "mime": mime, "version": version,
+        "sha256": sha256, "content": content, "at": _now(),
+    }
+    await audit_repo.insert_audit(session, {
+        "event_id": None,
+        "action": "workflow_artifact",
+        "target_type": "workflow_artifact",
+        "target_id": artifact_id,
+        "occurred_at": _now(),
+        "before_json": json.dumps({"run_id": run_id, "node_id": node_id}, ensure_ascii=False),
+        "after_json": json.dumps(record, ensure_ascii=False),
+        "actor_ref": actor_ref,
+        "request_id": request_id,
+    })
+    await session.commit()
+    return record
+
+
+async def get_artifact(session: AsyncSession, artifact_id: str) -> dict | None:
+    row = (await session.execute(
+        select(AuditLog).where(
+            AuditLog.target_type == "workflow_artifact",
+            AuditLog.target_id == artifact_id,
+            AuditLog.action == "workflow_artifact",
+        ).order_by(AuditLog.id.desc()).limit(1)
+    )).scalars().first()
+    return payload(row) if row else None
+
+
+async def list_artifacts(session: AsyncSession, run_id: str = "") -> list[dict]:
+    rows = (await session.execute(
+        select(AuditLog).where(
+            AuditLog.target_type == "workflow_artifact",
+            AuditLog.action == "workflow_artifact",
+        ).order_by(AuditLog.id)
+    )).scalars().all()
+    items = [payload(r) for r in rows]
+    return [i for i in items if not run_id or i.get("run_id") == run_id]
+
+
+async def insert_tool_call_audit(
+    session: AsyncSession,
+    *,
+    event_id: str | None,
+    run_id: str,
+    agent_id: str,
+    tool_name: str,
+    version: str,
+    request_id: str,
+    actor_ref: str = "",
+    invocation_id: str = "",
+    status: str = "succeeded",
+    duration_ms: int = 0,
+    error: str = "",
+) -> AuditLog:
+    """追加工具级审计：任意调用可追溯 agent_id + tool_name + version + request_id。"""
+    from app.repositories import audit_repo
+
+    return await audit_repo.insert_audit(session, {
+        "event_id": event_id,
+        "action": "agent_tool_call",
+        "target_type": "agent_tool_call",
+        "target_id": invocation_id or tool_name,
+        "occurred_at": _now(),
+        "before_json": json.dumps({"run_id": run_id, "agent_id": agent_id}, ensure_ascii=False),
+        "after_json": json.dumps({
+            "agent_id": agent_id, "tool_name": tool_name, "version": version,
+            "request_id": request_id, "invocation_id": invocation_id,
+            "status": status, "duration_ms": duration_ms, "error": error, "at": _now(),
+        }, ensure_ascii=False),
+        "actor_ref": actor_ref,
+        "request_id": request_id,
+    })
+
+
+async def get_idempotency(
+    session: AsyncSession, scope: str, key: str,
+) -> dict | None:
+    """读取幂等结果快照；scope + key 唯一标识一次业务调用。"""
+    if not key:
+        return None
+    row = (await session.execute(
+        select(AuditLog).where(
+            AuditLog.target_type == "idempotency",
+            AuditLog.target_id == f"{scope}:{key}",
+            AuditLog.action == "idempotency_result",
+        ).order_by(AuditLog.id.desc()).limit(1)
+    )).scalars().first()
+    if row is None:
+        return None
+    return payload(row)
+
+
+async def save_idempotency(
+    session: AsyncSession, scope: str, key: str, result: dict,
+    *, actor_ref: str = "", request_id: str = "",
+) -> None:
+    """追加幂等结果快照（只 INSERT）；同 scope+key 重放直接返回旧结果。"""
+    from app.repositories import audit_repo
+
+    if not key:
+        return
+    await audit_repo.insert_audit(session, {
+        "event_id": None,
+        "action": "idempotency_result",
+        "target_type": "idempotency",
+        "target_id": f"{scope}:{key}",
+        "occurred_at": _now(),
+        "before_json": json.dumps({}, ensure_ascii=False),
+        "after_json": json.dumps({
+            "scope": scope, "key": key, "result": result, "at": _now()
+        }, ensure_ascii=False),
+        "actor_ref": actor_ref,
+        "request_id": request_id,
+    })
+    await session.commit()
+
+
+async def insert_chat_audit(
+    session: AsyncSession,
+    event_id: str,
+    action: str,
+    data: dict,
+    *,
+    target_type: str = "mission_chat",
+    actor_ref: str = "",
+    request_id: str = "",
+) -> AuditLog:
+    """统一追加审计行；只 INSERT，不改历史。"""
+    from app.repositories import audit_repo
+
+    return await audit_repo.insert_audit(session, {
+        "event_id": event_id,
+        "action": action,
+        "target_type": target_type,
+        "target_id": str(data.get("target_id") or ""),
+        "occurred_at": data.get("at") or _now(),
+        "before_json": json.dumps(data.get("before") or {}, ensure_ascii=False),
+        "after_json": json.dumps(data.get("after") or {}, ensure_ascii=False),
+        "actor_ref": actor_ref,
+        "request_id": request_id,
+    })
+
+
+# ---------------------------------------------------------------------------
+# Plan A · L1 事实底座 / 水位 / 指令配置（零新增表：全部复用 audit_log app_config）
+# ---------------------------------------------------------------------------
+
+_DREAMING_SOURCE_ACTIONS = ("chat_turn", "group_chat_turn")
+
+
+async def list_dreaming_source_rows(
+    session: AsyncSession, *, since_id: int = 0, limit: int = 200
+) -> list[dict]:
+    """按 audit id 升序读取 L1 会话记录（单聊 + 群聊），供 Dreaming 增量抽取。
+
+    只读、零新增表；返回项带 audit_id 供 source_audit_id 与水位推进。
+    空正文行过滤掉，避免把图片占位消息当成事实素材。
+    """
+    since = int(since_id or 0)
+    cap = max(1, min(int(limit or 200), 1000))
+    if since > 0:
+        # 增量：从水位之后按 id 升序取最早的 cap 条，逐批推进。
+        stmt = (
+            select(AuditLog)
+            .where(AuditLog.action.in_(_DREAMING_SOURCE_ACTIONS), AuditLog.id > since)
+            .order_by(AuditLog.id)
+            .limit(cap)
+        )
+    else:
+        # 冷启动（无水位）：取最新的 cap 条，避免历史旧议题占满预算。
+        # 查出后按 id 升序返回，保留对话时序供 LLM 理解上下文。
+        stmt = (
+            select(AuditLog)
+            .where(AuditLog.action.in_(_DREAMING_SOURCE_ACTIONS))
+            .order_by(AuditLog.id.desc())
+            .limit(cap)
+        )
+    rows = list((await session.execute(stmt)).scalars().all())
+    if since == 0:
+        rows.reverse()
+    out: list[dict] = []
+    for row in rows:
+        wrapper = payload(row)
+        # insert_chat_audit 把正文放在 after 键；老格式直接平铺。两种都兼容。
+        data = wrapper.get("after") if isinstance(wrapper.get("after"), dict) else wrapper
+        text = str(data.get("text") or "").strip()
+        if not text:
+            continue
+        out.append({
+            "audit_id": int(row.id),
+            "action": str(row.action),
+            "role": str(data.get("role") or ""),
+            "agent_id": str(data.get("agent_id") or ""),
+            "text": text,
+            "at": str(data.get("at") or row.occurred_at or ""),
+            "session_id": str(data.get("session_id") or ""),
+        })
+    return out
+
+
+async def latest_app_config(session: AsyncSession, target_id: str) -> AuditLog | None:
+    """读取最新一条 app_config 行（按 target_id 区分用途），零新增表。"""
+    stmt = (
+        select(AuditLog)
+        .where(
+            AuditLog.event_id.is_(None),
+            AuditLog.target_type == "app_config",
+            AuditLog.target_id == target_id,
+        )
+        .order_by(AuditLog.id.desc())
+        .limit(1)
+    )
+    return (await session.execute(stmt)).scalars().first()
+
+
+async def insert_app_config(
+    session: AsyncSession, target_id: str, data: dict, *,
+    actor_ref: str = "", request_id: str = "",
+) -> AuditLog:
+    """追加一条 app_config 配置行；只 INSERT，不改历史（后行覆盖前行）。"""
+    from app.repositories import audit_repo
+
+    return await audit_repo.insert_audit(session, {
+        "event_id": None,
+        "action": data.get("action") or "app_config",
+        "target_type": "app_config",
+        "target_id": target_id,
+        "occurred_at": _now(),
+        "before_json": json.dumps({}, ensure_ascii=False),
+        "after_json": json.dumps(data, ensure_ascii=False),
+        "actor_ref": actor_ref,
+        "request_id": request_id,
+    })
+
+
+async def get_dreaming_watermark(session: AsyncSession) -> int:
+    """Dreaming 已处理的最后一条会话 audit id；缺省 0。"""
+    row = await latest_app_config(session, "memory_dreaming_watermark")
+    if row is None:
+        return 0
+    try:
+        return max(0, int(payload(row).get("audit_id") or 0))
+    except (ValueError, TypeError):
+        return 0
+
+
+async def save_dreaming_watermark(
+    session: AsyncSession, audit_id: int, *, actor_ref: str = "", request_id: str = "",
+) -> None:
+    """推进水位（append-only）；调用方须保证抽取成功后才调用。"""
+    await insert_app_config(
+        session, "memory_dreaming_watermark",
+        {"action": "dreaming_state", "audit_id": int(audit_id or 0), "at": _now()},
+        actor_ref=actor_ref, request_id=request_id,
+    )
+    await session.commit()
+
+
+async def get_dreaming_instruction(session: AsyncSession, default: str = "") -> str:
+    """读取可配置 Dreaming 指令；无配置行时返回内置默认指令。"""
+    row = await latest_app_config(session, "dreaming_instruction")
+    if row is None:
+        return default
+    return str(payload(row).get("instruction") or "") or default
+
+
+async def save_dreaming_instruction(
+    session: AsyncSession, instruction: str, *, actor_ref: str = "", request_id: str = "",
+) -> None:
+    """覆盖 Dreaming 指令（append-only 新行），不改历史。"""
+    await insert_app_config(
+        session, "dreaming_instruction",
+        {"action": "memory_config", "instruction": str(instruction or ""), "at": _now()},
+        actor_ref=actor_ref, request_id=request_id,
+    )
+    await session.commit()
+
+
+# ---------------------------------------------------------------------------
+# Plan B Phase 2 · 钉钉 Stream：sessionWebhook 与 allowlist（零新增表，app_config）
+# ---------------------------------------------------------------------------
+
+async def get_dingtalk_session_webhooks(session: AsyncSession) -> dict[str, str]:
+    """读取钉钉会话 → 一次性回复 webhook 映射（最新配置行覆盖前文）。"""
+    row = await latest_app_config(session, "dingtalk_session_webhooks")
+    if row is None:
+        return {}
+    data = payload(row)
+    raw = data.get("webhooks")
+    if not isinstance(raw, dict):
+        return {}
+    return {str(k): str(v) for k, v in raw.items() if k and v}
+
+
+async def save_dingtalk_session_webhook(
+    session: AsyncSession, chat_id: str, webhook: str, *,
+    actor_ref: str = "", request_id: str = "",
+) -> None:
+    """持久化单条会话 webhook（读最新→合并→append 新行），不改历史。"""
+    if not chat_id or not webhook:
+        return
+    current = await get_dingtalk_session_webhooks(session)
+    current[str(chat_id)] = str(webhook)
+    await insert_app_config(
+        session, "dingtalk_session_webhooks",
+        {"action": "dingtalk_state", "webhooks": current, "at": _now()},
+        actor_ref=actor_ref, request_id=request_id,
+    )
+    await session.commit()
+
+
+async def get_dingtalk_allowlist(session: AsyncSession) -> dict:
+    """读取钉钉 allowlist；无配置行时返回空（由调用方叠加 env 初始值）。"""
+    row = await latest_app_config(session, "dingtalk_stream_allowlist")
+    if row is None:
+        return {"user_ids": [], "allow_all": False, "chat_ids": []}
+    data = payload(row)
+    user_ids = data.get("user_ids")
+    chat_ids = data.get("chat_ids")
+    return {
+        "user_ids": [str(x) for x in user_ids] if isinstance(user_ids, list) else [],
+        "chat_ids": [str(x) for x in chat_ids] if isinstance(chat_ids, list) else [],
+        "allow_all": bool(data.get("allow_all", False)),
+    }
+
+
+async def save_dingtalk_allowlist(
+    session: AsyncSession, *, user_ids: list[str] | None = None,
+    chat_ids: list[str] | None = None, allow_all: bool = False,
+    actor_ref: str = "", request_id: str = "",
+) -> dict:
+    """覆盖钉钉 allowlist（append-only）；空名单 = 拒绝全部。"""
+    data = {
+        "action": "allowlist_config",
+        "user_ids": [str(x) for x in (user_ids or [])],
+        "chat_ids": [str(x) for x in (chat_ids or [])],
+        "allow_all": bool(allow_all),
+        "at": _now(),
+    }
+    await insert_app_config(
+        session, "dingtalk_stream_allowlist", data,
+        actor_ref=actor_ref, request_id=request_id,
+    )
+    await session.commit()
+    return data

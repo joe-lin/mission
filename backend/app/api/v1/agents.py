@@ -1,0 +1,133 @@
+"""智能体目录 / AI 团队目录 / 群聊 @agent 问答（零新增表）。
+
+- 内置角色来自 roles/registry.py，自定义智能体/团队走 audit_log 快照。
+- 群聊问答为无状态单轮：前端带 window，后端注入被 @ 角色人设，回复带 agent 身份。
+"""
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, Request
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from agent.runtime import tool_registry
+from app.core.actor_ref import server_actor_ref
+from app.core.errors import NotFoundError
+from app.core.responses import success
+from app.schemas.agent_catalog import (
+    AgentChatIn, AgentChatOut, AgentConfigIn, CustomAgentIn, CustomTeamIn,
+)
+from app.services import agent_catalog_service, agent_chat_service
+from dependencies import get_session
+
+router = APIRouter(prefix="/agents", tags=["agents"])
+
+
+def _ctx(request: Request) -> tuple[str, str]:
+    return server_actor_ref(request), request.headers.get("x-request-id", "")
+
+
+# ── 智能体目录 ──────────────────────────────────────────────────────────────
+
+@router.get("")
+async def list_agents(session: AsyncSession = Depends(get_session)):
+    out = await agent_catalog_service.list_agents(session)
+    return success(out.model_dump())
+
+
+@router.get("/capabilities")
+async def list_capabilities():
+    """阶段 2：返回工具/技能 manifest，前端配置按 manifest 引用。"""
+    return success({
+        "tools": tool_registry.list_manifests("tool"),
+        "skills": tool_registry.list_manifests("skill"),
+    })
+
+
+@router.post("/custom")
+async def create_agent(
+    body: CustomAgentIn,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+):
+    actor_ref, request_id = _ctx(request)
+    body.actor_ref, body.request_id = actor_ref, request_id
+    out = await agent_catalog_service.create_agent(session, body)
+    return success(out.model_dump())
+
+
+@router.delete("/custom/{agent_id}")
+async def delete_agent(
+    agent_id: str,
+    session: AsyncSession = Depends(get_session),
+):
+    ok = await agent_catalog_service.delete_custom(session, "custom_agent", agent_id)
+    return success({"deleted": ok})
+
+
+@router.get("/{agent_id}/config")
+async def get_agent_config(
+    agent_id: str,
+    session: AsyncSession = Depends(get_session),
+):
+    out = await agent_catalog_service.get_agent_config(session, agent_id)
+    if out is None:
+        raise NotFoundError()
+    return success(out.model_dump())
+
+
+@router.put("/{agent_id}/config")
+async def save_agent_config(
+    agent_id: str,
+    body: AgentConfigIn,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+):
+    actor_ref, request_id = _ctx(request)
+    body.actor_ref, body.request_id = actor_ref, request_id
+    out = await agent_catalog_service.save_agent_config(session, agent_id, body)
+    if out is None:
+        raise NotFoundError()
+    return success(out.model_dump())
+
+
+# ── AI 团队目录 ─────────────────────────────────────────────────────────────
+
+@router.get("/teams")
+async def list_teams(session: AsyncSession = Depends(get_session)):
+    out = await agent_catalog_service.list_teams(session)
+    return success(out.model_dump())
+
+
+@router.post("/teams/custom")
+async def create_team(
+    body: CustomTeamIn,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+):
+    actor_ref, request_id = _ctx(request)
+    body.actor_ref, body.request_id = actor_ref, request_id
+    out = await agent_catalog_service.create_team(session, body)
+    return success(out.model_dump())
+
+
+@router.delete("/teams/custom/{team_id}")
+async def delete_team(
+    team_id: str,
+    session: AsyncSession = Depends(get_session),
+):
+    ok = await agent_catalog_service.delete_custom(session, "custom_team", team_id)
+    return success({"deleted": ok})
+
+
+# ── 群聊 @agent 问答 ────────────────────────────────────────────────────────
+
+@router.post("/chat")
+async def agent_chat(
+    body: AgentChatIn,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+):
+    actor_ref, request_id = _ctx(request)
+    out = await agent_chat_service.chat(
+        session, body, actor_ref=actor_ref, request_id=request_id
+    )
+    return success(out.model_dump())

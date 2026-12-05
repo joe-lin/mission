@@ -1,11 +1,11 @@
-"""真实副作用前后镜像与请求追踪 · ADR-012 · 9.3.4 C 组。
+"""真实副作用前后镜像与请求追踪。
 
-append-only 由应用层保证（B04 不暴露改删 / B09 只 INSERT / B11 断言），
-不建数据库触发器：autogenerate 不覆盖这类 DDL 语句（待拍板项 ⑨）。
+event_id 是逻辑外键（nullable：系统级配置行无事件归属）；
+append-only 由应用层保证，不建数据库触发器。
 """
 from typing import Optional
 
-from sqlalchemy import CheckConstraint, ForeignKey, Index, Integer, Text
+from sqlalchemy import CheckConstraint, Index, Integer, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from . import Base
@@ -15,15 +15,13 @@ from .types import JSONText
 class AuditLog(Base):
     __tablename__ = "audit_log"
     __table_args__ = (
-        Index("ix_audit_log_mission_occurred", "mission_id", "occurred_at"),
+        Index("ix_audit_log_event_occurred", "event_id", "occurred_at"),
         CheckConstraint("version >= 1", name="ck_audit_log_version"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
-    mission_id: Mapped[Optional[int]] = mapped_column(
-        ForeignKey("mission.id", ondelete="RESTRICT"), nullable=True
-    )
+    event_id: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     action: Mapped[str] = mapped_column(Text, nullable=False)
     target_type: Mapped[str] = mapped_column(Text, nullable=False)
     occurred_at: Mapped[str] = mapped_column(Text, nullable=False)

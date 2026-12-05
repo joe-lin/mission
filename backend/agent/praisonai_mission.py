@@ -207,8 +207,8 @@ class MissionFlow:
         return plan
 
     async def step4_execute(self) -> str:
-        """步骤4：编排执行，主 Agent 派发追踪（支持并发子任务）"""
-        print("▶ [Step 4] 主 Agent 派发并追踪执行...")
+        """步骤4：编排执行，Mission 派发追踪（支持并发子任务）"""
+        print("▶ [Step 4] Mission 派发并追踪执行...")
         plan = self.state["plan"]
 
         # 把完整计划交给执行主管，由其内部决定并发/串行策略

@@ -1,119 +1,184 @@
-# Mission Web · 架构方案（arch.md）
+# Mission · 架构方案（arch.md）
 
 | 字段 | 值 |
 |---|---|
-| 文档层级 | 项目级实例（SDD `arch-A` 位置），字段结构按架构约束基线组织 |
-| 条款标记 | `【基线】` = 可复用为组织级架构宪法；`【实例】` = 本需求专属 |
-| 版本 / 状态 | v0.9 · 已通过独立评审（`review-v0.9.md`，2026-11-12，附条件）｜ 2026-11-12 立项授权升版：改写 ADR-012「数据表结构未指定」为已指定、登记 ① fetch 豁免 + ② 精确版本 + ③ 鉴权口径；v1 档 2 与范围不变 |
-| 复杂度档位 | **档 2 · 多文件模块化架构**（规范第 3.1 节四档：单 html / 多文件模块化 / 游戏引擎 / 云原生全栈） |
-| 技术栈锁定来源 | `uni-stockweb`（`/Users/joe/Documents/HBuilderProjects/uni-stockweb`，2026-11-08 架构分析） |
-| 评审依据 | **历次独立评审报告链 `review-v0.1.md` … `review-v0.N.md`（N 随每次评审递增）**；关闭状态以**针对当前版本**（与本文 `版本 / 状态` 字段标注的版本同版）的那一份为判定主体，若该轮报告尚未产出则状态保持「待评审」，**不得沿用上一版报告的结论**；本文不自证；v0.8 登记 v2 后端服务技术架构（第 17 节 / ADR-012），不改 v1 契约与第 12 节验证矩阵 |
-| 上游输入 | `prd.md` v0.8（事实基线含 2.5 白名单例外 / FR-13 / BR-13 / NFR）、`design.md` v0.8（Token / C01–C15 + L01–L10 / 五态 / 附录 A·A.1·B 及 `BROW` / `EXPECT` / 红线）、**`design-A.html` 由 `../../mission.html` 承担**（相对 `docs/`，上溯两级到工作区根；见 design.md 9.1，试点期不复制） |
-| Who decides | Joe（**D1–D4 逐项**、技术栈是否允许调整、试点期代签三角色与 5.2 豁免） |
-| Who designs | UI Designer |
-| Who builds | 前端 Subagent（档 2 中小项目，**单 Agent**、CODE 阶段一次一个原子任务） |
+| 文档层级 | 项目级实例（SDD `arch-A` 位置） |
+| 版本 / 状态 | **v2.0 · 现行架构**（2026-11-28，按 `frontend/` + `backend/` 实际代码重写）｜v0.1–v0.9 为 v1 前端迁移阶段版本，历史评审链见 `review-*.md` / `signoff-*.md` |
+| 复杂度档位 | **档 4 · 全栈**（v2 重评；最小实现：单进程 + SQLite，不引入容器编排 / 消息中间件） |
+| 技术栈事实源 | `frontend/package.json`、`backend/pyproject.toml` |
+| 架构事实源 | `frontend/src/`、`backend/app/`、`backend/agent/`、`backend/models/` |
+| 上游输入 | `prd.md`、`design.md`、`A-PLAN.md`、`ADR-workflow-orchestration.md`、`design-main-agent-chat-orchestration.md`、`signoff-b10-*.md` |
+| Who decides | Joe |
+| Who builds | AI Agent（按原子任务推进） |
 | Who owns | Joe |
 
-> 复用方式：剥离 `【实例】` 条款后，第 2 / 3 / 4 / 7 / 12 节可升级为公司级 `arch-v1.md` 基线。档位一经选定不得在 CODE 阶段隐式升级为档 4。
+> **版本说明**：v2.0 是一次结构性重写，不再把 v2 当作 v1 文档的附注。v1 阶段「单页前端、无后端」的结论已被 v2 取代；仍然有效的 v1 前端约束（Token 单一来源、禁用 `v-html`、零外链、组件分层）保留并合并进本文。
+>
+> **行号引用提示**：本文重写后行号已变化。其他文档中 `arch.md:NNN` 形式的旧行号引用，以章节标题与条款 ID 为准；历史版本可从 git 记录与 `docs/review-*.md` 还原。
 
 ---
 
-## 1. 档位选择
+## 1. 系统定位与边界
 
-| 档 | 适用 | 本项目判定 |
+### 1.1 一句话定位
+
+Mission 是一个**单议题、多角色、受控执行**的决策控制台：用户通过对话或表单向导明确需求，多个角色 Agent 议事形成共识，编译为可执行计划，在 Gate 2 授权后调用真实 Agent / LLM 执行，最后投影出可交付成果。
+
+### 1.2 用户主路径与旁路
+
+| 路径 | 入口 | 说明 |
 |---|---|---|
-| 1 单 .html | Demo / 最简需求 | ❌ 原型已是档 1，迁移目的就是脱离它 |
-| **2 多文件模块化** | **中小项目** | ✅ 单页、无后端、5 阶段状态机、design.md C01–C15 + L01–L10 共 25 个编号（15 个 C 实体 + 10 个 L 容器）/ 21 个 `.vue` 文件、3 个领域模块，规模与复杂度匹配 |
-| 3 游戏引擎 | 交互密集型 | ❌ 无逐帧渲染、无画布 |
-| 4 云原生全栈 | 复杂企业级 | ❌ v1 不接后端、不持久化、不多租户（prd.md Out of Scope 1–5） |
+| 主流程 | `topView='mission'` | 需求访谈 → 专家议事 → 计划确认 → 执行落地 → 结果交付（Stage 01–05） |
+| Mission 对话 | `topView='chat'` | 聊天驱动的全流程编排；含单聊与群聊 |
+| 智能体发现 | `topView='agents'` | Agent 目录、能力、配置、自定义 Agent |
+| AI 团队 | `topView='teams'` | 团队目录与团队对话 |
+| 通用工作流 | `topView='workflow'` | 自研画布；任意 DAG 的定义、运行、审批、重试 |
+| 历史提案 | `topView='history'` | 服务端议题列表、归档、审计轮次回看 |
+| 审核视图 | `topView='review'` | 评审 / 验收相关只读视图 |
 
-若 **D4**（接真实 Agent 执行后端 / LLM 服务）或 D3（多议题归档）获批，需**显式重评档位**并另开 ADR，不得顺手加服务层把档 2 撑成档 4。**D1 只是只读议题模板接口，不触发档位重评**（v0.2 消除定义漂移）。
+### 1.3 范围边界
+
+**在范围内**
+
+- 单议题生命周期（`mission` 主表）与 11 张固定业务表。
+- 单进程 FastAPI 服务 + SQLite（WAL）；前端静态产物 + REST `/api/v1`。
+- 真实 LLM 推理、联网搜索、发布类工具，均在设计中受闸门与显式 scope 控制；当前 B10 只接线 LLM 推理，发布 / 通知尚未接线。Mission 对话是独立 live 路径（见第 9 节与第 14 节风险 1）。
+- 通用工作流 DAG 的定义与执行语义（节点、依赖、重试、人工闸门、SSE）。
+- 跨议题全局记忆、交付物投影、outbox 异步任务、审计与可观测。
+
+**非目标**
+
+- 多租户 / 用户注册登录 / 权限体系（不建 `users` / `auth_*` 表）。
+- SQLite 多实例并发写、水平扩展、微服务拆分、独立消息队列。
+- 将模拟执行包装成「已真实发布」；任何未授权 external 动作不得呈现完成语义。
+- 伪造 PowerPoint / HTML 二进制下载；交付物是结构化规格 / 大纲。
+
+### 1.4 v2 阶段决策状态
+
+| ID | 决策 | v2 状态 |
+|---|---|---|
+| D1 | 只读议题模板接口 | **已落地**：`topic_template` 表 + `/api/v1/templates` |
+| D2 | 持久化 | **已落地**：服务端 SQLite 为事实源；前端仍不写 localStorage 状态快照 |
+| D3 | 多议题历史 / 归档 | **已落地**：`/missions` 列表、归档、删除、历史轮次回看 |
+| D4 | 真实 Agent / LLM 执行 | **已落地**：默认 `dry_run`，`live` 需总闸 + 服务端 token + 授权票据 + 显式 scope |
 
 ---
 
-## 2. 技术栈锁定 `【实例】`
+## 2. 技术栈
 
-| 层 | 选型 | 版本（对齐 uni-stockweb） | 锁定理由 |
+### 2.1 前端
+
+| 层 | 选型 | 版本 | 说明 |
 |---|---|---|---|
-| 构建 | Vite | `^5.3.1` | 与参照工程一致，`@` alias、SCSS `additionalData` 注入 token |
-| 框架 | Vue 3 `<script setup>` | `^3.4.21` | Composition API + `defineOptions` 命名（原型已有同名概念） |
-| 状态 | Pinia | `^2.1.7` | 原型单一 `S` 对象 → 单一 store + 纯函数引擎 |
-| UI | **Element Plus**（Vue 3 版本；用户口中的「elementUI」在此锁定为 Element Plus，不是 Vue 2 的 Element UI） | `^2.7.5` | 表单、弹层、按钮、消息；`--el-*` 映射到自有 token（design.md 2.4） |
-| 按需引入 | `unplugin-vue-components` + `unplugin-auto-import` | `^0.27.2` / `^0.17.6` | 避免全量包 |
-| 样式 | Sass + CSS 自定义属性 | `sass ^1.77.6` | token 双轨收敛为单一来源 |
-| 图标 | **原型内联 SVG `<symbol>`（6 个：`check / arrow / shield / alert / refresh / plus`，见原型 `:303-308`）** | 无依赖 | 不引入 `@element-plus/icons-vue`，避免全量图标注册 |
-| 时间 | 原生 `Date` 封装（原型为 `clock` 分钟计数） | — | v1 不需要 dayjs |
-| 网络 | **v1 不引入 axios** | — | 无后端请求；D1 通过后再按 uni-stockweb 模式加；**v2 后端服务架构见第 17 节（ADR-012），v1 不变** |
-| 路由 | **v1 不引入 vue-router** | — | 五阶段是同页状态切换，见 ADR-003 |
-| 图表 | **不引入 ECharts** | — | 进度条用 CSS，见 ADR-008 |
-| 测试 | Vitest（新增 devDep） | `^1.6.x` | 纯函数状态机单测，见第 12 节 |
-| 质量 | ESLint + `eslint-plugin-vue` + **可用的 `.eslintrc.cjs`** | `^8.57.0` / `^9.26.0` | uni-stockweb 有 lint 脚本却无配置，本项目必须让脚本真能跑 |
-| 测试依赖（v0.2 补） | `@vitest/coverage-v8` + `@vue/test-utils` + `jsdom` | 与 Vitest 同版本系 | 使「分支覆盖 100%」与组件冒烟判据**可执行**（第 12 节）；仅 devDep，不进产物 |
+| 构建 | Vite | `^8.3.8` | `base: '/'`；`@` → `./src`；dev 期 `/api` 反代 `localhost:8000` |
+| 框架 | Vue 3 `<script setup>` | `^3.4.21` | Composition API |
+| 状态 | Pinia | `^2.1.7` | 单一 `stores/mission.js` |
+| UI | Element Plus（按需） | `^2.7.5` | `unplugin-vue-components` + `unplugin-auto-import` |
+| 样式 | Sass + CSS 自定义属性 | `^1.77.6` | Token 单一来源，四份 SCSS 职责不变 |
+| 路由 | **不引入 vue-router** | — | `topView` + `stage` 状态切换；刷新由服务端复原 |
+| 图表 | **不引入图表库** | — | 进度条用 CSS；工作流画布自研 DOM + SVG |
+| 测试 | Vitest + `@vue/test-utils` + jsdom | `^5.1.0` | 15 个 spec 文件 |
+| 运行时 | Node | `>=20.11` | `package.json engines` |
 
-`【基线】` 依赖只允许「按需引入 + 单一注册路径」；不得同时存在全量注册与按需解析器（uni-stockweb 的 1026KB element-plus chunk 即此坑）。
+### 2.2 后端
+
+| 层 | 选型 | 版本 | 说明 |
+|---|---|---|---|
+| 语言 | Python | `>=3.12` | 开发环境实测 3.12.7 |
+| Web | FastAPI | `0.141.1` | 13 组 `/api/v1` 路由 |
+| Server | uvicorn | `0.46.0` | `python app/main.py` 直接启动，`reload_dirs=backend/` |
+| ORM | SQLAlchemy（async） | `2.0.49` | `AsyncSession`、`AsyncSessionFactory` |
+| 驱动 | aiosqlite | `0.22.1` | SQLite asyncio 驱动 |
+| 迁移 | Alembic | `1.20.1` | ORM metadata 是唯一 schema 来源 |
+| 校验 | Pydantic | `2.13.4` | API 入参 / 出参、工作流契约 |
+| 配置 | python-dotenv | `1.2.2` | `settings/` 唯一读取入口 |
+| 测试 | pytest / pytest-asyncio / httpx | `9.2.0` / `1.5.0` / `0.28.1` | 37 个测试文件 |
+
+**可选依赖组（`backend/pyproject.toml` 为唯一事实源）**
+
+| 组 | 内容 | 用途 |
+|---|---|---|
+| `v2` | FastAPI 后端栈 + 测试栈 | API、Agent 运行时、治理链路 |
+| `rag` | PraisonAI 1.7.14、LangChain 1.3.13 栈、Chroma 1.5.9、Streamlit 1.57.0、Tavily 0.8.5 | 实验性 agentic-rag 与 Streamlit 控制台 |
+
+安装必须显式选组：`pip install .[v2]`、`.[rag]` 或 `.[v2,rag]`；默认 `pip install .` 不安装任何依赖。
 
 ---
 
-## 3. 目录结构 `【实例】`
+## 3. 目录结构
 
 ```
-mission-web/
-├── docs/
-│   ├── prd.md                      需求实例
-│   ├── design.md                   设计约束与页面规格（含附录 A / A.1 / B 与三组机检正则 + sectionB 界定）
-│   ├── arch.md                     本文件
-│   ├── review-v0.1.md … review-v0.N.md   独立评审报告链（N 随轮次递增；以针对当前版本的最新一份为判定主体）
-│   └── A-PLAN.md                   （步骤四产出，本轮不生成）
-├── index.html
-├── package.json
-├── vite.config.js
-├── vitest.config.js                coverage v8 + 100% 阈值（第 12 节）
-├── .eslintrc.cjs
-├── .env                            VITE_APP_TITLE=执行中枢 · MISSION
-├── .gitignore
-├── scripts/
-│   └── check-tokens.mjs            design.md 附录 A / A.1 / B 一次性机检脚本（非常驻进程）；含三组正则文档自检
-├── tests/
-│   ├── fixtures.spec.js            V8 事实快照比对（prd.md 第 2 节 vs domain/fixtures.js）
-│   ├── engine.spec.js              14 步时序 / 三闸门 / 日志层专项 / effects 契约
-│   └── components.spec.js          C01–C15 五态 + L01–L10 容器冒烟
-└── src/
-    ├── main.js                     createApp + Pinia；只 import global.scss + element-overrides.scss
-    ├── App.vue                     L01 应用根容器（design.md 3.0.1）
-    ├── domain/                     纯 JS，无 Vue 依赖，可独立单测
-    │   ├── registry.js             ROLES / AGENTS / TYPES / LEVELS / STAGES / STANCE 常量 + 校验
-    │   ├── fixtures.js             prd.md 第 2 节真实数据（TOPIC / DISCUSSION / CONSENSUS / PLAN_SEED / EXEC_STEPS）
-    │   ├── state.js                createInitialState() / clonePlan() / 状态校验
-    │   ├── engine.js               nextAction(state) / applyAction(state, action) / 闸门与依赖校验（纯函数）
-    │   └── format.js               esc / stamp / percent / labelOf
-    ├── stores/
-    │   └── mission.js              唯一响应式容器：state + getters + dispatch(action, payload)
-    ├── services/
-    │   ├── runner.js               自动引擎调度器：只管 setTimeout / clearTimeout / autoDelay
-    │   └── repository.js           Repository 契约 + LocalFixtureAdapter（v1）
-    ├── components/
-    │   ├── layout/                 TopBar.vue(L02) / StageRail.vue(C07) / ModeBar.vue(C02) /
-    │   │                           FleetPanel.vue(L03) / EventStream.vue(C15)
-    │   ├── common/                 AppButton.vue(C01) / StatusBadge.vue(C11) / ProgressBar.vue(C12) /
-    │   │                           Tag.vue(C10) / GateModal.vue(C13) / ToastHost.vue(C14) /
-    │   │                           SvgSymbols.vue(L04)
-    │   ├── plan/                   PlanRow.vue(C08，内含 C04)
-    │   ├── exec/                   TaskRow.vue(C09) / OrchestratorHeader.vue(L05)
-    │   └── stages/                 Stage01Intake.vue(L06，内含 C03/C05/C06) /
-    │                               Stage02Deliberation.vue(L07) / Stage03Plan.vue(L08) /
-    │                               Stage04Execution.vue(L09) / Stage05Delivery.vue(L10)
-    ├── composables/
-    │   └── useAutoRunner.js       组件侧接入 runner 的生命周期封装（onUnmounted 清理）
-    └── styles/
-        ├── tokens.scss             只放 :root { --* }（V2 实际值来源；期望值见 design.md 附录 A / A.1 / B）
-        ├── tokens-vars.scss        只放 SCSS $* 变量、无 :root 无输出，供 additionalData 注入
-        ├── global.scss             @use './tokens.scss' 一次 + reset / 工具类 / 响应式 / reduced-motion
-        └── element-overrides.scss  --el-* → 自有 token 映射
+mission/
+├── frontend/                          # Vue 3 控制台
+│   ├── src/
+│   │   ├── main.js                    # createApp + Pinia + 两份全局样式
+│   │   ├── App.vue                    # L01 根容器；topView 路由分支
+│   │   ├── components/                # 30 个 .vue
+│   │   │   ├── layout/                # AppSidebar / TopBar / StageRail / ModeBar / FleetPanel / EventStream
+│   │   │   ├── stages/                # Stage01–Stage05
+│   │   │   ├── common/                # AppButton / GateModal / ProgressBar / StatusBadge / Tag / ToastHost / SvgSymbols
+│   │   │   ├── plan/  exec/           # PlanRow / TaskRow / OrchestratorHeader
+│   │   │   ├── chat/                  # ChatHub / ChatWorkspace / AgentChat / ConversationList
+│   │   │   ├── agents/                # AgentDiscover / GroupChat
+│   │   │   └── workflow/              # WorkflowView / WorkflowCanvas
+│   │   ├── domain/                    # 纯 JS，无 Vue 依赖
+│   │   │   ├── engine.js state.js registry.js fixtures.js format.js
+│   │   │   └── budgetGuard.js flowArtifact.js localFlowResult.js
+│   │   │       missionHistory.js progressDigest.js topicTemplates.js
+│   │   ├── stores/mission.js          # 唯一响应式容器 + dispatch
+│   │   ├── services/
+│   │   │   ├── repository.js          # HTTP 适配器（默认）/ 离线 fixture 回退
+│   │   │   └── runner.js              # 只管理 setTimeout，不承载业务判断
+│   │   ├── composables/useAutoRunner.js
+│   │   └── styles/                    # tokens / tokens-vars / global / element-overrides
+│   ├── tests/                         # 15 个 Vitest spec
+│   ├── vite.config.js                 # /api → localhost:8000
+│   └── package.json
+│
+├── backend/                           # FastAPI + Agent 运行时
+│   ├── app/
+│   │   ├── main.py                    # 应用装配、CORS、异常、/health /ready
+│   │   ├── api/v1/                    # 13 组路由
+│   │   ├── services/                  # 14 个业务服务
+│   │   ├── repositories/              # 5 个数据访问
+│   │   ├── schemas/                   # Pydantic 契约
+│   │   └── core/                      # errors / responses / logging / actor_ref
+│   ├── agent/
+│   │   ├── llm/                       # service / factory / key_ledger
+│   │   ├── runtime/                   # runner / guard / contracts / mission_flow
+│   │   │                              # workflow_engine / workflow_bridge / chat_agent
+│   │   │                              # deliberation / tool_registry / metrics / flow_spec
+│   │   ├── tools/                     # web_search / stock_data / wechat_publisher / grill_me / agent_tools / chat_tools
+│   │   ├── skills/                    # grill-me / grilling
+│   │   └── （实验面）agent_factory / praisonai_* / rag_compare / agent_pm_ui
+│   ├── models/                        # 11 张表，1:1 同名 .py
+│   ├── alembic/versions/              # 3 个迁移版本
+│   ├── db/                            # seed.py / baseline.py
+│   ├── roles/registry.py              # 角色注册表
+│   ├── prompts/                       # 角色提示词
+│   ├── rag/                           # rag_service / vector_store（可选组）
+│   ├── eval/                          # runner / judge / mock_agent / cases.jsonl
+│   ├── scripts/                       # backup / restore_drill / smoke_b12
+│   ├── tests/                         # 37 个 pytest 文件
+│   ├── settings/__init__.py           # 配置唯一读取入口
+│   ├── app_rag.py                     # Streamlit RAG 控制台（独立入口，可选组）
+│   ├── pyproject.toml                 # 依赖唯一事实源（v2 / rag 两组）
+│   └── mission.db                     # 运行期 SQLite；不入库
+│
+├── docs/                              # prd / design / arch / A-PLAN / ADR / 评审与签字
+└── README.md
 ```
 
-`【基线】` `domain/` 不得 import Vue / Pinia / 组件；`components/` 不得 import `services/runner.js`；`services/` 不得反向 import 组件。依赖方向单向：`components → stores → domain`，`services → stores → domain`。
+### 3.1 分层依赖规则
 
-**组件编号可追溯（v0.3 建立，v0.4 修正计数）**：目录树 **21 个 `.vue`** = **10 个 L 容器文件 + 11 个 C 宿主 / 独立文件**。括号内 C-ID 表示该文件**承载 / 内嵌的 C 实体编号，不是文件自身的组件编号**：`ModeBar.vue` 承载 C02、`StageRail.vue` 承载 C07、`EventStream.vue` 承载 C15、`ToastHost.vue` 承载 C14，`Stage01Intake.vue` 内嵌 C03 / C05 / C06，`PlanRow.vue` 内嵌 C04。15 个 C 实体中 7 个有同名独立文件、8 个以内嵌 / 异名宿主方式落地，与 `design.md` 3.0 / 3.0.1 逐项对应。L 容器不进 tab 序列、容器自身五态 `N/A + 原因`，承载 / 内嵌的 C 实体仍按 C 编号判（V3 两条独立断言）；新增 `.vue` 须先取得 L 编号或成为已注册 C 实体的宿主。
+| 规则 | 内容 |
+|---|---|
+| 前端单向 | `components → stores → domain`；`components` 不得 import `services/runner.js`；`services` 不得 import 组件 |
+| 后端单向 | `app/api → app/services → app/repositories → models`；`api` 不写业务规则，`repositories` 不写业务判断 |
+| Agent 边界 | `app/services` 可调用 `agent/runtime`；`agent/runtime` 可依赖 `app/repositories` / `app/schemas`，**不得依赖 `app/api`** |
+| 出域唯一 | LLM 推理只能经 `agent/llm/LLMService`；搜索 / 发布等工具出域必须显式接线，并受 Gate 2 / scope 控制，禁止在 service 内直连 SDK |
+| 配置唯一 | 新配置项统一加在 `backend/settings/__init__.py`；现有 `app/main.py` 的 `CORS_ORIGINS` 读取为启动期例外 |
+| 实验隔离 | `agent/agent_factory.py`、`agent/praisonai_*.py`、`app_rag.py` 属实验 / CLI / 独立控制台，生产链路不得 import |
 
 ---
 
@@ -121,331 +186,506 @@ mission-web/
 
 ```mermaid
 flowchart TB
-  subgraph VIEW["视图层 · components/"]
-    A["App.vue / layout / stages / common"]
-  end
-  subgraph STATE["状态层 · stores/mission.js"]
-    B["state + getters + dispatch()"]
-  end
-  subgraph DOMAIN["领域层 · domain/（纯函数）"]
-    C["registry / fixtures / state / engine / format"]
-  end
-  subgraph SVC["服务层 · services/"]
-    D["runner.js 调度器"]
-    E["repository.js 数据源契约"]
-  end
-  A -->|"用户动作 data-act → dispatch"| B
-  A -->|"自动开关 / 一键运行"| D
-  D -->|"定时驱动 dispatch"| B
-  B -->|"applyAction / nextAction"| C
-  E -->|"初始 fixture"| C
-  C -.->|"新状态"| B
-  B -.->|"响应式渲染"| A
+  UI["Vue 3 控制台<br/>30 个 .vue"] --> ST["Pinia<br/>stores/mission.js"]
+  ST --> DM["domain/ 纯函数引擎"]
+  ST -->|"fetch /api/v1"| API["FastAPI 路由<br/>app/api/v1 · 13 组"]
+  API --> SVC["业务服务<br/>app/services · 14 个"]
+  SVC --> REPO["数据访问<br/>app/repositories · 5 个"]
+  SVC --> RT["Agent 运行时<br/>agent/runtime"]
+  SVC --> CHAT["Mission 对话<br/>chat_agent"]
+  RT --> GUARD["guard 授权闸门"]
+  GUARD --> RUN["AgentRunner"]
+  RUN --> LLM["LLMService<br/>唯一 LLM 出域入口"]
+  CHAT --> LLM
+  REPO --> DB[("SQLite<br/>11 张表")]
+  RT -->|"只 INSERT"| AUD["audit_log<br/>工作流 / 记忆 / outbox / 交付投影"]
+  LLM -->|"live"| EXT["外部 LLM / 搜索 / 发布"]
 ```
 
-**单一动作入口**：用户点击（`data-act`）与自动引擎都调用 `store.dispatch(action, payload)`（prd.md BR-09）。**`engine.applyAction` 的返回契约（v0.2 固定）**：
+### 4.1 一次典型请求
 
-```js
-{
-  state,                       // 新状态（纯数据）
-  logs: [{ kind, tx }],        // 事件流条目，由 store 统一 stamp() 后追加
-  effects: {
-    toast:  string | null,     // 文案；toast 不在 engine 内弹出
-    focus:  'gate' | null,     // 焦点移入目标
-    modal:  'open' | 'close' | null,
-    runner: 'schedule' | 'clear' | null
-  }
-}
-```
+以 `POST /api/v1/missions/{id}/advance` 为例：
 
-`store.dispatch` 负责把 `state` 落地到响应式容器、按 `effects` 执行副作用、并触发 `runner` 的调度决策。**任何组件不得直接写 state、不得自行 `toast()`**（prd.md FR-01/06/07 的提示文案由 `effects.toast` 提供，避免破坏 BR-09 单一动作入口）。
-
-**字段名约定（v0.3，P1 #5）**：`openGate` / `closeGate` 只是业务口语，**不是返回字段**——`openGate ≡ effects.modal='open'`、`closeGate ≡ effects.modal='close'`。第 5.3 节时序图统一写 `state / logs / effects`；CODE 阶段不得产出 `openGate` 字段或另起一套契约名。
+1. `app/api/v1/execution.py` 解析入参，调用 `execution_service.advance()`。
+2. `execution_service` 读取 `mission` / `exec_step` / `task_runtime`，复刻 FR-13 / BR-13 授权拦截。
+3. 需要真实推理时，构造 `RunSpec`，交给 `agent/runtime/runner.AgentRunner`。
+4. `AgentRunner` 先提交读事务，再调用 `guard.check()`；通过后在线程池执行 `LLMService.invoke_with_usage()`。
+5. 结果写 `audit_log`（只 INSERT）、回写业务表、更新 `event_log`；失败按三级处置并 `escalated` 兜底。
+6. 响应统一包裹 `{code, data, message}`，前端 `repository.js` 只消费 `data`。
 
 ---
 
-## 5. 状态模型 `【实例】`
+## 5. 前端架构
 
-### 5.1 `useMissionStore`
+### 5.1 状态与引擎
 
-| 分组 | 字段 | 初值 |
+| 模块 | 职责 | 约束 |
 |---|---|---|
-| 议题 | `topic / budget / deadline / forbid` | prd.md 2.1 真实值 |
-| 角色 | `roles` | `['pm','eng','review','legal']` |
-| 计划 | `plan` | `clonePlan()` 复制 `PLAN_SEED`（含 `on:true`）；`seq:0` |
-| 运行时 | `tasks` | `{}`，`execStep:0` |
-| 闸门 | `gateOpen / gateDone / gateManual / verified` | `false / false / false / false` |
-| 运行模式 | `auto / autoRunning / autoPausedByGate / autoSteps` | `false / false / false / 0` |
-| 导航 | `stage / maxStage / clock` | `1 / 1 / 542`（09:02） |
-| 日志 | `log` | `[{tm:'09:02',kind:'info',tx:'议题已创建，等待召集专家'}]` |
-| 授权状态（v0.2） | `gateDone` | **只写不读的死字段在 v0.2 转正**：`approve` 置 true；`engine.applyAction` 在回写 `level==='external'` 任务前必须校验 `gateDone`，为 false 时跳过该回写并写 warn 日志（prd.md FR-13 / BR-13）；`confirmPlan` 重置为 false |
+| `stores/mission.js` | 唯一响应式容器；`dispatch(action, payload)` 是唯一动作入口 | 不拆多 store；不直接写 state |
+| `domain/engine.js` | `nextAction` / `applyAction` 纯函数；闸门与依赖校验；日志与 effects 描述 | 不 import Vue / Pinia；不调 `setTimeout`；不弹 toast |
+| `domain/state.js` | 初始状态工厂、快照、深拷贝 | 不改 `PLAN_SEED` |
+| `domain/registry.js` | 角色 / Agent / 类型 / 等级 / 阶段 / 立场枚举与校验 | 不放展示文案以外的业务判断 |
+| `services/repository.js` | HTTP 适配器为默认；`LocalFixtureAdapter` 供离线 / 测试 | 所有 adapter 返回 `{code,data,message}` |
+| `services/runner.js` | 只管理定时器与 `autoDelay` | 不承载业务判断 |
+| `composables/useAutoRunner.js` | 组件侧接入 runner，`onUnmounted` 清理 | 所有监听器统一清理 |
 
-**getters**（对应原型同名函数）：`activePlan()`、`taskOf(id)`、`doneCount()`、`allSettled()`、`overallPct()`、`autoTotal()` = `3 + EXEC_STEPS.length + 3 = 14`、`fleetStats()`。
-
-**actions**：只暴露一个 `dispatch(action, payload)`，内部按 `engine.applyAction` 结果更新。动作枚举见 design.md 第 5 节（名称与原型 `data-act` 完全一致）。
-
-**持久化**：v1 不持久化（prd.md D2 默认）。`reset()` 保留 `auto` 与 `gateManual`（FR-11）。**禁止 token/状态双写**（uni-stockweb 教训，见第 14 节）。
+`applyAction` 固定返回契约：`{ state, logs, effects }`，`effects` 只含 `toast / focus / modal / runner` 四类。`store.dispatch` 负责落地 state、追加带时间戳的日志、执行副作用。
 
 ### 5.2 三台状态机
 
 | 状态机 | 状态 | 迁移规则 |
 |---|---|---|
-| StageFSM | `1..5` | `unlock(n)` 同时推进 `maxStage`；`goto(n)` 仅允许 `n ≤ maxStage`；`verified` 后禁止推进类动作 |
-| TaskFSM | `queued / assigned / running / review / blocked / done / escalated` | `done`/`escalated` 为终态之一；`escalated` 拒绝后续自动推进；`blocked` 可经重试/改派/转人工处置 |
-| RunFSM | `idle / running / paused-at-gate / finished` | 由 `autoRunning` + `autoPausedByGate` + `verified` 组合推导；所有停机路径必须 `clearTimeout` |
+| StageFSM | `1..5` | `unlock(n)` 推进 `maxStage`；`goto(n)` 仅允许 `n ≤ maxStage`；`verified` 后禁止推进类动作 |
+| TaskFSM | `queued / assigned / running / review / blocked / done / escalated` | `done` / `escalated` 为终态；`escalated` 拒绝自动推进；`blocked` 可重试 / 改派 / 转人工 |
+| RunFSM | `idle / running / paused-at-gate / finished` | 由 `autoRunning` + `autoPausedByGate` + `verified` 推导；所有停机路径必须 `clearTimeout` |
 
-### 5.3 自动引擎（可测性红线）
+### 5.3 导航与刷新复原
+
+- 不使用 `vue-router`。`topView` 决定顶层视图：`mission / history / review / chat / agents / teams / group / workflow`。
+- 议题内 `stage` 决定 Stage 01–05；侧边栏通过 `setTopView` / `goto` 切换。
+- 刷新复原（F03）：从服务端读取议题与 flow 产物，呈现 `loading / error+重试 / empty` 三态；不回放前端 localStorage 快照。
+- 切换议题时用递增 `flowLoadToken` 丢弃过期响应，防止旧议题覆盖新议题。
+
+### 5.4 视觉与安全基线（v1 保留）
+
+| 约束 | 内容 |
+|---|---|
+| Token 单一来源 | `tokens.scss` 只放 `:root { --* }`；`tokens-vars.scss` 只放 SCSS `$*`；`global.scss` 只 `@use` 一次；`element-overrides.scss` 只做 `--el-*` 映射 |
+| 禁止 `v-html` | 所有用户可控文本走 Vue 模板转义 |
+| 零外链 | 不加载 CDN 字体 / 图标 / 脚本 |
+| 图标 | 使用内联 SVG `<symbol>`，不引入图标包 |
+| 组件分层 | 新增 `.vue` 必须有明确归属目录；不新建巨型单体页 |
+
+> 组件数量（当前 30 个 `.vue`）是描述值，不是门禁；门禁以 `design.md` 的组件编号与 `npm run build` / Vitest 为准。
+
+---
+
+## 6. 后端 API 层
+
+### 6.1 路由组
+
+所有路由挂载在 `/api/v1`（除 `/health`、`/ready`）。
+
+| 路由组 | 文件 | 关键端点 | 职责 |
+|---|---|---|---|
+| 议题 | `mission.py` | `POST/GET /missions`、`GET/PUT/DELETE /missions/{id}`、`archive`、`events`、`delivery`、`flows` | 议题 CRUD、归档、事件追加、刷新复原 |
+| 模板 | `templates.py` | `GET /templates`、`GET /templates/{code}` | D1 只读议题模板 |
+| 计划与执行 | `execution.py` | `plan/confirm`、`plan/generate`、`execution-authorize`、`execution-revoke`、`advance` | 计划确认 / 生成、执行推进、执行授权 |
+| 闸门事件 | `events.py` | `POST/GET /missions/{id}/gates` | Gate 决策事件读写 |
+| 闸门收件箱 | `gates.py` | `GET /gates/pending` | 跨议题待处理审批聚合 |
+| Agent 运行 | `agent_runs.py` | `GET /agent/llm`、`GET /agent/key-rotation`、`POST /missions/{id}/agent-runs`、`invalidate` | 真实 Agent 运行、作废、密钥轮换状态 |
+| 议事 | `deliberation.py` | `deliberation/authorize`、`deliberation`、`revoke` | D4 动态议事与一次性授权票据 |
+| 五步流程 | `mission_flow.py` | `POST/GET /missions/{id}/flow`、`flow/scopes` | 五步编排执行与可授权 scope 查询 |
+| 聊天 | `chat.py` | `chat`、`intake/confirm`、`deliberation/summary`、`deliberation/confirm`、`plan.md`、`delivery/artifacts`、`execution/summary` | Mission 对话、阶段确认、交付物投影 |
+| 记忆 | `memory.py` | `GET/PUT /memory` | 跨议题全局记忆 |
+| 智能体 | `agents.py` | `GET /agents`、`capabilities`、`custom`、`config`、`teams`、`chat` | Agent / 团队目录与对话 |
+| 工作流 | `workflow.py` | `GET/PUT/DELETE /workflows`、`runs`、`continue`、`decision`、`cancel`、`stream` | 通用 DAG 定义、运行、审批、SSE |
+| 运行时运维 | `runtime_ops.py` | `outbox/tasks`、`outbox/drain`、`artifacts`、`metrics` | outbox、交付物、指标 |
+
+### 6.2 统一响应与错误
+
+| 场景 | 形态 |
+|---|---|
+| 成功 | `{ "code": 0, "data": <payload>, "message": "ok" }` |
+| 业务错误 | `AppError` → `{ "code": <业务码>, "data": null, "message": <文案> }` |
+| 入参校验失败 | HTTP 422 → `{ "code": 42200, "data": [...], "message": "入参校验失败" }` |
+| 未预期异常 | HTTP 500 → `{ "code": 50000, "data": null, "message": "服务器内部错误" }` |
+| 就绪检查失败 | HTTP 503 → `{ "code": 50300, ... }` |
+
+前端 `repository.js` 只消费 `data`；不允许各页面各写一套兼容分支。
+
+### 6.3 横切能力
+
+- **RequestID**：`RequestIDMiddleware` 注入 `X-Request-ID`，结构化 JSON 日志贯穿 service / agent / audit。
+- **CORS**：显式来源（`CORS_ORIGINS`，默认 `localhost:5173,localhost:4173`），禁止通配符。
+- **鉴权口径**：`actor_ref` 为会话级匿名标识，由服务端签发（`core/actor_ref.py`），不建用户表；真实 Agent 运行额外要求 `AGENT_RUN_TOKEN` 与 `approval_ref`。
+- **健康检查**：`/health` 存活；`/ready` 执行 `SELECT 1` 验证数据库。
+- **SSE**：工作流 run 通过 `GET /workflows/{id}/runs/{run_id}/stream` 推送；断线由前端降级轮询。
+
+---
+
+## 7. 服务层与数据访问
+
+### 7.1 业务服务（14 个）
+
+| 服务 | 职责 |
+|---|---|
+| `mission_service` | 议题 CRUD、乐观锁（`version`）、事件追加、归档、刷新复原 |
+| `execution_service` | 执行推进、FR-13 / BR-13 授权拦截、三级失败处置 |
+| `plan_service` | 计划编辑、确认、依赖与闸门校验 |
+| `plan_projection_service` | 计划投影为 `plan.md` 版本 |
+| `chat_service` | 对话回放、`TopicBrief` 解析、阶段确认事件派生 |
+| `agent_chat_service` | Agent / 团队对话编排 |
+| `agent_catalog_service` | Agent 目录、能力、配置、自定义 Agent、人设解析 |
+| `memory_service` | 全局记忆快照、分层条目、版本递增 |
+| `memory_recall` | 按相关性与字符预算召回记忆 |
+| `delivery_artifact_service` | 四种交付形态投影（doc / ppt / dashboard / site） |
+| `outbox_service` | 单机 durable outbox：lease / 重试 / 死信 / 恢复 |
+| `progress_report_service` | 执行汇报与汇总 |
+| `audit_service` | 审计查询、待处理闸门聚合 |
+| `template_service` | 议题模板读取 |
+
+### 7.2 数据访问（5 个 repository）
+
+| Repository | 范围 |
+|---|---|
+| `mission_repo` | `mission`、`plan_item`、`task_runtime`、`exec_step`、`event_log`、`discussion_item`、`mission_consensus` |
+| `execution_repo` | 执行推进相关读写与审计 |
+| `chat_repo` | 对话、工作流定义 / 运行、记忆、outbox、交付物、artifact 的最新投影读取 |
+| `audit_repo` | `audit_log` 只 INSERT 与查询 |
+| `template_repo` | `topic_template` |
+
+### 7.3 事务与投影规则
+
+- **事务边界**：多步写入在 service 内 commit；真实外部调用前先提交读事务，**SQLite 事务不得跨 LLM 调用**。
+- **乐观锁**：更新 `mission` 前校验 `version`，冲突返回 409，前端提示刷新。
+- **append-only**：`audit_log` 不暴露 update / delete；作废、撤销、重跑均新增审计行。
+- **最新行投影**：工作流定义 / 运行、全局记忆、outbox、交付物都以 `audit_log` 的「最新一条配置行」为事实源，不新增表。
+- **幂等**：seed 按自然键查重、只插入缺失行；交付物按内容 hash 去重；outbox 按 `task_id` 最新状态恢复。
+
+---
+
+## 8. 数据模型与持久化
+
+### 8.1 11 张业务表
+
+| 分组 | 表 | 用途 |
+|---|---|---|
+| 议题与静态数据 | `mission` | 单议题主表：字段、阶段、闸门、运行模式、版本 |
+| | `registry_item` | 9 类枚举字典（角色 / 子 Agent / 类型 / 权限 / 状态 / 立场 / 事件级别 / 阶段 / 闸门） |
+| | `discussion_item` | 圆桌议事发言 |
+| | `mission_consensus` | 共识原文（1:1 挂 `mission_id`） |
+| | `topic_template` | D1 只读议题模板 |
+| 计划与执行 | `plan_item` | P1–P5 契约种子与用户新增项 |
+| | `task_runtime` | 任务运行时状态、进度、备注、产出物数、回答 |
+| | `exec_step` | 8 步执行脚本、日志原文、白名单例外 |
+| 事件与审计 | `event_log` | 事件流（append-only 业务约束） |
+| | `gate_approval` | Gate 1/2/3 授权、拒绝、取消、重开、撤销决策 |
+| | `audit_log` | 真实副作用前后镜像、请求追踪、工作流 / 记忆 / outbox / 交付投影 |
+
+### 8.2 SQLite 与迁移
+
+| 项 | 约定 |
+|---|---|
+| 连接 | `sqlite+aiosqlite:///backend/mission.db`；`MISSION_DB_PATH` 可覆盖 |
+| PRAGMA | `foreign_keys=ON`、`journal_mode=WAL` |
+| 并发 | 单进程 + WAL；多实例并发写为非目标 |
+| Schema 来源 | `Base.metadata` 是唯一来源；只由 `alembic revision --autogenerate` 生成迁移 |
+| 命名 | 主键 `pk_`、唯一 `uq_`、检查 `ck_`、外键 `fk_`、索引 `ix_` |
+| 类型 | 布尔用 `Integer` + 显式 `CheckConstraint(name=...)`；时间用 ISO 8601 `Text`；JSON 用 `Text` + 应用层校验 |
+| 迁移 | 当前 3 个版本：初始 schema、`mission.template_code`、`task_runtime.answer` |
+| 零漂移 | `alembic check` 必须无 drift |
+| Seed | `db/seed.py` 独立幂等脚本，不进 migration；事实基线来自 `prd.md` 第 2 节 |
+
+---
+
+## 9. Agent 运行时
+
+### 9.1 运行链路
 
 ```mermaid
-sequenceDiagram
-  participant U as 用户点击
-  participant S as store.dispatch
-  participant E as engine.applyAction（纯函数）
-  participant R as runner（调度器）
-  U->>S: auto-run
-  S->>E: applyAction(state, 'auto-run')
-  E-->>S: state / logs / effects
-  S->>R: 若需续跑 → scheduleAuto()
-  R->>S: setTimeout(autoDelay) 后 dispatch(nextAction(state))
-  S->>E: applyAction(state, next)
-  E-->>S: state / logs / effects
-  Note over R: gateManual 且 gateOpen 时暂停，不排下一次
+flowchart LR
+  CALL["service / api 调用"] --> MF["mission_flow / workflow_engine"]
+  MF --> RUN["AgentRunner"]
+  RUN --> GUARD["guard.check"]
+  GUARD -->|"dry_run"| OUT["RunOutcome"]
+  GUARD -->|"live：总闸 + token + 票据 + scope"| LLM["LLMService"]
+  LLM --> FACT["agent/llm/factory<br/>PraisonAI / LangChain"]
+  LLM --> OUT
+  OUT --> AUD["audit_log（只 INSERT）"]
+  OUT --> STATE["业务表回写<br/>受 FR-13 拦截"]
 ```
 
-- `nextAction(state)` 完全照搬原型 `autoNextAction()` 分支，产出 14 步**真实时序**（v0.2 修正）：`start → compile → confirm → advance×6 → approve → advance×2 → to-deliver → verify`。第 6 次 `advance` 写入 `EXEC_STEPS[5]` 会置 `gateOpen=true`，此时必须先 `approve` 才能继续第 7、8 次推进；分组计数仍是 `3 + 8 + 3 = 14`。
-- `applyAction` 在每条 EXEC_STEP 回写前执行**授权拦截**：任务 `level==='external' && gateDone===false` 时**仅跳过该任务的 `upd` 项**并写 warn 日志，`execStep++` 与其余任务回写照常（`prd.md` FR-13 / design.md 3.3，**禁止实现成整个 `advance` 被阻断**）；Escape 取消审批后 P5 保持 `review 80`，由 `reopen-gate` 重新打开弹层，不产生无出口状态。
-- **日志层拦截（v0.3，P0-2）**：`gateDone===false` 或该任务 `escalated` 时，STEP 7 日志不得输出 `'P4 事件字典就绪；P5 发布完成'`，按 `prd.md` 2.5 白名单例外改为 `'P4 事件字典就绪；P5 未获授权，跳过发布'`，级别用 `warn` 而非 `ok`。引擎不得产出任何含「发布完成」的日志组合。
-- **审批取消后的恢复语义（v0.3，P1 #12）**：Escape 停机后 `reopen-gate` → `approve` **不恢复** `autoRunning`（`autoSteps` 保持）；runner 不得在 `approve` 分支自行 `scheduleAuto()`，须由用户再点 `auto-run` 从保留步数续跑。
-- `autoDelay()`：`prefers-reduced-motion` → 120ms，否则 620ms；只影响节奏，不影响状态。
-- `runner` 只持有 `_timer` 句柄；`toggleAuto / reset / reject / Escape / onUnmounted` 五条路径全部清理（FR-10、BR-10）。
-- **测试可离线直接驱动 `engine.nextAction` 序列**，不需要真实定时器（原型曾做过一次性运行时冒烟回归，无脚本留痕，不作为事实基线；此设计保留并以 Vitest 断言固化）。
+> **例外路径**：Mission 对话（`chat_agent`）的 LLM 调用直接使用 `LLMService`，默认 `live`，不经过 `guard` 的票据 / 总闸检查；工具调用另经 `guard.check_capability`（manifest、启用、声明、网络读总闸）。这是 `design-main-agent-chat-orchestration.md` 的既定分层决定，其边界由 API 暴露面、`AGENT_RUN_TOKEN` 与反向代理控制；详见第 14 节风险 1。
 
----
+### 9.2 领域契约
 
-## 6. 公共模块规范 `【基线】`
+| 类型 | 内容 |
+|---|---|
+| `RunMode` | `dry_run` / `live`；默认 `dry_run` |
+| `RunSpec` | 运行输入：mission、prompt、scope、approval_ref、mode、trace_id 等 |
+| `RunOutcome` | 正文、token usage、状态、审计摘要；异常文案不含密钥与 prompt 全文 |
+| `SideEffect` | `llm` / `publish` / `notify` / `write_db` / `deliberation` / `execution` |
+| `Authorization` | `actor_ref` + `approval_ref` + `scopes` + `claim_key`；同票据原子占用 |
 
-| 模块 | 职责 | 禁止 |
+**授权不连带**：`gate_done=1` 只代表发布类动作已过 Gate 2，不构成 LLM 推理或议事的授权；`llm` / `deliberation` / `execution` 必须逐项显式给出。
+
+### 9.3 LLM 出域边界
+
+- `agent/llm/service.py` 是唯一真实调用入口；`factory.py` 只负责构造 `praison_llm` / `chat_model` / `embed_model`，延迟加载，避免仅装 `[v2]` 时启动失败。
+- `key_ledger` 只登记密钥存在性与轮换状态，**绝不写密钥值**到数据库或日志。
+- 默认超时 600s、重试 2 次；`dry_run` 恒不联网、不触发工具。
+- 调用摘要日志只含耗时、字数、token usage，不含正文与密钥。
+- `publish` / `notify` 已定义但 B10 未接线；当前真实出域仅 `llm`，议事 / 执行为专用授权 scope。
+
+### 9.4 授权闸门 `guard.check()`
+
+| 校验项 | 内容 |
+|---|---|
+| 总闸 | `AGENT_LIVE_ENABLED=true`，否则拒绝 live |
+| 服务端令牌 | `AGENT_RUN_TOKEN` 必须配置；由启动期自检与 Agent 运行 API 校验 |
+| 票据绑定 | `approval_ref` 必须绑定本议题最近一条 `approved` 的 `gate_approval.id` |
+| Scope | 调用方显式给出；缺项本地拒绝、不触网 |
+| 票据生命周期 | 议事 TTL 600s；执行 TTL 3600s；一次性消费（consumed 行） |
+| 并发占用 | `claim_key` 原子占用，同 run/round 幂等 |
+| 撤销 | 只新增 `*_revoked` / `run_invalidated` 审计行，不改历史行 |
+
+### 9.5 `AgentRunner`
+
+- **异步桥接**：同步 LLM 调用放线程池 + `wait_for` 超时，不阻塞事件循环；超时结果不采信、不写业务状态。
+- **事务边界**：授权读事务在外部调用前提交。
+- **编排**：闸门 → 执行 → 审计（只 INSERT）→ 失败 `escalated` 兜底 → 作废 / 重跑。
+- **三级失败处置**：可重试 / 不可重试 / 需人工，映射到任务状态与事件流。
+- **审计摘要**：只存脱敏后的输入输出摘要、token usage、耗时、request_id、actor_ref。
+
+### 9.6 五步编排 `mission_flow`
+
+| 步 | 产物 | 说明 |
 |---|---|---|
-| `registry.js` | 所有枚举 ID、能力注册表映射、校验函数 `isValidRole / agentForType / levelLabel` | 不得含展示文案以外的业务判断 |
-| `fixtures.js` | prd.md 第 2 节事实基线，逐字保留 | 不得在组件里复制同一份常量 |
-| `state.js` | 初始状态工厂 + 深拷贝（`deps` 数组必须 slice） | 不得直接改 `PLAN_SEED` |
-| `engine.js` | 状态迁移纯函数、闸门与依赖校验、日志生成、`effects` 描述 | 不得 import Vue / 不得调用 `setTimeout` / 不得弹 toast / **不得把 `gateDone=false` 的 external 任务置为 `done`** / **不得产出该任务的完成表述日志** |
-| `format.js` | `esc()`（HTML 转义）、`stamp()`、`percent()`、状态中文标签 | 不得拼接 HTML 字符串回视图（改由 Vue 模板渲染） |
-| `repository.js` | `getInitialMission() / getExecSteps()` 契约 | 不得绕过契约直连网络 |
-| `runner.js` | 定时器调度 | 不得承载业务判断 |
+| 1 约束 | `MissionConstraints` | 议题、目标、约束 |
+| 2 议事 | `{research, compliance, tech}` | 研究 / 合规 / 技术三角色 |
+| 3 计划 | `ExecutionPlan` | 任务、期限、负责人 |
+| 4 执行 | `execution_result` | 逐任务派发；真实调用受 guard 与执行票据约束 |
+| 5 验收 | `FinalReport` | 确定性 `acceptance_checks` + 最终报告 |
 
-`【基线】` 原型用字符串拼 HTML + `esc()` 防注入；迁移后由 Vue 模板自动转义，**`v-html` 在本项目禁用**（红线，见第 14 节安全项）。
+- 结构化产物只写 `audit_log.after_json`，不污染业务表；前端通过 `GET /missions/{id}/flow` 复原。
+- 任一步失败即中止；已完成步骤产物保留（append-only）。
+- `acceptance_checks` 为纯函数：校验 `status` 枚举、`issues` 非空不得 `PASS`、派发失败不得 `PASS`。
+
+### 9.7 通用工作流 `workflow_engine`
+
+- **定位**：通用 DAG 容器；`default-five-step` 只是预置实例，不是门禁。
+- **节点**：`echo / script / agent / human_gate`；`agent` 可 `meta.use_llm=true` 显式 opt-in 真实调用。
+- **边与执行**：按 `depends_on` 拓扑波次同步串行推进；支持重试、`on_failure=skip|abort`、`human_gate` 暂停待审批、`continue` / `decision` / `cancel`。
+- **零新表**：定义、版本、run 状态、审批事件全部写 `audit_log`（`target_type='workflow'|'workflow_run'`）。
+- **真实调用**：复用 `agent_catalog_service.resolve_agent_prompt()` + `RunSpec` + `runner.run()`；`meta.auth_scope` 映射为 `deliberation` 或 `execution`；live 必须 `mission_id` + 对应票据。
+- **事件流**：SSE `stream`；断线降级轮询 run 状态。
+- **兼容**：五步流程通过 `workflow_bridge.py` 映射为通用定义（9 节点 / 10 边），golden 行为等价。
+
+### 9.8 对话、议事与记忆
+
+| 能力 | 实现 | 边界 |
+|---|---|---|
+| Mission 对话 | `agent/runtime/chat_agent.py` | 默认 `live`；LLM 调用不经 guard 票据；工具调用经 `guard.check_capability`；挂载 `grill_me` / `web_search` / `stock_data`，不挂发布工具 |
+| grill-me 技能 | `agent/tools/grill_me.py` + `agent/skills/` | 先产出状态包，再拼进 prompt；不额外开一条出域路径 |
+| 动态议事 | `agent/runtime/deliberation.py` | 逐角色真实调用；`deliberation` + `llm` 双 scope；票据一次性、有 TTL |
+| 全局记忆 | `memory_service` + `memory_recall` | 存 `audit_log`；版本递增；按相关性与字符预算召回；失败不影响主链路 |
+| 对话记录 | `chat_repo` | 用户消息与图片只落审计；图片不送模型 |
+
+### 9.9 工具与技能
+
+| 工具 | 用途 | 当前接线 |
+|---|---|---|
+| `web_search_tool` | Tavily 联网搜索 | Mission 对话的 function calling 工具；经能力闸门 |
+| `stock_data_tool` | 行情数据 | Mission 对话 / 选股场景；经能力闸门 |
+| `wechat_publisher` | 公众号发布 | **B10 未接线**；Gate 2 前不得真实发布 |
+| `grill_me` | 结构化追问 | Mission 对话使用 |
+| `tool_registry` | 工具注册与描述 | 统一注册入口 |
+
+### 9.10 RAG 与实验面
+
+- `backend/rag/`（`rag_service.py` / `vector_store.py`）与 `app_rag.py`（Streamlit）属于 agentic-rag 实验控制台，依赖 `[rag]` 组。
+- 生产 API 不依赖 RAG 组；`[v2]` 部署不 import `langchain_*` / `praisonaiagents`，避免启动失败。
+- `eval/` 提供 runner / judge / mock_agent / cases，用于离线评测，不进入线上请求链路。
 
 ---
 
-## 7. 接口契约 `【基线】`
+## 10. 治理、安全与合规
 
-### 7.1 Repository（唯一数据边界）
+### 10.1 三道闸门
 
-```js
-// services/repository.js —— v1 只实现 LocalFixtureAdapter
-// 统一包裹：所有 adapter 返回 { code, data, message }；调用方只消费 data
-import { TOPIC_DEFAULT, ROLES, PLAN_SEED, DISCUSSION, CONSENSUS, EXEC_STEPS } from '@/domain/fixtures.js'
-export const MissionRepository = {
-  async getInitialMission() { return { code: 0, message: 'ok',
-    data: { topic: TOPIC_DEFAULT, roles: [...ROLES], plan: PLAN_SEED, discussion: DISCUSSION, consensus: CONSENSUS } } },
-  async getExecSteps()      { return { code: 0, message: 'ok', data: EXEC_STEPS } },
-  async recordEvent(entry)  { return { code: 0, message: 'ok', data: null } }  // v1 no-op
-}
+| 闸门 | 位置 | 规则 |
+|---|---|---|
+| Gate 1 | 计划确认 | 计划未确认不派发 |
+| Gate 2 | 外部副作用 | 未授权不推进 external 任务；`gateManual` 可要求人工审批 |
+| Gate 3 | 交付验收 | 未验收议题不关闭 |
+
+### 10.2 副作用与授权矩阵
+
+| Scope | 动作 | 控制 |
+|---|---|---|
+| `llm` | 外部 LLM 推理 | 总闸 + token + 票据 + 显式 scope；默认 dry_run |
+| `deliberation` | 议事真实调用 | 一次性票据 + TTL 600s + `llm` 双 scope |
+| `execution` | 执行真实调用 | 一次性票据 + TTL 3600s + `llm` 双 scope |
+| `publish` | 对外发布 | 必须 Gate 2；B10 未接线 |
+| `notify` | 邮件 / IM / Webhook | 必须 Gate 2；B10 未接线 |
+| `write_db` | 内部写入 | 不进 Gate 2，但必须审计 |
+
+### 10.3 红线
+
+1. 禁用 `v-html`；用户可控文本全部模板转义。
+2. 前端零外链资源；不加载 CDN 字体 / 图标 / 脚本。
+3. 前端不存密钥、token、用户身份信息；密钥不落 SQLite、不进审计与日志。
+4. `gate_done=false` 时，external 任务不得置为 `done`，日志 / 徽章 / 产出物不得出现完成表述（FR-13 / BR-13）。
+5. 禁止绕过 Gate 1/2/3；禁止把模拟执行包装成「已真实发布」。
+6. `audit_log` append-only：只 INSERT，不 UPDATE / DELETE。
+7. 外部调用失败 / 超时结果一律不采信；按三级处置并保留审计。
+
+---
+
+## 11. 配置、运行与部署
+
+### 11.1 配置入口
+
+`backend/settings/__init__.py` 是配置唯一读取入口；`.env` 锚定 `backend/.env`，部署环境读进程环境变量。
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `MISSION_DB_PATH` | `backend/mission.db` | SQLite 路径；相对路径按 `backend/` 解析 |
+| `CORS_ORIGINS` | `localhost:5173,localhost:4173` | 显式来源，禁止 `*` |
+| `LOG_LEVEL` | `INFO` | 日志级别 |
+| `AGENT_LIVE_ENABLED` | `false` | 真实出域总闸 |
+| `AGENT_RUN_TOKEN` | 空 | live 必填；启动期 fail-fast |
+| `AGENT_LLM_BACKEND` | `praison` | `praison` / `langchain` |
+| `AGENT_LLM_TIMEOUT` | `600` | 单次调用超时（秒） |
+| `AGENT_LLM_MAX_RETRIES` | `2` | 重试次数 |
+| `CHAT_*` / `PRAISON_*` / `EMBEDDING_*` | 空 | 模型、密钥、base_url |
+| `HYDE_ENABLED` / `RERANK_MODEL` / `CANDIDATE_K` | `true` / BGE reranker / 20 | RAG 检索增强 |
+
+### 11.2 本地开发
+
+```bash
+# 后端
+cd backend
+python -m pip install -e '.[v2]'
+alembic upgrade head
+python db/seed.py          # 幂等 seed（事实基线）
+python app/main.py         # http://localhost:8000
+
+# 前端
+cd frontend
+npm install
+npm run dev                # http://localhost:5173，/api 反代 8000
 ```
 
-| 规则 | 内容 |
+### 11.3 生产形态
+
+- 前端 `npm run build` 产出 `frontend/dist`，由静态服务器托管；`base` 构建期固定为 `/`，禁止运行时 `window.location` 硬跳。
+- 后端 `uvicorn app.main:app`；Nginx / 网关把 `/api` 反代到后端，保留 `/api` 前缀。
+- 反向代理需配置 history fallback；CORS 来源改为生产域名。
+- 仓库内未提交容器编排 / IaC 文件；部署通过环境变量注入配置（含 CloudBase Run 场景）。
+
+### 11.4 运维脚本
+
+| 脚本 | 用途 |
 |---|---|
-| 响应归一化 | 所有 adapter 返回统一形状 `{ code: 0, data, message }`；页面只消费 `data`（uni-stockweb 19 处兼容分支的反面） |
-| 事实源唯一（v0.2） | `domain/fixtures.js` 是**唯一代码事实源**；`LocalFixtureAdapter` 只 import 并包装，**不得复制常量**，避免 `fixtures.js` / `repository.js` / 组件三处各存一份 |
-| 错误模型 | `{ code, message, retryable }`；`retryable` 决定是否走失败策略 |
-| HTTP adapter | D1 通过后新增，`baseURL = import.meta.env.VITE_API_BASE`；请求/响应拦截只在这一层；**v2 豁免（9.5 ①）**：v2 后端服务采用原生 `fetch`（不引入 axios），D1 只读模板接口与 B06+ 端点均经此层，v1「不引入 axios」条款不改 |
-| 副作用 | v1 `recordEvent` 不产生网络请求；`external` 动作只在授权后被模拟回写 |
-
-### 7.2 组件契约（props / emits）
-
-| 组件 | props | emits |
-|---|---|---|
-| `Stage01Intake.vue` | `topic, budget, deadline, forbid, roles, canStart` | `field-change`, `toggle-role`, `start` |
-| `Stage02Deliberation.vue` | `discussion, consensus, roleCount` | `compile` |
-| `Stage03Plan.vue` | `plan, stats` | `toggle-plan`, `cycle-agent`, `remove-plan`, `add-plan`, `confirm` |
-| `Stage04Execution.vue` | `tasks, activePlan, execStep, gateOpen, gateDone` | `advance`, `to-deliver`, `retry`, `reassign`, `escalate`, **`reopen-gate`** |
-| `Stage05Delivery.vue` | `activePlan, consensus, forbid, budget, deadline, verified` | `verify`, `back-exec` |
-| `GateModal.vue` | `open, impact, task` | `approve`, `reject`, `cancel(Escape)` |
-| `ModeBar.vue` | `auto, gateManual, autoRunning, autoSteps, autoTotal, verified` | `toggle-auto`, `toggle-gate-manual`, `auto-run` |
-
-**类型约定（v0.2 补）**：props 全部为必填，类型如下——字符串组 `topic/budget/deadline/forbid`；数组组 `roles: RoleId[]`、`plan: PlanItem[]`、`tasks: Record<string, TaskRuntime>`、`discussion: DiscussionItem[]`、`log: LogEntry[]`；布尔组 `canStart/gateOpen/gateDone/auto/gateManual/autoRunning/verified/open`；数值组 `execStep/autoSteps/roleCount`（**`autoTotal: number`，不传函数**）、`stats`/`impact`/`task` 为对象。`emits` 名称与 `data-act` 一一对应，不额外透传 `toggle-auto`（该动作由 `ModeBar.vue` 独占）。
-
-**容器组件（v0.3 补，v0.4 修正口径）**：上表 `:265-269` 列出的 L06–L10 契约均为**父级透传的 props / emits 数据通道**，不是交互状态；容器自身不承载交互状态、不自建交互控件、不新造 `data-act` 动作名，五态按 `design.md` 3.0.1 判 `N/A + 原因`，而其承载 / 内嵌的 C 实体仍按 C 编号判五态（「**文件判 N/A、实体判 C 编号**」）。L09 的 `reopen-gate` 为**已登记动作的透传**（`design.md` 5 节已登记为 FR-13 合规缺陷修复、非视觉改动），非容器新造动作名；L06–L10 其余 emits 同理，均属父级数据通道。
-
-`【基线】` 组件不得自行读取 fixtures；所有数据由父级通过 props 传入或从 store getter 取得。`emits` 名称与 `data-act` 一致。
+| `scripts/backup_mission_db.py` | SQLite 备份 |
+| `scripts/restore_drill.py` | 恢复演练 |
+| `scripts/smoke_b12.py` | B12 冒烟检查 |
+| `runtime_ops` API | outbox 查看 / 取消 / drain、artifact、metrics |
 
 ---
 
-## 8. 构建与环境 `【实例】`
+## 12. 测试与验证
 
-| 项 | 配置 |
+### 12.1 后端
+
+| 范围 | 代表用例 |
 |---|---|
-| `vite.config.js` | `resolve.alias '@' → ./src`；`plugins: [vue(), AutoImport({imports:['vue','pinia']}), Components({resolvers:[ElementPlusResolver()]})]`；SCSS 注入见下条 |
-| SCSS 四份职责（v0.3 锁定三份，现行为四份；本文第 8 节与 design.md 2.1 各自文档侧口径一致） | `src/styles/tokens.scss` **只放 `:root { --* }`**（V2 机检的**实际值**来源；期望值来自 design.md 附录 A / A.1 / B）；`src/styles/tokens-vars.scss` **只放 SCSS `$*` 变量、无 `:root`、无 CSS 输出**，供 `additionalData: '@use "./src/styles/tokens-vars.scss" as *;'` 注入；`src/styles/global.scss` 只 `@use './tokens.scss'` 一次并由 `main.js` import 一次；`src/styles/element-overrides.scss` **只做 `--el-* → 自有 token` 映射、不定义新色值**，由 `main.js` import 一次（与第 12 节、ADR-009 的四份口径一致）。用相对路径而非 `@/`（dart-sass 的 `@use` 不保证解析 Vite alias）；避免 `:root` 被注入每个 SFC 重复输出、产物膨胀。**四处文件名与 design.md 2.1 / V2 完全一致** |
-| Element 基础样式 | 按需解析器自动引入 `base.css`；若 `--el-*` 变量缺失，回退显式 `import 'element-plus/theme-chalk/base.css'`（不引入全量 `dist/index.css`） |
-| `main.js` | `createApp(App).use(createPinia())` + **两个**样式文件（`global.scss` 含 `tokens.scss` 的 `:root`、`element-overrides.scss`）；`tokens.scss` / `tokens-vars.scss` 均不单独 import；**不** `app.use(ElementPlus)`、**不**循环注册图标 |
-| `base` | **构建期**决策：v1 明确部署在域名根，`vite.config.js` 写 `base: '/'`；若将来改子路径，必须改构建配置并重新出包，`import.meta.env.BASE_URL` **只用于运行时 URL 拼接**，不能替代构建期 `base`。**禁止任何 `window.location.href='/<path>'` 硬跳**（uni-stockweb 子路径 404 的根因） |
-| dev proxy | v1 不配（无后端）；D1 通过后照 uni-stockweb 增加 `/api` proxy + 生产 Nginx 反代与 history fallback 配置入库 |
-| `.env` | v1 仅 `VITE_APP_TITLE=执行中枢 · MISSION`（与顶栏一致）；不得把任何密钥写入前端 |
+| 议题与计划 | `test_new_mission_baseline`、`test_plan_confirm`、`test_plan_generate`、`test_fixtures_seed_contract`、`test_seed_facts` |
+| 执行与闸门 | `test_advance_contract`、`test_advance_observability`、`test_b08_b09_behavior`、`test_execution_real`、`test_gates_pending` |
+| Agent / 治理 | `test_b10_agent_runner`、`test_guard_execution`、`test_key_ledger`、`test_d4_dynamic_deliberation`、`test_flow_scopes` |
+| 五步编排 | `test_mission_flow`、`test_flow_spec`、`test_flow_spec_execution`、`test_flow_step5_equivalence`、`test_praisonai_mission_contract` |
+| 工作流 | `test_workflow` |
+| 对话 / 记忆 / 交付 | `test_chat_api`、`test_agent_catalog`、`test_memory_and_artifacts`、`test_memory_recall`、`test_progress_report`、`test_delivery` |
+| 数据与运维 | `test_schema_metadata`、`test_audit_append_only`、`test_backup_script`、`test_restore_drill`、`test_runtime_ops` |
+| 工具与角色 | `test_roles`、`test_grill_me_tool`、`test_stock_data_tool`、`test_web_search_tool`、`test_topic_templates` |
 
-**环境约束（来自既往踩坑）**：内嵌 shell 的 npm 依赖树安装因 Node shim / 本地代理污染会失败（`Invalid Version` / 空壳包）。`npm install` 由 Joe 在原生 Terminal.app 执行；本轮不安装依赖、不启动任何常驻进程、不跑 dev server。
+### 12.2 前端
+
+15 个 Vitest spec：`engine`、`store`、`repository`、`components`、`chat`、`deliberation`、`flowArtifact`、`localFlowResult`、`missionHistory`、`progressDigest`、`budgetGuard`、`topicTemplates`、`domain-helpers`、`fixtures`、`config`。
+
+### 12.3 验证命令
+
+```bash
+cd backend && pytest
+cd frontend && npm run test && npm run build && node scripts/check-tokens.mjs
+cd backend && alembic check
+```
+
+### 12.4 判据要点
+
+- 五步 golden 行为零回归；工作流通用引擎迁移不得改变对外 API 契约。
+- `gate_done=false` 路径：external 任务不得 `done`，日志不得含「发布完成」。
+- `audit_log` append-only：无 UPDATE / DELETE 路径。
+- Schema 零漂移：`alembic check` 通过。
+- 构建产物：零 CDN 引用、无 `v-html`、无集合外 hex。
 
 ---
 
-## 9. ADR 声明 `【实例】`
+## 13. ADR 与决策记录索引
 
-| ID | 决策 | 上下文 | 备选与否决理由 | 后果 |
-|---|---|---|---|---|
-| ADR-001 | 选档 2 多文件模块化 | 原型是档 1 单文件，976 行全量重绘 | 档 1 无法扩展；档 4 无后端需求 | 组件/领域/服务分层，构建仍单页 |
-| ADR-002 | Element Plus **按需引入**，不重复全量注册；图标用内联 SVG | uni-stockweb 全量注册 + 按需解析器并存，产出 1026KB chunk | 全量注册更简单但体积翻倍 | `--el-*` 覆盖层需显式验证；图标零依赖 |
-| ADR-003 | v1 不引入 vue-router | 五阶段是 `S.stage` 状态切换，非页面导航；引入路由会改变 URL/刷新行为，破坏 1:1 迁移 | 5 条子路由便于分享，但会新增刷新恢复语义 | D3 通过时按 uni-stockweb `createWebHistory` + 懒加载模式引入 |
-| ADR-004 | 状态与引擎分离：`engine.js` 纯函数 + `runner.js` 只管定时 | 原型 `autoTick` 可离线回归；曾做过一次性运行时冒烟（无脚本留痕），v0.2 起由 Vitest 断言固化 | 把定时器写进 store 会导致测试不可控 | 单测可覆盖 14 步链路，无需假时钟 |
-| ADR-005 | 单一 `useMissionStore`，不拆多 store | reset 要保留 auto/gateManual、autoTick 要调全部 action，拆 store 会引入跨 store 写 | 按领域拆 3 个 store 更「干净」但耦合更重 | store 文件较大，但只有一处真相源 |
-| ADR-006 | v1 不接真实 Agent 执行后端（**D4** 默认否）；`external` 动作只模拟并强制 Gate 2 | prd.md Out of Scope 1/2 与合规红线 BR-04 / BR-13 | 接 LLM/Agent 服务会让档位隐式升到 4，且产生真实副作用 | Repository 预留 adapter，**D4 签字通过才升级；D1 只读模板接口与此无关**；v2 后端技术架构见第 17 节 **ADR-012** |
-| ADR-007 | v1 不持久化；`reset` 只保留运行模式 | 原型刷新回初始态，等价迁移 | localStorage / persistedstate 会引入双写与状态残留 | 刷新即重放；D2 通过再引入单一存储源 |
-| ADR-008 | 不引入 ECharts / 图表库 | 全部进度是 0–100% 的条与百分比数字 | 引图表库增加 533KB 且无收益 | CSS 进度条，零外链 |
-| ADR-009 | SCSS token 单一来源，样式文件**四份**职责固定（`tokens.scss` / `tokens-vars.scss` / `global.scss` / `element-overrides.scss`） | uni-stockweb 69 处硬编码色架空了 token；v0.2 三处文件名冲突会让 V2 机检必然失败 | 组件内就地写色更快但违反 design.md R2 | V2 由 `scripts/check-tokens.mjs` 执行 design.md V2 四条断言：附录 A 26 条（`ROW`）+ 附录 A.1 身份色 11 条（`IDROW`）+ 附录 B 18 项（`BROW` / `EXPECT`）、双输入求交、`⊆` 越界断言（附录 B 第 5–7 行不参与，改列 V4 人工走查）、四份 SCSS 职责 |
-| ADR-010 | Vitest 覆盖领域层，组件层只做冒烟 | 状态机是风险最高处，视图是纯渲染 | 全量 E2E 需要常驻浏览器进程，与环境约束冲突 | 构建验证 + 纯函数单测为主 |
-| ADR-011 | 禁用 `v-html`，全部走 Vue 模板转义 | 原型字符串拼 HTML + `esc()`，迁移后无需再手工转义 | 保留 `esc()` 拼串会重演注入面 | `format.js` 只留纯文本格式化 |
+> v2.0 不重编号既有 ADR；外部 ADR 以源文件名为准。
 
----
-
-## 10. 避开参照工程的已识别架构债 `【实例】`
-
-2026-11-08 对 `uni-stockweb` 的静态分析结论，逐条转成本项目约束：
-
-| uni-stockweb 问题 | 本项目约束 | 落地位置 |
+| 来源 | 决策 | 状态 |
 |---|---|---|
-| `base=/stockweb/` 但 `window.location.href='/user/login'` → 子路径 404 | 禁止硬跳；URL 统一走 `BASE_URL` | ADR 第 8 节 / `vite.config.js` |
-| 后端响应格式不统一，19 处兼容分支散落 8 个页面 | Repository 边界归一化 `{code,data,message}`，页面只消费 `data` | 第 7.1 节 |
-| 全量 ElementPlus + 图标 与 unplugin 按需并存（1026KB chunk） | 二选一：按需 | ADR-002 / `main.js` |
-| token 在 `utils/auth` 与 Pinia persist 双写 | v1 无 token；D1 通过后单一存储源 | 第 5.1 节 / ADR-007 |
-| 组件层三目录 + composables 全空，三个 700–1400 行单体页 | 组件分层目录与 props/emits 契约先行 | 第 3 / 7.2 节 |
-| 69 处硬编码 hex 绕过主题 token | token 唯一来源 + 红线 R2 | design.md 第 2 / 8 节 |
-| 主色白字 2.21:1、次要文字 2.54:1 未达 AA | 全部文字组合实测 ≥4.5:1 | design.md 第 2.1 节 |
-| keep-alive 页面 `onBeforeUnmount` 不触发 + 匿名 resize 监听泄漏 | v1 不用 keep-alive；监听器统一在 `useAutoRunner` 的 `onUnmounted` 清理 | 第 3 节 / 第 5.3 节 |
-| 无 Git / ESLint 配置（lint 脚本必失败）/ 无测试 | `.eslintrc.cjs` 与 Vitest 随工程一起交付 | 第 2 / 13 节 |
-| 生产 `/api` 反代与 history fallback 无仓库内定义 | v1 无后端不欠债；D1 通过后配置必须入库 | 第 8 节 |
+| ADR-001 | v1 选档 2 多文件模块化 | **被 v2.0 档 4 取代** |
+| ADR-002 | Element Plus 按需引入，图标用内联 SVG | 仍有效 |
+| ADR-003 | v1 不引入 vue-router | 仍有效（v2 仍用 `topView`） |
+| ADR-004 | 状态与引擎分离；runner 只管定时 | 仍有效 |
+| ADR-005 | 单一 `useMissionStore` | 仍有效 |
+| ADR-006 | v1 不接真实后端 | **被 ADR-012 取代** |
+| ADR-007 | v1 不持久化 | **部分取代**：服务端 SQLite 持久化；前端仍不写状态快照 |
+| ADR-008 | 不引入 ECharts / 图表库 | 仍有效；工作流画布自研 |
+| ADR-009 | SCSS Token 单一来源，四份职责 | 仍有效 |
+| ADR-010 | Vitest 覆盖领域层，组件冒烟 | 仍有效，范围已扩展 |
+| ADR-011 | 禁用 `v-html` | 仍有效 |
+| ADR-012（原 v0.8 第 17 节） | v2 采用 FastAPI + SQLite + SQLAlchemy async + aiosqlite + Alembic | **现行** |
+| `ADR-workflow-orchestration.md` | 通用工作流 DAG：自研画布、零新表、SSE | implemented 2026-11-25 |
+| `design-main-agent-chat-orchestration.md` | Mission 对话驱动全流程；chat 独立 live 路径 | implemented 2026-11-21 |
+| `signoff-b10-sideeffects-adr.md` | 四类真实副作用、授权不连带、作废 / 重跑 | signed |
+| `signoff-b10-landing-adr.md` | B10 放行、鉴权三项、总闸 | signed 2026-11-15 |
+| `signoff-d4-dynamic-deliberation-adr.md` | 动态议事接入真实 Agent | signed |
+| `signoff-d4-execution-adr.md` | 执行接入真实 Agent | signed |
+| `signoff-f09-privacy-adr.md` | 隐私与内容合规框架 | signed |
 
 ---
 
-## 11. 风险与回退 `【基线】`
+## 14. 已知架构债与风险
 
-| 风险 | 触发 | 回退 |
-|---|---|---|
-| 按需引入后 `--el-*` 变量缺失、组件样式塌陷 | 首次构建 | 显式 `import 'element-plus/theme-chalk/base.css'`（仍不全量） |
-| 自动引擎定时器残留导致重复推进 | 切模式 / 重放 / 拒绝 | 五条清理路径单测覆盖；失败即回退到「分步确认」单模式 |
-| 等价迁移走样（视觉/行为偏差） | CODE 阶段 | 以 design.md **V1–V9** 与 prd.md 第 8 节验收组 A–G 为判据，逐项打回 |
-| 范围蔓延（顺手接后端 / 加页面） | **D1–D4** 未逐项签字 | 一律按 Out of Scope 拒绝，另开 ADR |
-| 内嵌 shell 装依赖失败 | 执行 `npm install` | 交由 Joe 在 Terminal.app 执行；不重试、不换镜像硬撑 |
-| 事实基线被「优化」 | 文案/ID 被改写 | prd.md 第 2 节为唯一事实源，红线 R11 |
-| 外部副作用绕过闸门 | Escape 取消审批后 EXEC_STEP 把未授权任务写成 done，**或日志仍输出「P5 发布完成」** | 以 `gateDone` 拦截 + 日志层白名单例外 + `reopen-gate` 恢复出口（FR-13 / BR-13 / prd.md 2.5 / design.md 3.3）；专项断言失败即回退到「仅分步确认」模式 |
-
----
-
-## 12. 测试与验证策略 `【基线】`
-
-| 层 | 内容 | 判据 |
-|---|---|---|
-| 单元测试 Vitest | `engine.nextAction` **正确 14 步时序**；`applyAction` 对 P1–P5 状态回写；闸门授权/拒绝/Escape；**`gateDone=false` 仅跳过该任务 `upd` 项、`execStep++` 不阻断**；**拒绝/Escape 路径日志不含「发布完成」**；**`reopen-gate` → `approve` 不自动续跑**；reset 保留模式；依赖与 `escalated` 跳过；`autoTotal=14` | 分支覆盖 100%，不依赖真实定时器；**执行者 = `tests/engine.spec.js`** |
-| 组件冒烟 | **design.md C01–C15** 五态渲染（含显式 N/A）+ **L01–L10 容器 N/A 与文件↔实体映射**、props/emits 触发、键盘 Space/Enter/Escape、审批取消恢复控件可达 | 对齐 prd.md 验收组 A–G 中**涉及视图**的部分；B（自动链）与 C / D（闸门合规）由领域层单测覆盖；**执行者 = `tests/components.spec.js`** |
-| 构建验证 | `npm run build` | 无报错；产物扫描零 CDN 引用、无 `v-html`、无集合外 hex |
-| 人工走查 | **1081 / 1080 / 901 / 900 / 641 / 640 六个临界宽度**、对比度、键盘全链路、**V9 授权拦截与恢复专项**、V6 输入框焦点环例外 | design.md V4–V7 + V9；V8 由事实快照比对覆盖；**附录 B 第 5–7 行字阶位置映射按 design.md 2.2 逐项核对（基础正文 / 标题 / ≤640 标题 / 达成度数字，顺序不可对调）** |
-| 事实快照比对 · Vitest | `prd.md` 第 2 节事实基线 vs `domain/fixtures.js`：议题原文 / DISCUSSION 4 条 / P1–P5 契约 / EXEC_STEPS 8 条日志 | **执行者 = `tests/fixtures.spec.js`**（从 `prd.md` 第 2 节 Markdown 表格提取字段，与 `fixtures.js` 常量逐字断言，不依赖浏览器）；**V8** 逐字一致，STEP 7 白名单例外仅在 `gateDone=false` 或 `escalated` 分支生效、授权通过路径保留原文；**CODE 阶段 DoD 必须包含该用例且全绿** |
-| Token 机检 | `node scripts/check-tokens.mjs`（工程根执行，一次性，非常驻进程） | design.md V2 四条断言：附录 A 26 条 + 附录 A.1 11 条 + 附录 B 18 项（`BROW` / `EXPECT` 解析）、双输入求交、`⊆` 越界断言、四份 SCSS 职责，失败即判 V2 不通过；脚本按 `path.resolve(import.meta.dirname, '../docs/design.md')` 读取 design.md、不依赖 cwd；先跑 design.md 自身三组正则**文档自检**（26 / 11 / 18 编号连续、第 5–7 行 span 数 / 拆分项数回归；`BROW` **必须**扫 `sectionB` 且必须使用收紧后的正则，两道防线均为强制）；**附录 B 第 5–7 行不作期望值求交，改列 V4 人工走查** |
-
-**覆盖率与依赖（v0.2 补，使判据可执行）**：`vitest.config.js` 配 `coverage.provider='v8'`、`coverage.include=['src/domain/**']`、`coverage.thresholds={branches:100,functions:100,lines:100,statements:100}`；devDeps 含 `@vitest/coverage-v8` / `@vue/test-utils` / `jsdom`（第 2 节）。若 100% 分支在 CODE 阶段确实无法达成，须由 Joe 签字把阈值降级并在 ADR 中记录，**不得默认忽略失败**。
-
-**V8 DoD（v0.5）**：`tests/fixtures.spec.js` 须作为 CODE 阶段的一条独立原子任务交付，断言覆盖上述四类字段逐字一致，并对 STEP 7 白名单例外做分支断言；该用例未列入 `A-PLAN.md` 的 DoD 或执行未全绿时，V8 判「未验证」，不得进入交付验收。
-
-**测试文件映射（v0.7 口径校准）**：第 12 节表格共 **6 行**，其中 **4 行有文件执行者**、2 行（构建验证 / 人工走查）由 CODE 阶段命令与人审承担、无文件执行者；4 个有文件执行者的验证与目录树 `tests/` / `scripts/` 一一对应——`tests/engine.spec.js` = 单元测试 Vitest（14 步 / 闸门 / 日志层专项 / effects）、`tests/components.spec.js` = 组件冒烟（C01–C15 五态 + L01–L10）、`tests/fixtures.spec.js` = V8 事实快照比对、`scripts/check-tokens.mjs` = V2 Token 机检（含三组正则文档自检）。`A-PLAN.md` 按这四个路径拆原子任务；任何判据里出现的测试文件，必须能在目录树找到同名文件。
-
-**日志层专项断言（v0.3，P0-2）**：单测构造「拒绝授权」与「Escape 取消」两条路径，推进 STEP 7/8 后断言 `log` 数组**不含 `发布完成`**、**含 `未获授权，跳过发布`**，且该条 `kind==='warn'`；任一失败即判 FR-13 / BR-13 / 验收组 D、G 不通过，并触发第 11 节「回退到仅分步确认」。
-
-**验证边界**：本轮只产出文档，未安装依赖、未启动 dev server、未做真机渲染。命令需在 CODE 阶段由 Joe 在原生终端执行：`npm install` → `npm run test` → `npm run build`。不擅自启动常驻进程；若临时起服务验证，测完立即按 PID 清理。
-
----
-
-## 13. PLAN / CODE 阶段接口（规范第 4 节）
-
-| 阶段 | 读取 | 输出 |
-|---|---|---|
-| PLAN | `prd.md` 第 4/5/8/9/10 节（**FR-01..FR-13、BR-01..BR-13、验收组 A–G**、字段索引、试点期豁免/代签/退出条件）<br>`design.md` 第 3.0/**3.0.1**/3.1/4/9/10 节（C01–C15 + L01–L10、布局、V1–V9）**+ 附录 A 26 条 / 附录 A.1 11 条 / 附录 B 18 项（含 `BROW` / `EXPECT`）**<br>`arch.md` 第 3/4/5/7/8/9 节（目录树编号映射含 `tests/` 三个用例文件、effects 契约、状态机、SCSS 四份职责、ADR）<br>**`design-A.html` 由 `../../mission.html` 承担**（相对 `docs/`，上溯两级到工作区根；design.md 9.1）<br>+ 两份约束基线：design.md / arch.md 中 `【基线】` 条款集合，按条款 ID 内联摘录（试点期豁免 + **Joe 代签三角色**，待本次签字）+ **历次独立评审报告链 `review-v0.1.md` … `review-v0.N.md`，以针对当前版本的最新一份未关闭项清单为准**（若该轮报告尚未产出，PLAN 不得启动；不得沿用上一版报告的结论） | `A-PLAN.md`：原子任务拆解、并行/串行依赖、DoD、风险回退 |
-| CODE | `A-PLAN.md` 单条原子任务 + 相关约束片段 | 源码；**一次只给一个原子任务**，不整包投喂 |
-| Agent 分工（v0.2 统一） | **档 2 中小项目采用单 Agent**：一次只给一个原子任务 + 该任务相关约束片段，不整包投喂。若 D3/D4 获批导致档位重评，再按规范第 4 节启用前端 / 逻辑 / 测试三 Subagent | 与 prd.md / design.md 的 Who builds 一致；上下文聚焦 |
-| 人审 | 每份实例产出、每个原子任务交付 | Joe 调优 / 审核 / 兜底；通用实践反向升级基线 |
-
-**提交前自查映射**（规范第 8 节）：**A 基线层 = 本文 `【基线】` 条款 + 档位；独立母版文件按「试点期豁免」暂缺，由 Joe 在本次 **代签 PM / 设计 / 架构三角色**，并同时签核规范 5.2 增量价值豁免与退出条件（prd.md 第 9 节）；产品化立项时补三角色独立签核**；B 实例层 = prd.md GWT + Out of Scope + 真实数据、design.md Token/字阶/C01–C15 五态/L01–L10 映射/红线/附录 A·B、本文技术栈/目录树编号/公共模块/effects 契约/ADR；C 执行层 = 待 `A-PLAN.md`；D 组织层 = 三份文档权责与升级流程。未签核豁免与 D1–D4 前不得进入 PLAN。
-
----
-
-## 14. 安全与合规约束 `【基线】`
-
-1. 禁用 `v-html`；所有用户可控文本经 Vue 模板转义。
-2. 零外链资源，不加载 CDN 字体/图标/脚本。
-3. 前端不存密钥、token、用户身份信息。
-4. `external` 级别动作必须有显式授权记录（事件流 `gate` / `ok` 日志），自动放行亦须留审计日志（BR-04）；**`gateDone=false` 时引擎不得把该任务置为 `done`，不得在日志 / 徽章 / 产出物中出现完成表述**（BR-13 / FR-13）；STEP 7 日志按 `prd.md` 2.5 白名单例外条件化。
-5. 禁止为演示方便绕过 Gate 1/2/3；禁止把模拟执行包装成「已真实发布」——**包括事件流日志文案在内的所有输出**。
-
----
-
-## 15. 待确认决策（需 Joe 签字后才进入 PLAN）
-
-| ID | 决策 | 默认 | 影响 |
+| # | 风险 / 债 | 影响 | 处理 |
 |---|---|---|---|
-| D1 | v1 是否接**只读议题模板接口** | 不接，Repository 预留 | 决定是否引入 axios / dev proxy / 生产反代；**只读模板不触发档位重评** |
-| D2 | 是否 `localStorage` 持久化 | 不持久化 | 决定是否引入 persistedstate 与刷新恢复语义 |
-| D3 | 是否需要多议题归档页 | 不做 | 决定是否引入 vue-router 与路由级状态 |
-| D4（v0.2 新增） | 是否接**真实 Agent 执行后端 / LLM 服务** | 不做 | 与 D1 严格区分；若开启须显式重评档位、另开 ADR，不得由 D1 顺带引入 |
-
-> **签字口径（本次，适用于本文 `版本 / 状态` 字段标注的版本）**：D1–D4 **四项须逐项签字**，不得合并成一次「全部默认否」；签字对象以本表定义为准（`prd.md` 第 1 / 9 / 10 节已同步为 D1–D4）。试点期代签三角色、规范 5.2 增量价值豁免与退出条件见 `prd.md` 第 9 节，同属本次签字项。
+| 1 | Mission 对话的 LLM 调用默认 `live` 且不经过 `guard` 票据 / 总闸；工具调用仅经 `check_capability` | 出域控制弱于 Agent 运行链路；联网搜索可在无 `approval_ref` 下发生 | 依赖 API 暴露面、`AGENT_RUN_TOKEN`、反向代理与网络读总闸；后续如需统一治理，应补 ADR |
+| 2 | SQLite 单进程 + WAL | 不支持多实例并发写 / 水平扩展 | 明确定为本阶段非目标；扩展前先迁移数据库 |
+| 3 | 工作流 / 记忆 / outbox / 交付物均以 `audit_log` 最新行投影 | 无独立表约束与索引，数据量增长后查询变慢 | 当前规模可接受；超阈值再评估建表（需单独 ADR） |
+| 4 | 无用户体系，`actor_ref` 为匿名标识 | 不能做细粒度权限与多租户 | 当前以服务端签发 + token + 网关控制；产品化前另开 ADR |
+| 5 | 实验面与生产面共存（`agent_factory` / `praisonai_*` / `app_rag.py`） | 误 import 可能产生未授权副作用或启动失败 | 生产链路禁止 import；`[v2]` 不安装 `[rag]` 依赖 |
+| 6 | 前端无 router | 不支持深链接 / 多标签页独立状态 | 刷新由服务端复原；如需要再引入 router（需 ADR） |
+| 7 | 依赖分组安装 | 默认 `pip install .` 无依赖，易误判环境损坏 | README / 本文明确 `.[v2]` / `.[rag]` 选组 |
+| 8 | 仓库内无部署编排文件 | 环境一致性依赖人工配置 | 生产部署前补 IaC / 启动脚本 |
+| 9 | v1 文档行号引用漂移 | 旧文档中的 `arch.md:NNN` 可能失效 | 以章节标题 / 条款 ID 为准；v2.0 已在头部提示 |
 
 ---
 
-## 16. 变更记录
+## 15. 变更记录
 
 | 日期 | 版本 | 变更 |
 |---|---|---|
-| 2026-11-08 | v0.1 | 首版；档 2；技术栈锁定自 uni-stockweb；11 条 ADR；10 条架构债对照；状态待 Joe 审核 |
-| 2026-11-09 | v0.2 | 按 `review-v0.1.md` 收敛：修正 14 步时序与 `gateDone` 拦截；固定 `effects` 返回契约；Repository 统一包裹 + 事实源唯一；补组件类型/`reopen-gate`/devDeps 与覆盖率阈值；SCSS 拆分与 `base` 构建期明确；D1/D4 拆分；单 Agent 与试点期豁免；状态待 Joe 审核 |
-| 2026-11-09 | v0.3 | 按 `review-v0.2.md` 收敛：修订目录树 C-ID/L-ID 标注、SCSS 样式文件职责与 ADR-009、`effects` 字段名与 openGate 等价说明、头部决策记录、`vitest.config.js` / `.env` / `scripts/` 与 V1–V9；补日志层专项断言、引擎「仅跳过该任务 upd」语义、`reopen-gate` 不自动续跑、V9 走查、D1–D4 逐项签字与 Joe 代签三角色；关闭结论见 `review-v0.3.md`；状态待 Joe 审核 |
-| 2026-11-09 | v0.4 | 按 `review-v0.3.md` 收敛：① 组件编号说明改为「21 文件 = 10 L + 11 C 宿主 / 独立，括号 C-ID 是承载实体编号」，7.2 容器说明改为透传数据通道、文件判 N/A 实体判 C 编号；② 第 12 节补 **V8 事实快照比对**专项，Token 机检改按 design V2 四条断言，ADR-009 与第 8 节同步「实际值来源 / 期望值来源」；③ 组件冒烟判据缩小到验收组 A–G 的视图部分；④ 目录树补第三轮评审报告、版本号与评审依据升 v0.4、PLAN 输入补「最近一轮评审报告及其未关闭项清单」、路径基准统一；⑤ 历史变更记录不再自证关闭。关闭结论以本版独立评审报告判定；状态待 Joe 审核 |
-| 2026-11-09 | v0.5 | 按第四轮独立评审报告收敛：① 头部评审依据、目录树、PLAN 输入的「最近一轮报告」改为**不写死编号的规则**（`review-v0.1.md` … `review-v0.N.md`，以针对当前版本的一份为准，未产出则不得启动 PLAN）；② 第 12 节「事实快照比对」补执行者 `tests/fixtures.spec.js`、Vitest 断言形式与 V8 DoD；③ ADR-009 / Token 机检同步附录 B 的 `BROW` / `EXPECT`；④ 7.2 容器说明删去反驳已删命题的残留论证，补明 L09 `reopen-gate` 为已登记动作透传；⑤ 第 8 节与 PLAN 输入的样式文件份数统一为**四份**、补 `element-overrides.scss` 职责，与 ADR-009 一致；⑥ 版本号、上游输入、代签与签字口径同步 v0.5。关闭结论以本版独立评审报告判定；状态待 Joe 审核 |
-| 2026-11-09 | v0.6 | 按第五轮独立评审报告收敛：① **P1-2** 目录树 `scripts/` 同级补 `tests/`（`fixtures.spec.js` / `engine.spec.js` / `components.spec.js`），第 12 节单元测试、组件冒烟两行补「执行者 = 对应 spec 文件」并新增**测试文件映射**段，PLAN 输入与目录树引用同步；② **P0-1 连带** Token 机检判据补 design.md 自身三组正则文档自检与 `sectionB` 作用域，目录树 scripts 注释补文档自检；③ **P1-1 连带** 第 8 节四份口径标注 design.md 2.1 已同步为四份；④ **P2-3** 头部评审依据去掉括号里写死的当前版本号常量；⑤ 版本号、上游输入、目录树内 prd/design 版本、代签与签字口径同步 v0.6。关闭结论以本版独立评审报告判定；状态待 Joe 审核 |
-| 2026-11-10 | v0.7 | 按第六轮独立评审报告收口：① **P1-1 连带** 第 12 节 Token 机检与 ADR-009 同步「附录 B 第 5–7 行改列 V4 人工走查、不作期望值求交」，人工走查行补字阶位置判据；② **P2-1** 目录树注释去掉 v0.6 后缀，PLAN 输入 / 提交前自查 / 签字口径的写死版本改为「本次」；③ **P2-2** Token 机检判据的 `BROW` 作用域按 design.md 段落界定规则统一为「`sectionB` + 收紧正则均为强制」，不再有「只扫 `sectionB`」与「任一取其一」的二选一读法；④ **P2-3** 测试文件映射改「6 行中 4 行有文件执行者」、第 8 节 SCSS 第四份不再写死 v0.5 / v0.6；⑤ **P2-4** Token 机检补 `check-tokens.mjs` → `docs/design.md` 的路径基准（`path.resolve(import.meta.dirname, '../docs/design.md')`），与 9.1 原型基准区分。关闭结论以针对本版的独立评审报告判定；状态待 Joe 审核 |
-| 2026-11-11 | v0.8 | 按 Joe 决策新增第 17 节 **ADR-012**：v2 后端服务技术架构 `FastAPI` + `SQLite` + `SQLAlchemy`（async / `AsyncSession`） + `aiosqlite` + `Alembic`；第 2 节网络行、ADR-006 后果列挂接索引，头部版本 / 评审依据 / 上游输入同步。**第 12 节验证矩阵、目录树、Gate 2 红线、v1 技术栈与 21 个 `.vue` 零改动**，v1 档 2 与范围不变。关闭结论以 `review-v0.8.md` 判定，本文不自证；状态待 Joe 审核 |
-| 2026-11-12 | v0.9 | 2026-11-12 立项授权升版：改写 ADR-012「数据表结构未指定」边界为「已指定（见 `A-PLAN.md` 第 9.3 节）」；登记 ① `arch.md:262` v2 原生 `fetch` 豁免（不改 v1「不引入 axios」条款）、② 精确版本（`backend/pyproject.toml` 23 项）、③ 鉴权口径（会话级匿名标识 + 服务端签发）；v1 档 2 / 验证矩阵 / Gate 2 红线 / 21 个 `.vue` 零改动。关闭结论以针对 v0.9 的独立评审报告判定，本文不自证；状态待 v0.9 独立评审 |
+| 2026-11-28 | **v2.0** | **按当前代码结构性重写**：档位重评为档 4；新增后端 API / 服务 / 数据访问 / 数据模型 / Agent 运行时 / 治理与安全 / 配置与部署 / 测试矩阵；前端章节更新为 30 个 `.vue`、`topView` 导航、HTTP 默认适配器、刷新复原；ADR 索引纳入 workflow / chat / B10 / D4 / F09 记录；新增已知架构债。v0.1–v0.9 变更摘要保留在上表 |
+| 2026-11-12 | v0.9 | 立项授权升版：登记 v2 原生 fetch 豁免、精确版本、鉴权口径；v1 契约不变 |
+| 2026-11-11 | v0.8 | 新增 ADR-012：v2 后端技术架构 FastAPI + SQLite + SQLAlchemy async + aiosqlite + Alembic |
+| 2026-11-10 | v0.7 | 按第六轮评审收口：Token 机检 / 附录 B / 测试文件映射 / 路径基准 |
+| 2026-11-09 | v0.6 | 补 `tests/` 三个用例、Token 文档自检、四份 SCSS 口径 |
+| 2026-11-09 | v0.5 | 评审依据改为不写死编号；补 V8 事实快照比对；容器说明修正 |
+| 2026-11-09 | v0.4 | 组件编号口径修正；V8 专项；Token 机检四条断言 |
+| 2026-11-09 | v0.3 | 目录树 C/L 编号、SCSS 职责、effects 字段名、日志层专项断言 |
+| 2026-11-09 | v0.2 | 14 步时序、gateDone 拦截、effects 契约、Repository 归一化 |
+| 2026-11-08 | v0.1 | 首版：档 2、技术栈锁定自 uni-stockweb、11 条 ADR、10 条架构债对照 |
 
 ---
 
-## 17. v2 后端服务技术架构（ADR-012，v0.8 登记）`【实例】`
+## 附录 A · 关键文件索引
 
-> 本节是 **v2 决策登记**，不是 v1 范围变更：档 2 单 Agent、`A-PLAN.md` 的 16 条原子任务、D1–D4 的 v1 全否行、`external` 仅模拟并强制 Gate 2、「零真实外部副作用」合规红线，以及第 3 节目录树（v1 不建 `backend/` 目录）**均不变**。登记在文末而非第 2 节技术栈表 / 第 11 节 ADR 表，是为避免在已冻结表格中插入行使第 12–16 节全部行号漂移、破坏 `A-PLAN.md` 与历次评审报告的证据链；第 2 节「网络」行与 ADR-006 已挂接本节索引。
-
-| 层 | 选型 | 说明 |
-|---|---|---|
-| Web 框架 | `FastAPI` | Python 异步 Web 框架；v2 承载 D1 只读议题模板接口与 D4 Agent 执行服务 |
-| 数据库 | `SQLite` | 本地文件数据库；v2 以服务端为事实源，刷新对账语义见 `A-PLAN.md` 第 6 节 D2 |
-| ORM / 会话 | `SQLAlchemy`（async / `AsyncSession`） | 异步 ORM 与会话管理 |
-| 异步驱动 | `aiosqlite` | SQLite 的 asyncio 驱动 |
-| 迁移 | `Alembic` | 版本化 schema 迁移 |
-
-**ADR-012 · 决策**：v2 后端服务采用 `FastAPI` + `SQLite` + `SQLAlchemy`（async / `AsyncSession`） + `aiosqlite` + `Alembic`。
-
-- **上下文**：D4（真实 Agent 执行后端 / LLM 服务）已在 `A-PLAN.md` 第 6 节批准为 v2 P0 父项；D1 只读议题模板接口由同一服务承载、仍经 D4 的单一 HTTP adapter 吸收（`A-PLAN.md` 第 6 节），不另建 axios 层。
-- **备选与否决理由**：本次决策为 Joe 直接指定的技术架构，**未做备选方案对比**；v2 立项重评档位时须补完整 ADR 论证，不得以「已选定」替代。
-- **后果**：显式重评档位 → 档 4、另开 ADR、单 Agent 改前端 / 逻辑 / 测试三 Subagent；Gate 2 升级为真实副作用前授权 + 审计日志 + 可撤销；补个人信息与内容合规标注（个人信息保护法 / GDPR）。
-- **边界（不得推断）**：数据表结构已在 `A-PLAN.md` 第 9.3 节**指定**（11 张表 + 字段 + 索引约定 `ix`），v2 立项时（2026-11-12）已批准；接口契约细节、部署形态、真实副作用清单、鉴权与审计日志方案其余项，B10 ADR（`signoff-b10-sideeffects-adr.md`）已签框架、具体落地仍待 B08–B13 评审推进；CODE 阶段出现任何超出已批准范围的后端依赖、HTTP adapter 或持久化实现，一律按 `A-PLAN.md` 第 5 节「范围蔓延」以 Out of Scope 拒绝。
-
-**三份基线同步点**：`prd.md` 第 1 节 Out of Scope 1 / `design.md` 第 12 节 / 本文第 2 节与 ADR-006 / `A-PLAN.md` 第 6 节；关闭状态以 `review-v0.8.md` 判定。
-
-**v0.9 已落地登记（2026-11-12 立项授权）**：
-- **① fetch 豁免**：v2 后端服务采用原生 `fetch`（不引入 axios），D1 只读模板接口与 B06+ 端点均经 `arch.md:262` 的 HTTP adapter 层；v1「不引入 axios」条款不改（见 9.5 ① / 7.1 表）。
-- **② 精确版本**：`backend/pyproject.toml` 为唯一事实源（23 项，均 agentenv 实测）；核心栈 `fastapi[standard]==0.141.1` / `uvicorn[standard]==0.46.0` / `sqlalchemy[asyncio]==2.0.49` / `pydantic==2.13.4` / `python-dotenv==1.2.2` / `aiosqlite==0.22.1` / `alembic==1.20.1`，详见 `A-PLAN.md` 第 10.3 节。
-- **③ 鉴权口径**：操作者标识先用**会话级匿名标识 + 服务端签发**，`actor_ref` 保持占位，不建 `users` / `auth_*` 表；产品化时另开 ADR（见 9.5 ③ / 10.2 写库行）。
+| 主题 | 文件 |
+|---|---|
+| 应用装配 | [backend/app/main.py](../backend/app/main.py) |
+| 配置唯一入口 | [backend/settings/__init__.py](../backend/settings/__init__.py) |
+| ORM Base / 会话 | [backend/models/__init__.py](../backend/models/__init__.py) |
+| Agent 运行器 | [backend/agent/runtime/runner.py](../backend/agent/runtime/runner.py) |
+| 授权闸门 | [backend/agent/runtime/guard.py](../backend/agent/runtime/guard.py) |
+| 五步编排 | [backend/agent/runtime/mission_flow.py](../backend/agent/runtime/mission_flow.py) |
+| 通用工作流 | [backend/agent/runtime/workflow_engine.py](../backend/agent/runtime/workflow_engine.py) |
+| LLM 出域 | [backend/agent/llm/service.py](../backend/agent/llm/service.py) |
+| 前端状态入口 | [frontend/src/stores/mission.js](../frontend/src/stores/mission.js) |
+| 前端 HTTP 适配 | [frontend/src/services/repository.js](../frontend/src/services/repository.js) |
+| 依赖事实源 | [backend/pyproject.toml](../backend/pyproject.toml) · [frontend/package.json](../frontend/package.json) |

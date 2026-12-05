@@ -52,7 +52,7 @@ export const STAGES = [
   { id: 1, name: '提交议题', sub: '定义目标与约束' },
   { id: 2, name: '专家议事', sub: '多角色讨论收敛' },
   { id: 3, name: '计划确认', sub: '结论编译为契约' },
-  { id: 4, name: '编排执行', sub: '主 Agent 派发追踪' },
+  { id: 4, name: '编排执行', sub: 'Mission 派发追踪' },
   { id: 5, name: '结果交付', sub: '汇总与验收' }
 ]
 

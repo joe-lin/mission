@@ -48,6 +48,7 @@ class LLMService:
         timeout: int | None = None,
         max_retries: int | None = None,
         invoker: Invoker | None = None,
+        tools_invoker=None,
         verbose: bool | None = None,
     ) -> None:
         self.backend = backend or app_settings.agent_llm_backend
@@ -59,6 +60,7 @@ class LLMService:
         # 改由 invoke() 用标准 logging 打一条摘要（单次、脱敏）。
         self.verbose = app_settings.agent_llm_verbose if verbose is None else verbose
         self._invoker = invoker
+        self._tools_invoker = tools_invoker  # 工具循环的可注入调用体（测试 / 特殊后端）
 
     def describe(self) -> dict:
         """授权前登记信息：出域范围 / endpoint / 超时 / 重试。绝不返回密钥。"""
@@ -86,8 +88,9 @@ class LLMService:
             # 不 import agent.agent_factory（避免其模块级发布/联网工具副作用）。
             "call_chain": f"LLMService.invoke(LIVE) → agent.llm.factory.{call_target}",
             "readonly": (
-                "只读 Agent：指令前缀 + 空工具集；不加载发布 / 联网工具；"
-                "D4 逐角色 RunSpec 复用 prompts/*.txt 文本，同样只读"
+                "D4/D8 只读链路：指令前缀 + 空工具集，不加载发布 / 联网工具；"
+                "P1 Mission 对话经 invoke_with_tools 单独挂载 web_search（联网检索），"
+                "由模型自主判断调用；发布工具始终不加载"
             ),
             "deliberation": (
                 "D4 动态议事逐角色 RunSpec(agent_name=...) 亦只经 LLMService.invoke(LIVE)；"
@@ -274,6 +277,111 @@ class LLMService:
     def invoke(self, prompt: str, mode: RunMode = RunMode.DRY_RUN) -> str:
         """只要正文的调用方沿用此入口（行为不变）；用量见 invoke_with_usage。"""
         return self.invoke_with_usage(prompt, mode)[0]
+
+    def invoke_adapter_sync(
+        self, prompt: str, *, adapter_id: str,
+        config: dict | None = None, session_id: str = "",
+        mode: RunMode = RunMode.LIVE,
+    ) -> tuple[str, dict, dict]:
+        """CLI Agent 后端入口（SDK 后端不走这里）。
+
+        同步方法：由 chat_agent / AgentRunner 放进线程池，避免阻塞事件循环。
+        不 import 具体 CLI 程序，命令拼装与进程执行都在 agent.adapters 内。
+        """
+        from app.services import agent_adapter_service
+
+        return agent_adapter_service.invoke_sync(
+            adapter_id, prompt, mode=mode, session_id=session_id, config=config,
+        )
+
+    def invoke_with_tools(
+        self,
+        prompt: str,
+        mode: RunMode,
+        tools: list,
+        tool_dispatcher,
+        *,
+        max_tool_calls_per_turn: int = 3,
+    ) -> tuple[str, dict, list]:
+        """带工具的多轮调用（function calling）。返回 (正文, token 用量, 工具调用记录)。
+
+        与 invoke_with_usage 的区别：把 tools + execute_tool_fn 传给底层，
+        让模型自主决定何时调用工具（如联网搜索），底层执行后把结果回灌模型再出正文。
+        - praison：llm.get_response(prompt, tools=..., execute_tool_fn=..., stream=False)
+        - langchain：当前不支持工具循环，回退到无工具调用（避免静默失败）。
+        dry_run 恒不联网，也不触发任何工具。
+        """
+        if mode is RunMode.DRY_RUN:
+            return f"[dry_run] 未发起真实 LLM 调用（prompt {len(prompt)} 字，工具 {len(tools)} 个）", {}, []
+
+        tool_calls_log: list = []
+
+        def _dispatch(name, arguments, tool_call_id=None, **kwargs):
+            record = {"name": name, "arguments": arguments}
+            tool_calls_log.append(record)
+            try:
+                result = tool_dispatcher(name, arguments, **kwargs)
+                record["ok"] = True
+                return result
+            except Exception as exc:  # noqa: BLE001 - 把工具错误回灌给模型
+                record["ok"] = False
+                record["error"] = f"{type(exc).__name__}: {exc}"
+                return f"工具执行失败：{type(exc).__name__}: {exc}"
+
+        if self.backend != "praison" and self._tools_invoker is None:
+            # langchain 分支暂不提供工具循环：宁可退化为纯文本，也不谎称有工具。
+            text, usage = self.invoke_with_usage(prompt, mode)
+            return text, usage, tool_calls_log
+
+        def _default_tools_call(p: str) -> tuple[str, dict]:
+            try:
+                from agent.llm import factory
+            except ImportError as exc:
+                raise AgentRunError(
+                    "LLM 后端依赖未安装：请在 backend/ 执行 pip install '.[rag]'"
+                ) from exc
+            res = factory.praison_llm.get_response(
+                p,
+                tools=tools,
+                execute_tool_fn=_dispatch,
+                verbose=self.verbose,
+                return_token_usage=True,
+                stream=False,
+                max_tool_calls_per_turn=max_tool_calls_per_turn,
+            )
+            if isinstance(res, tuple) and len(res) == 2:
+                return self._coerce(res[0]), self._normalize_usage(res[1])
+            return self._coerce(res), {}
+
+        tools_call = self._tools_invoker or _default_tools_call
+
+        last: Exception | None = None
+        started = time.monotonic()
+        for attempt in range(self.max_retries + 1):
+            tool_calls_log.clear()
+            try:
+                text, usage = tools_call(
+                    prompt, tools, _dispatch, max_tool_calls_per_turn
+                ) if self._tools_invoker else tools_call(prompt)
+                elapsed = time.monotonic() - started
+                logger.info(json.dumps({
+                    "level": "info",
+                    "event": "llm_tool_call_done",
+                    "backend": self.backend,
+                    "attempt": attempt + 1,
+                    "elapsed_s": round(elapsed, 1),
+                    "prompt_chars": len(prompt),
+                    "answer_chars": len(text or ""),
+                    "tool_calls": tool_calls_log,
+                    "token_usage": usage,
+                }, ensure_ascii=False))
+                return text, usage, list(tool_calls_log)
+            except Exception as exc:  # noqa: BLE001 - 重试后统一收敛
+                last = exc
+        detail = f"{type(last).__name__}: {last}" if last else "未知错误"
+        raise AgentRunError(
+            f"带工具的 LLM 调用失败（已重试 {self.max_retries} 次）: {self._scrub(detail)}"
+        )
 
 
 llm_service = LLMService()

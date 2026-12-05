@@ -1,10 +1,9 @@
 """ORM Base、异步会话工厂与 SQLite 连接参数。
 
-A-PLAN.md 9.3：Base.metadata 是 SQLite 建表的唯一 schema 来源；
-禁止绕过 Alembic 直接建表，建表只由 `alembic revision --autogenerate` 生成。
-索引命名键用 SQLAlchemy 2.0 标准 `ix`（参考项目写 `idx`，见待拍板项 ⑦）。
+Base.metadata 是 SQLite 建表的唯一 schema 来源；
+建表只由 `alembic revision --autogenerate` 生成。
 """
-from sqlalchemy import MetaData, event
+from sqlalchemy import MetaData, event as sa_event
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
@@ -33,26 +32,21 @@ AsyncSessionFactory = sessionmaker(
 )
 
 
-@event.listens_for(_async_engine.sync_engine, "connect")
+@sa_event.listens_for(_async_engine.sync_engine, "connect")
 def _sqlite_pragmas(dbapi_connection, connection_record):
-    # 9.3.5：aiosqlite 需显式开外键，FK ON DELETE CASCADE 才会生效；
-    # WAL 对应待拍板项 ⑤「单进程 + WAL」，并发写/多实例列为 v2 非目标。
     cursor = dbapi_connection.cursor()
     cursor.execute("PRAGMA foreign_keys=ON")
     cursor.execute("PRAGMA journal_mode=WAL")
+    # 并发写入等待窗口：worker 短事务提交前，webhook ingest 等锁而非立即 500。
+    cursor.execute("PRAGMA busy_timeout=30000")
     cursor.close()
 
 
-# 必须显式 import 全部 11 个 model：否则 Base.metadata 收不到表，
-# autogenerate 会生成空迁移，甚至误判为「删除全部表」。
-from . import mission            # noqa: E402,F401
-from . import registry_item      # noqa: E402,F401
-from . import discussion_item    # noqa: E402,F401
-from . import mission_consensus  # noqa: E402,F401
-from . import plan_item          # noqa: E402,F401
-from . import task_runtime       # noqa: E402,F401
-from . import exec_step          # noqa: E402,F401
-from . import event_log          # noqa: E402,F401
-from . import gate_approval      # noqa: E402,F401
-from . import audit_log          # noqa: E402,F401
-from . import topic_template     # noqa: E402,F401
+# event-centric 模型注册
+from . import event            # noqa: E402,F401
+from . import event_action_log  # noqa: E402,F401
+from . import event_case        # noqa: E402,F401
+from . import event_approval    # noqa: E402,F401
+from . import event_route_rule  # noqa: E402,F401
+from . import registry_item     # noqa: E402,F401
+from . import audit_log         # noqa: E402,F401

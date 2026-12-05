@@ -7,6 +7,7 @@ load_dotenv() 在本包首次导入时执行一次，路径显式锚定 backend/
 约定：任何模块都不得再裸调 os.getenv()，新增配置项一律加到这里。
 """
 from __future__ import annotations
+import json
 import os
 import logging
 from pathlib import Path
@@ -115,6 +116,127 @@ agent_llm_max_retries = _int("AGENT_LLM_MAX_RETRIES", 2)
 # 一条摘要（含耗时/字数，脱敏）。需要库级详细面板时置 true。
 agent_llm_verbose = _get("AGENT_LLM_VERBOSE", "false").lower() in ("1", "true", "yes")
 agent_live_enabled = _bool("AGENT_LIVE_ENABLED", False)
+
+# Event inbox Worker：闭环五组件的常驻驱动（timer 到期 / pending 事件 / outbox 投递）。
+# 默认 True 以保证「回答→inbox→run→outbox→用户」自动闭环；如需纯手动 drain 可显式置 False。
+# FastAPI lifespan 起常驻 worker，写事件/outbox 任务时以 asyncio.Event 唤醒。
+event_worker_enabled = _bool("EVENT_WORKER_ENABLED", True)
+
+# Outbox 通道插件配置（数据驱动启用）：JSON 对象，键为通道名，值为参数。
+#   {"local_event":{"enabled":true},"webhook":{"enabled":true,"url":"https://...","token":"..."}}
+# 未配置/空对象时回落到默认站内事件通道。具体投递由 app/channels 适配器完成，
+# 内核 event_worker 不 import 具体通道、不做网络调用。
+def _notification_channels() -> dict:
+    raw = _get("NOTIFICATION_CHANNELS", "").strip()
+    if not raw:
+        return {"local_event": {"enabled": True}}
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, dict) else {"local_event": {"enabled": True}}
+    except (ValueError, TypeError):
+        logger.warning("invalid NOTIFICATION_CHANNELS JSON, fallback to local_event")
+        return {"local_event": {"enabled": True}}
+
+
+notification_channels = _notification_channels()
+
+
+# 钉钉 Stream 双向通道（Phase 2）：凭据与总开关只放 env，绝不落库。
+# ClientId/ClientSecret 来自 open-dev.dingtalk.com 企业内部应用 + 机器人 Stream 模式。
+dingtalk_stream_enabled = _bool("DINGTALK_STREAM_ENABLED", False)
+dingtalk_client_id = _get("DINGTALK_CLIENT_ID", "")
+dingtalk_client_secret = _get("DINGTALK_CLIENT_SECRET", "")
+# allowlist 启动初始值（JSON 数组）；运营期变更走 app_config（append-only）覆盖。
+def _dingtalk_allowed_users() -> list[str]:
+    raw = _get("DINGTALK_ALLOWED_USERS", "").strip()
+    if not raw:
+        return []
+    try:
+        parsed = json.loads(raw)
+        return [str(x) for x in parsed] if isinstance(parsed, list) else []
+    except (ValueError, TypeError):
+        logger.warning("invalid DINGTALK_ALLOWED_USERS JSON, fallback to empty")
+        return []
+
+
+dingtalk_allowed_users = _dingtalk_allowed_users()
+dingtalk_allow_all_users = _bool("DINGTALK_ALLOW_ALL_USERS", False)
+# 消息驱动方式：chat（走 chat_service 对话）或 inbox（回灌 waiting workflow run）
+dingtalk_stream_mode = _get("DINGTALK_STREAM_MODE", "chat")
+
+
+def _event_sources() -> dict:
+    raw = _get("EVENT_SOURCES", "").strip()
+    if not raw:
+        return {"webhook": {"enabled": True}}
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, dict) else {"webhook": {"enabled": True}}
+    except (ValueError, TypeError):
+        logger.warning("invalid EVENT_SOURCES JSON, fallback to webhook")
+        return {"webhook": {"enabled": True}}
+
+
+event_sources = _event_sources()
+
+
+def _event_routes() -> dict:
+    """事件→Agent 分派规则。
+
+    JSON 对象：{"routes": [
+      {"source":"github", "types":["issues.opened",...], "mission_id":26,
+       "target":{"kind":"agent","agent_id":"","mode":"live","group_id":""}}
+    ]}
+    未配置 = 空 routes（事件只落审计，不触发 agent）——fail-closed 保持行为不变。
+    """
+    raw = _get("EVENT_ROUTES", "").strip()
+    if not raw:
+        return {"routes": []}
+    try:
+        parsed = json.loads(raw)
+        if isinstance(parsed, dict) and isinstance(parsed.get("routes"), list):
+            return parsed
+        if isinstance(parsed, list):
+            return {"routes": parsed}
+    except (ValueError, TypeError):
+        logger.warning("invalid EVENT_ROUTES JSON, fallback to no routes")
+    return {"routes": []}
+
+
+event_routes = _event_routes()
+
+
+# Agent 后端适配器（Agent Adapter 插件）：JSON 对象，键=适配器名，值=参数。
+# 内置预设：command（通用 CLI）/ codebuddy（codebuddy -p {prompt}）。
+# 未绑定 agent 时全部走原 SDK 链路；绑定在 AGENT_ADAPTER_BINDINGS 或 audit_log 快照中维护。
+def _agent_adapters() -> dict:
+    raw = _get("AGENT_ADAPTERS", "").strip()
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, dict) else {}
+    except (ValueError, TypeError):
+        logger.warning("invalid AGENT_ADAPTERS JSON, fallback to builtin presets")
+        return {}
+
+
+agent_adapters = _agent_adapters()
+
+
+def _agent_adapter_bindings() -> dict:
+    raw = _get("AGENT_ADAPTER_BINDINGS", "").strip()
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, dict) else {}
+    except (ValueError, TypeError):
+        logger.warning("invalid AGENT_ADAPTER_BINDINGS JSON, ignore bindings")
+        return {}
+
+
+agent_adapter_bindings = _agent_adapter_bindings()
 
 # B10 鉴权（2026-11-15 Joe 签字 ① C / ② A / ③ A，见 brief-b10-authentication.md §5）
 # ① C 分层 + fail-fast：凭证留空时 dry_run / 本地仍可用；但总闸一旦打开而凭证未配置，

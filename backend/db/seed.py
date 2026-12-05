@@ -1,7 +1,7 @@
-"""v2 事实基线种子脚本（B05，独立幂等，不建表）。
+"""共享种子脚本（独立幂等，不建表）。
 
-唯一事实源：docs/prd.md 第 2 节（¥20,000 / 14 天 / 不做爬虫比价 /
-roles 4 位 / 4 条发言 / 共识 / P1–P5 / 8 条 EXEC_STEPS / 9 类枚举），逐字一致。
+保留 mission / topic_template / registry_item 三类共享基线；
+5 步编排专属的议事/计划/执行演示种子已随编排下线移除。
 
 - 不写任何 CREATE TABLE / op.create_table：schema 由 Alembic 迁移独占。
 - 幂等策略：按各表自然键查已存在集合，仅插入缺失行（空库 / 非空库均可重跑）；
@@ -21,10 +21,6 @@ if _BACKEND not in sys.path:
 from models import AsyncSessionFactory  # noqa: E402
 from models.mission import Mission  # noqa: E402
 from models.registry_item import RegistryItem  # noqa: E402
-from models.discussion_item import DiscussionItem  # noqa: E402
-from models.mission_consensus import MissionConsensus  # noqa: E402
-from models.plan_item import PlanItem  # noqa: E402
-from models.exec_step import ExecStep  # noqa: E402
 from models.topic_template import TopicTemplate  # noqa: E402
 
 # 基线种子使用固定的叙事起始时间戳，保证可重跑且 B11 逐字比对稳定。
@@ -59,6 +55,65 @@ def _topic_template_rows():
             is_enabled=1,
             updated_at=SEED_TS,
         )
+    ]
+
+
+def _common_template_rows():
+    """市面常用议题模板库（D1 只读，非空库幂等）。
+
+    与 `_topic_template_rows()` 的事实基线分离：那条是 prd §2 唯一真实议题，
+    逐字不动；这里是可复用的常见议题范式，仅供表单填充、不触发执行、不承担
+    事实基线。id 从 2 起、code 以 tpl_ 前缀，避免与 default 冲突。
+    字段契约与 default 一致：budget/deadline 文本、forbid 可空、roles_json 为
+    合法 role_code 数组（至少 2 位，满足 canStart）。
+    """
+    common = [
+        ("market_research", "竞品与市场调研",
+         "对目标赛道做竞品与市场调研：梳理主要玩家、功能矩阵、定价与用户口碑，输出结构化调研报告与机会点建议。",
+         "¥12,000", "10 天", "不做未授权的商业数据抓取", ["pm", "data", "review"]),
+        ("feature_prd", "新功能需求评审",
+         "评审一个新功能需求：明确用户场景与价值、拆解功能范围与优先级、定义验收标准与埋点，产出可执行的 PRD。",
+         "¥8,000", "7 天", "不纳入超出本期范围的需求", ["pm", "eng", "design"]),
+        ("tech_selection", "技术方案选型",
+         "为一项技术能力做方案选型：对比候选方案的架构、成本、风险与团队匹配度，给出推荐方案与迁移路径。",
+         "¥15,000", "12 天", "不做实际采购或签约", ["eng", "review", "data"]),
+        ("compliance_review", "合规与隐私审查",
+         "对一项业务方案做合规与隐私审查：识别数据合规、隐私与监管风险，给出整改建议与可否上线的结论。",
+         "¥10,000", "7 天", "不出具正式法律意见书", ["legal", "review", "pm"]),
+        ("mvp_prototype", "MVP 原型设计",
+         "设计一个 MVP 原型：梳理核心用户旅程、产出关键页面线框与交互、定义可验证的最小功能集与测试假设。",
+         "¥9,000", "10 天", "不做完整生产级视觉设计", ["pm", "design", "eng"]),
+        ("data_diagnosis", "数据指标诊断",
+         "诊断业务指标异常：定位核心指标波动、拆解影响因素、提出验证假设与改进建议，输出可复现的分析过程。",
+         "¥8,000", "7 天", "不改动生产数据与线上配置", ["data", "pm", "review"]),
+        ("incident_review", "线上事故复盘",
+         "对一次线上事故做复盘：还原时间线、定位根因、梳理影响面，产出改进项、责任人与防复发措施。",
+         "¥6,000", "5 天", "不做公开披露或对外沟通", ["eng", "review", "pm"]),
+        ("process_optimization", "流程优化提案",
+         "优化一条协作流程：梳理现状痛点与瓶颈、设计改进方案与 SLA、评估收益与落地成本，产出可执行提案。",
+         "¥7,000", "8 天", "不调整组织架构与人员编制", ["pm", "review", "data"]),
+        ("vendor_selection", "供应商选型",
+         "为一项采购需求做供应商选型：建立评估维度、对比候选供应商的方案与报价、给出推荐与谈判要点。",
+         "¥11,000", "10 天", "不擅自签约或承诺商务条款", ["pm", "legal", "data"]),
+        ("quarterly_planning", "季度目标规划",
+         "制定季度目标规划：回顾上期达成、拆解本期目标与关键结果、编排重点项目与资源、识别风险与依赖。",
+         "¥10,000", "9 天", "不承诺未经确认的资源与人力", ["pm", "eng", "design", "data"]),
+    ]
+    return [
+        TopicTemplate(
+            id=_TEMPLATE_ID + 1 + i,
+            version=1,
+            code=f"tpl_{code}",
+            title=title,
+            topic=topic,
+            budget=budget,
+            deadline=deadline,
+            forbid=forbid,
+            roles_json=roles,
+            is_enabled=1,
+            updated_at=SEED_TS,
+        )
+        for i, (code, title, topic, budget, deadline, forbid, roles) in enumerate(common)
     ]
 
 
@@ -143,109 +198,6 @@ def _registry_rows():
     ]
 
 
-# 圆桌议事 4 条真实发言（prd.md 2.3）。(tm, role_code, stance, text, sort_order)
-_DISCUSSION = [
-    (
-        "09:02",
-        "pm",
-        "support",
-        "目标拆成五块并行推进：竞品、合规、原型、埋点、落地页。先定义每块的「完成」长什么样，再谈排期。",
-        1,
-    ),
-    (
-        "09:05",
-        "legal",
-        "cond",
-        "落地页发布属于外部副作用，必须在计划里单列权限级别，执行前由用户授权，不能由 Agent 自行触发。",
-        2,
-    ),
-    (
-        "09:09",
-        "eng",
-        "against",
-        "原型与埋点都依赖竞品结论，不能纯并行。计划里要显式声明依赖，否则主 Agent 派发顺序会错。",
-        3,
-    ),
-    (
-        "09:12",
-        "review",
-        "close",
-        "收敛：五条计划项，声明依赖与验收标准；发布动作设为人工审批；失败项按重试 / 改派 / 转人工三级处置。",
-        4,
-    ),
-]
-
-
-def _discussion_rows():
-    return [
-        DiscussionItem(
-            mission_id=_MISSION_ID,
-            tm=tm,
-            role_code=rc,
-            stance=st,
-            text=tx,
-            sort_order=so,
-        )
-        for (tm, rc, st, tx, so) in _DISCUSSION
-    ]
-
-
-def _consensus_rows():
-    return [
-        MissionConsensus(
-            mission_id=_MISSION_ID,
-            text="以「智能需求解析与选品助手」为主架构，上线前并行完成竞品调研、合规红线、MVP 原型、埋点方案与落地页文案；带依赖的任务串行，外部发布动作须人工授权。",
-            role_count=4,
-            agreement_pct=86,
-            rounds=5,
-        )
-    ]
-
-
-# P1–P5 契约种子与 8 步执行脚本的唯一事实源抽到 db/baseline.py：
-# seed（mission_id=1）与「新建议题落库时复制基线」共用，避免两处逐字常量漂移。
-from db.baseline import PLAN as _PLAN, EXEC as _EXEC  # noqa: E402
-
-
-def _plan_rows():
-    return [
-        PlanItem(
-            mission_id=_MISSION_ID,
-            seq=s,
-            code=c,
-            title=t,
-            type=ty,
-            deps_json=deps,
-            dod=dod,
-            level=lv,
-            agent=ag,
-            is_parallel=1 if par else 0,
-            is_on=1,
-            fail_strategy=fail,
-        )
-        for (s, c, t, ty, deps, dod, lv, ag, par, fail) in _PLAN
-    ]
-
-
-# 8 步执行脚本同源 db.baseline.EXEC（见文件头 import）。
-
-
-def _exec_rows():
-    return [
-        ExecStep(
-            mission_id=_MISSION_ID,
-            step_no=no,
-            kind=k,
-            log_text=lt,
-            gate=g,
-            upd_json=None,
-            alt_kind=ak,
-            alt_log_text=alt,
-        )
-        for (no, k, lt, g, ak, alt) in _EXEC
-    ]
-
-
 async def seed():
     from sqlalchemy import select
 
@@ -255,21 +207,15 @@ async def seed():
     # 且绝不覆盖运行时数据（如已存在的 mission #2 及其事件）。
     groups = [
         ("mission", _mission_rows(), lambda r: (r.id,)),
-        ("topic_template", _topic_template_rows(), lambda r: (r.code,)),
+        # 事实基线那条(default) + 常用模板库，按 code 自然键幂等合并。
+        ("topic_template", _topic_template_rows() + _common_template_rows(),
+         lambda r: (r.code,)),
         ("registry_item", _registry_rows(), lambda r: (r.kind, r.code)),
-        ("discussion_item", _discussion_rows(), lambda r: (r.mission_id, r.sort_order)),
-        ("mission_consensus", _consensus_rows(), lambda r: (r.mission_id,)),
-        ("plan_item", _plan_rows(), lambda r: (r.mission_id, r.code)),
-        ("exec_step", _exec_rows(), lambda r: (r.mission_id, r.step_no)),
     ]
     existing_stmts = {
         "mission": select(Mission.id),
         "topic_template": select(TopicTemplate.code),
         "registry_item": select(RegistryItem.kind, RegistryItem.code),
-        "discussion_item": select(DiscussionItem.mission_id, DiscussionItem.sort_order),
-        "mission_consensus": select(MissionConsensus.mission_id),
-        "plan_item": select(PlanItem.mission_id, PlanItem.code),
-        "exec_step": select(ExecStep.mission_id, ExecStep.step_no),
     }
 
     inserted = {}
@@ -289,12 +235,8 @@ async def seed():
     # 汇总：基线总数（便于 B11 逐字比对）+ 本次实际新插入数。
     counts = {
         "mission": len(_mission_rows()),
-        "topic_template": len(_topic_template_rows()),
+        "topic_template": len(_topic_template_rows()) + len(_common_template_rows()),
         "registry_item": len(_registry_rows()),
-        "discussion_item": len(_discussion_rows()),
-        "mission_consensus": len(_consensus_rows()),
-        "plan_item": len(_plan_rows()),
-        "exec_step": len(_exec_rows()),
     }
     print("[seed] 幂等完成（已存在项跳过，仅插入缺失行）：")
     for k, v in counts.items():

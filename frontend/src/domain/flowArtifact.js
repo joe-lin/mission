@@ -1,4 +1,4 @@
-// Mission · 5 步编排产物的**结构化展示模型**（domain 纯函数层）
+// Mission Control · 5 步编排产物的**结构化展示模型**（domain 纯函数层）
 //
 // 为什么需要它：编排产物原本以 JSON.stringify 直陈（<pre> 倾倒），用户要读
 //   「8 个竞品 / 6 条合规风险 / 14 条任务」，却只能在一坨 JSON 里翻。本模块把
@@ -184,6 +184,12 @@ export function parseMdBlocks(text) {
 // 技术评估 = markdown 文本 → 标题 / 表格 / 列表 / 段落 的组合
 // 表格必须先剥离，否则表格行会退化成普通段落（渲染出 | 竖线的原文）。
 function techView(text) {
+  return markdownView(text)
+}
+
+// 通用 markdown → 视图模型（标题/段落/列表/表格 + **加粗** segments）。
+// 供 Step4 技术评估与执行页 TaskRow 的 AI 正文共用，避免两处各写一套解析。
+export function markdownView(text) {
   const src = asText(text)
   const { tables } = _scanTables(src.split('\n'))
   return {
@@ -208,8 +214,31 @@ export function deliberationView(artifact) {
   const a = artifact || {}
   const r = a.research || {}
   const c = a.compliance || {}
+  // 同源并前置：Step2 artifact 可能携带 D4 圆桌议事（与顶部 Stage02 页面同源）。
+  // 字段口径与 deliberation.read() 的 DTO 逐字一致，避免两处展示各写一套解析。
+  const d4 = a.deliberation
+  const hasDeliberation = !!(d4 && d4.source === 'dynamic' && Array.isArray(d4.discussion) && d4.discussion.length)
+  const discussion = hasDeliberation ? d4.discussion.map((s) => ({
+    role: asText(s && s.role),
+    stance: asText(s && s.stance),
+    tx: asText(s && s.tx),
+    at: asText(s && s.at)
+  })) : []
+  const dc = hasDeliberation ? (d4.consensus || {}) : {}
+  const consensus = hasDeliberation ? {
+    tx: asText(dc.tx),
+    meta: {
+      roles: Number((dc.meta && dc.meta.roles) || 0),
+      degree: asText(dc.meta && dc.meta.degree),
+      rounds: Number((dc.meta && dc.meta.rounds) || 0)
+    },
+    verdict: dc.verdict || null
+  } : null
   return {
     kind: 'deliberation',
+    hasDeliberation,
+    discussion,
+    consensus,
     research: {
       competitors: asList(r.competitors).map(asText).filter(Boolean),
       marketGap: asText(r.market_gap),
@@ -235,7 +264,9 @@ export function planView(artifact) {
     kind: 'plan',
     tasks,
     deadline: asText(a.deadline),
-    owner: asText(a.owner)
+    owner: asText(a.owner),
+    // 产物统一（A 方案）：plan_item=用户确认的唯一事实源；llm_fallback=未落库时兜底。
+    source: asText(a.source)
   }
 }
 
@@ -269,12 +300,54 @@ export function failureHint(reason) {
 
 // 子任务 answer 是子 Agent 返回的长 markdown（交付清单 / 分节 / 加粗要点）。
 // 展示策略：折叠态只给一句话摘要（headline），展开态给结构化正文（bodyBlocks）。
+// 执行页 TaskRow 与 Step4 编排卡片共用这一份解析，避免两处各写一套 JSON/markdown 猜测。
 // 去重两条：
 //   ① 子 Agent 固定前缀「T10 交付：」是废话，剥掉；
 //   ② 产出 headline 的那个块不再进正文 —— 否则折叠行与正文首标题一字不差地重复。
-function answerView(answer) {
+export function answerView(answer) {
   const src = asText(answer)
-  if (!src.trim()) return { headline: '', blocks: [], bodyBlocks: [], tables: [] }
+  if (!src.trim()) return { headline: '', blocks: [], bodyBlocks: [], tables: [], isJson: false }
+  // 子 Agent 可能返回一整段 JSON（而非 markdown），此时 parseMdBlocks 会把整段当
+  // 一个文本块 → headline 变成一大坨带转义的原文（截图「产出物清单」右侧）。
+  // 识别 JSON：支持嵌套容器（{task:{...}} / {result:{...}}），优先取描述产出结果的
+  // 字段（status/decision/summary…），其次 title；绝不把 JSON 原文当 headline。
+  if (/^\s*[{[]/.test(src)) {
+    try {
+      const obj = JSON.parse(src)
+      if (obj && typeof obj === 'object') {
+        const container = ['task', 'result', 'output', 'data', 'answer']
+          .map((k) => obj[k]).find((v) => v && typeof v === 'object' && !Array.isArray(v))
+        const src2 = container || obj
+        const enumStatus = new Set(['done', 'failed', 'blocked', 'queued', 'reused', 'running', 'escalated'])
+        const isText = (v) => typeof v === 'string' && v.trim()
+          && !enumStatus.has(v.trim().toLowerCase())
+          && !/^[a-z0-9_]+$/i.test(v.trim())  // 跳过 read_only_analysis 这类技术值
+        // status 只有在明显是描述性文本（含中文/标点/空格且较长）时才优先；
+        // 否则按 decision/summary/... /title 顺序取。
+        const statusText = isText(src2.status) && src2.status.trim().length >= 8 ? src2.status : null
+        const pick = statusText || ['decision', 'summary', 'conclusion', 'headline', 'result', 'title']
+          .map((k) => src2[k]).find(isText)
+        // 找到人话字段就用它；找不到也给占位，不走 markdown 分支（否则整段 JSON 又成 headline）
+        const headline = pick ? String(pick).trim().slice(0, 120) : '结构化产出'
+        return { headline, blocks: [], bodyBlocks: [], tables: [], isJson: true }
+      }
+    } catch {
+      // 后端 answer[:500] 会截断 JSON → JSON.parse 失败。用正则从残缺 JSON 里抠
+      // 字段做可读展示：headline 取人话字段，正文按字段逐行呈现，绝不显示原文 JSON。
+      // 值可能未闭合引号（answer[:500] 正截断在值中间）→ 不要求尾部引号，
+      // 捕获到下一个键、末尾引号或字符串结束为止。
+      const fields = [...src.matchAll(/"([a-zA-Z_]+)"\s*:\s*"([^",}]{2,})/g)]
+        .filter((x) => !/^[a-z0-9_]+$/i.test(x[2].trim()))
+      const headField = ['decision', 'summary', 'conclusion', 'status', 'title']
+        .map((k) => fields.find((f) => f[1] === k)).find(Boolean)
+      const headline = headField ? headField[2].trim().slice(0, 120) : '结构化产出'
+      const bodyFields = headField ? fields.filter((f) => f !== headField) : fields
+      const blocks = bodyFields.map((f) => ({
+        type: 'p', segments: [{ text: `${f[1]}: ${f[2].trim()}`, bold: false }]
+      }))
+      return { headline, blocks, bodyBlocks: blocks, tables: [], isJson: true }
+    }
+  }
   const { tables } = _scanTables(src.split('\n'))
   const blocks = parseMdBlocks(src)
   // 摘要：优先取首个标题（常见形如「T1 交付: …」），否则取首个非列表文本块。
@@ -291,7 +364,7 @@ function answerView(answer) {
   if (cut > 20) headline = `${headline.slice(0, cut + 1)}…`
   if (headline.length > 120) headline = `${headline.slice(0, 120)}…`
   const bodyBlocks = idx >= 0 ? blocks.filter((_, i) => i !== idx) : blocks
-  return { headline, blocks, bodyBlocks, tables }
+  return { headline, blocks, bodyBlocks, tables, isJson: false }
 }
 
 export function dispatchView(artifact) {
@@ -356,7 +429,7 @@ export function dispatchView(artifact) {
 // 派生，与验收报告同源，避免同屏出现「验收 PASS 但达成度 0%」的两套口径。
 // 本地引擎态（store.plan/tasks）仅保留给 Stage 01–04 的本地推进模式。
 // present=false 表示本议题未走编排（无 Step 4 artifact），界面应回退本地引擎态。
-export function flowDeliveryView(flowSteps) {
+export function flowDeliveryView(flowSteps, confirmedCodes = null) {
   const steps = Array.isArray(flowSteps) ? flowSteps : []
   const step4 = steps.find((s) => Number(s && s.step_no) === 4)
   const artifact = step4 && step4.artifact
@@ -364,18 +437,32 @@ export function flowDeliveryView(flowSteps) {
     return { present: false, achievement: 0, doneCount: 0, total: 0, unfinished: [], deliverables: [] }
   }
   const view = dispatchView(artifact)
-  const total = view.summary.total || view.tasks.length
-  const doneCount = view.summary.done || view.tasks.filter((t) => t.status === 'done').length
+  // 口径对齐（截图 bug）：Step4 artifact 可能是 confirm 前生成的旧产物，按 is_on=1
+  // 全量派发（5 项）；而「保留计划」按已确认的 task_runtime（2 项）。传入 confirmedCodes
+  // 时以它为权威过滤，并对过滤后的任务**重算** total/done（不能用旧 summary 的 5/5）。
+  // 不传 codes 时保持旧行为（兼容独立调用/测试）。
+  let tasks = view.tasks
+  if (Array.isArray(confirmedCodes) && confirmedCodes.length > 0 && tasks.length > 0) {
+    const confirmed = new Set(confirmedCodes.map(String))
+    const filtered = tasks.filter((t) => confirmed.has(String(t.code)))
+    // code 体系不一致（如老数据 plan 用 P<n>、artifact 用 T<n>）时过滤结果为空，
+    // 此时回退全量，避免误显示 0 项 —— 宁可保留旧口径也不误导。
+    if (filtered.length > 0) tasks = filtered
+  }
+  const total = tasks.length
+  const doneCount = tasks.filter((t) => t.status === 'done').length
   const achievement = total > 0 ? Math.round((doneCount / total) * 100) : 0
-  const unfinished = view.tasks
+  const unfinished = tasks
     .filter((t) => t.status !== 'done')
     .map((t) => ({ code: t.code, title: t.title, status: t.status, label: t.statusLabel }))
-  const deliverables = view.tasks.map((t) => ({
+  const deliverables = tasks.map((t) => ({
     code: t.code,
     title: t.title,
     status: t.status,
     label: t.statusLabel,
-    headline: t.headline || t.title
+    // headline 可能与 title 重合被 dispatchView 清空；兜底用状态标签（如「完成」），
+    // 避免产出物清单右侧空白，也绝不回退到原始 JSON answer。
+    headline: t.headline || t.statusLabel || '完成'
   }))
   return { present: true, achievement, doneCount, total, unfinished, deliverables }
 }

@@ -75,7 +75,7 @@
 - 涨跌/状态语义色不得只靠颜色表达，必须同时有文字标签或图标（见第 6 节）。
 - 角色头像 6 色与子 Agent 5 色为**身份标识色**，来自原型常量，允许作为装饰块底色；其上文字固定 `#FFFFFF`，仅限 1 个汉字的高对比标识，不承担正文。**11 条身份色白字实测 5.02–7.88:1**（最低 `review` / `content` `#B45309` = 5.02:1，最高 `legal` `#9D174D` = 7.88:1），**全部达 WCAG AA**；V2 按第 2.1 节末表逐值比对，V5 纳入实际使用组合。
 - 可机检的 **26 条颜色 token**（22 核心 + 2 兼容色 + 2 共识块色）期望值统一列于**附录 A**，全部纳入 `src/styles/tokens.scss`（其中 **5 条为工程化新增**，原型 `:root` 无同名变量，见附录 A 说明）；组件内只用 `var(...)`，**不留「单独比对」的机检后门**——身份色 11 条已补入**附录 A.1 三列表**，与附录 A 同一次机检。
-- **样式文件四份职责（v0.3 锁定三份，现行为四份，P0-4；本文 2.1 与 `arch.md` 第 8 节各自文档侧口径一致）**：`src/styles/tokens.scss` **只放 `:root { --* }`**，是 V2 机检的**实际值**来源（期望值来自附录 A / A.1 / B）；`src/styles/tokens-vars.scss` **只放 SCSS `$*` 变量、无 `:root`、无 CSS 输出**，供 `vite.config.js` 的 `additionalData` 注入；`src/styles/global.scss` 只 `@use './tokens.scss'` 一次并由 `main.js` import 一次，避免 `:root` 被注入每个 SFC 重复输出；`src/styles/element-overrides.scss` **只做 `--el-* → 自有 token` 映射、不定义新色值**，由 `main.js` import 一次。**四份文件名与 `arch.md` 第 3 / 8 节、第 12 节、ADR-009 完全一致**，V2 ④ 逐份检查职责。非颜色的字阶 / 间距 / 圆角 / 阴影期望值见**附录 B**。
+- **样式文件四份职责（v0.3 锁定三份，现行为四份，P0-4；本文 2.1 与 `arch.md` 第 5.4 节各自文档侧口径一致）**：`src/styles/tokens.scss` **只放 `:root { --* }`**，是 V2 机检的**实际值**来源（期望值来自附录 A / A.1 / B）；`src/styles/tokens-vars.scss` **只放 SCSS `$*` 变量、无 `:root`、无 CSS 输出**，供 `vite.config.js` 的 `additionalData` 注入；`src/styles/global.scss` 只 `@use './tokens.scss'` 一次并由 `main.js` import 一次，避免 `:root` 被注入每个 SFC 重复输出；`src/styles/element-overrides.scss` **只做 `--el-* → 自有 token` 映射、不定义新色值**，由 `main.js` import 一次。**四份文件名与 `arch.md` 第 3 / 5.4 / 12 节、ADR-009 完全一致**，V2 ④ 逐份检查职责。非颜色的字阶 / 间距 / 圆角 / 阴影期望值见**附录 B**。
 
 | 类别 `【实例】` | 身份 ID → 颜色 |
 |---|---|
@@ -145,16 +145,17 @@
 
 ### 3.0.1 容器 / 布局组件清单与文件映射（v0.3 新增，v0.4 重写映射口径，v0.5 部分统一、v0.6 全表统一五态列格式）`【实例】`
 
-`arch.md` 第 3 节目录树共规划 **21 个 `.vue` 文件**：**10 个纯容器 / 布局文件**登记为 L01–L10，**11 个 C 宿主 / 独立文件**承载 15 个 C 注册实体。C 实体与文件**不要求同名**：7 个实体有同名独立文件（C01 / C08–C13），8 个以内嵌或异名宿主方式落地（C02 / C03 / C04 / C05 / C06 / C07 / C14 / C15）。因此 V3 不再按「文件编号 ↔ 组件编号一一对应」判定，改按**两条独立断言**（见第 9 节 V3）：文件覆盖无孤儿、实体各有唯一宿主。
+`arch.md` 第 3 节记录当前前端 **30 个 `.vue` 文件**；本表冻结的是 v1 设计阶段的 **21 个 `.vue` 文件**，两者不要求数量相等：**10 个纯容器 / 布局文件**登记为 L01–L10，**11 个 C 宿主 / 独立文件**承载 15 个 C 注册实体。C 实体与文件**不要求同名**：7 个实体有同名独立文件（C01 / C08–C13），8 个以内嵌或异名宿主方式落地（C02 / C03 / C04 / C05 / C06 / C07 / C14 / C15）。因此 V3 不再按「文件编号 ↔ 组件编号一一对应」判定，改按**两条独立断言**（见第 9 节 V3）：文件覆盖无孤儿、实体各有唯一宿主。
 
 | 文件（相对 `src/`） | 文件编号 | 宿主 C 实体（机检列） | 五态判定对象 |
 |---|---|---|---|
 | `App.vue` | L01 | — | 容器 `N/A + 原因` |
-| `components/layout/TopBar.vue` | L02 | —（委托 C01） | 容器 `N/A + 原因`；C01 按 3.1 |
-| `components/layout/StageRail.vue` | C07 宿主 | C07 × 5（`StageTab` 实例） | 容器 `N/A + 原因`；C07 按 3.1 |
-| `components/layout/ModeBar.vue` | C02 宿主 | C02（另委托 C01） | 容器 `N/A + 原因`；C02 按 3.1；C01 按 3.1 |
-| `components/layout/FleetPanel.vue` | L03 | — | 容器 `N/A + 原因` |
-| `components/layout/EventStream.vue` | C15 宿主 | C15（`EventItem` 列表） | 容器 `N/A + 原因`；C15 按 3.1 |
+| `components/layout/AppSidebar.vue` | L07 | — | 容器 `N/A + 原因`；App 级深色主导航，参照 uni-stockweb 左侧栏排布 |
+| `components/chat/AgentChat.vue` | L05 | —（委托 C14） | 容器 `N/A + 原因`；P1 Mission 需求访谈，按 `design-main-agent-chat-orchestration.md` |
+| `components/chat/ChatWorkspace.vue` | L06 | —（委托 L05） | 容器 `N/A + 原因`；P1 AI 助手工作区（三段式布局），按 `design-main-agent-chat-orchestration.md` |
+| `components/chat/ChatHub.vue` | L15 | —（委托 L05 / L12） | 容器 `N/A + 原因`；统一聊天页（AI 助手 / 群聊子 Tab + 共用会话列表），按 `docs/A-PLAN.md` 登记 |
+| `components/chat/UnifiedConversationList.vue` | L16 | —（委托 L05 / L12） | 容器 `N/A + 原因`；单聊与群聊混排的统一会话列表（搜索 / 置顶分组 / 点选切换主区） |
+| `components/chat/ConversationList.vue` | L16 | —（委托 L05 / L12） | 容器 `N/A + 原因`；共用会话列表（`kind=assistant/group`），按 `docs/A-PLAN.md` 登记 |
 | `components/common/AppButton.vue` | C01 | C01 | 容器 `N/A + 原因`；C01 按 3.1 |
 | `components/common/StatusBadge.vue` | C11 | C11 | 容器 `N/A + 原因`；C11 按 3.1 |
 | `components/common/ProgressBar.vue` | C12 | C12 | 容器 `N/A + 原因`；C12 按 3.1 |
@@ -162,16 +163,13 @@
 | `components/common/GateModal.vue` | C13 | C13（另委托 C01） | 容器 `N/A + 原因`；C13 按 3.1；C01 按 3.1 |
 | `components/common/ToastHost.vue` | C14 宿主 | C14（`Toast`） | 容器 `N/A + 原因`；C14 按 3.1 |
 | `components/common/SvgSymbols.vue` | L04 | — | 容器 `N/A + 原因` |
-| `components/plan/PlanRow.vue` | C08 | C08、C04 | 容器 `N/A + 原因`；C08 按 3.1；C04 按 3.1 |
-| `components/exec/TaskRow.vue` | C09 | C09（另委托 C01） | 容器 `N/A + 原因`；C09 按 3.1；C01 按 3.1 |
-| `components/exec/OrchestratorHeader.vue` | L05 | — | 容器 `N/A + 原因` |
-| `components/stages/Stage01Intake.vue` | L06 | C03、C05、C06 | 容器 `N/A + 原因`；C03 按 3.1；C05 按 3.1；C06 按 3.1 |
-| `components/stages/Stage02Deliberation.vue` | L07 | — | 容器 `N/A + 原因` |
-| `components/stages/Stage03Plan.vue` | L08 | —（组合 C08 实例列表） | 容器 `N/A + 原因`；C08 按 3.1 |
-| `components/stages/Stage04Execution.vue` | L09 | —（组合 C09 实例列表） | 容器 `N/A + 原因`；C09 按 3.1 |
-| `components/stages/Stage05Delivery.vue` | L10 | — | 容器 `N/A + 原因` |
+| `components/agents/AgentDiscover.vue` | L11 | —（委托 C01） | 容器 `N/A + 原因`；智能体/AI 团队发现页（搜索/分类/自定义创建），按 `docs/A-PLAN.md` 登记 |
+| `components/agents/GroupChat.vue` | L12 | —（委托 C01） | 容器 `N/A + 原因`；团队群聊（@成员对话），按 `docs/A-PLAN.md` 登记 |
+| `components/workflow/WorkflowCanvas.vue` | L13 | —（委托 C01） | 容器 `N/A + 原因`；通用工作流自研画布（SVG 连线/拖拽/缩放/撤销），按 `docs/ADR-workflow-orchestration.md` 登记 |
+| `components/workflow/WorkflowView.vue` | L14 | —（委托 C01） | 容器 `N/A + 原因`；通用工作流视图（运行控制/事件流/审批），按 `docs/ADR-workflow-orchestration.md` 登记 |
+| `components/automation/AutomationView.vue` | L15 | —（委托 C01） | 容器 `N/A + 原因`；自动化视图（模板网格/分类/搜索/创建），按 `docs/A-PLAN.md` 登记 |
 
-**容器组件规则 `【基线】`（v0.4 修正口径）**：L01–L10 不纳入 C 注册表，**容器自身的五态一律 `N/A + 原因「容器不承载交互状态 / 不进 tab 序列」`**；容器不得自行定义 hover / focus / disabled、不得自建交互状态，所有交互控件必须委托给已注册的 C 实体并沿用其五态与焦点环。C 宿主 / 独立文件本身同样是容器（五态 N/A），但其承载或内嵌的 **C 实体**按 3.1 逐项判五态——即「**文件判 N/A、实体判 C 编号**」，两者不冲突。容器可透传父级 props / emits，但不得新造 `data-act` 动作名（`arch.md` 7.2 中 L06–L10 的契约均为透传数据通道，不是交互状态）。新增 `.vue` 文件须在本表取得 L 编号或成为已注册 C 实体的宿主。**五态列格式统一（v0.5 提出，v0.6 全表落地）**：第 4 列对**全部 21 个文件**（含 11 个 C 宿主 / 独立文件）一律以「容器 `N/A + 原因`」开头，其后按宿主 / 委托的 C 实体**逐个列举**「Cxx 按 3.1」、多项之间用「；」分隔；不使用「/」「、」合并列举，不加「实例」「委托的」等修饰词，不因文件带 C 编号而省略容器 N/A 前缀。V3 可按此格式逐行正则机检（21 行零例外），避免「文件判 N/A、实体判 C 编号」在表格里出现两种写法。**V3 拆为两条独立断言**：① 21 个 `.vue` = 10 个 L 容器 + 11 个 C 宿主 / 独立文件，编号覆盖全部文件、无孤儿文件；② 按第 3 列「宿主 C 实体」统计（**忽略括号内的委托 / 引用说明**），15 个 C 实体（C01–C15）各恰好出现一次，即各有且仅有一个宿主文件，不要求实体名与文件名相同。
+**容器组件规则 `【基线】`（v0.4 修正口径）**：L01–L10 不纳入 C 注册表，**容器自身的五态一律 `N/A + 原因「容器不承载交互状态 / 不进 tab 序列」`**；容器不得自行定义 hover / focus / disabled、不得自建交互状态，所有交互控件必须委托给已注册的 C 实体并沿用其五态与焦点环。C 宿主 / 独立文件本身同样是容器（五态 N/A），但其承载或内嵌的 **C 实体**按 3.1 逐项判五态——即「**文件判 N/A、实体判 C 编号**」，两者不冲突。容器可透传父级 props / emits，但不得新造 `data-act` 动作名（`arch.md` 第 5 节（前端架构；L06–L10 契约以本文 2.2 为准）中，L06–L10 均为透传数据通道，不是交互状态）。新增 `.vue` 文件须在本表取得 L 编号或成为已注册 C 实体的宿主。**五态列格式统一（v0.5 提出，v0.6 全表落地）**：第 4 列对**全部 21 个文件**（含 11 个 C 宿主 / 独立文件）一律以「容器 `N/A + 原因`」开头，其后按宿主 / 委托的 C 实体**逐个列举**「Cxx 按 3.1」、多项之间用「；」分隔；不使用「/」「、」合并列举，不加「实例」「委托的」等修饰词，不因文件带 C 编号而省略容器 N/A 前缀。V3 可按此格式逐行正则机检（21 行零例外），避免「文件判 N/A、实体判 C 编号」在表格里出现两种写法。**V3 拆为两条独立断言**：① 21 个 `.vue` = 10 个 L 容器 + 11 个 C 宿主 / 独立文件，编号覆盖全部文件、无孤儿文件；② 按第 3 列「宿主 C 实体」统计（**忽略括号内的委托 / 引用说明**），15 个 C 实体（C01–C15）各恰好出现一次，即各有且仅有一个宿主文件，不要求实体名与文件名相同。
 
 ### 3.1 组件五态表（12 行 / 覆盖 C01–C15）
 
@@ -303,7 +301,7 @@
 ## 7. 可访问性规格 `【基线】`
 
 1. 所有文字组合按第 2.1 节实测值使用；`--faint` 不用于纸底文字，`--accent` 不用于文字；两条未达标组合为禁用反例。
-2. 焦点环：全站统一 `:focus-visible { outline: 2px solid var(--accent-strong); outline-offset: 2px; border-radius: 3px }`，禁止组件单独覆盖。**唯一登记例外**：`TextInput` / `Textarea`（C05/C06，`prd.md` FR-12 已登记、`arch.md` V6 专项走查）用边框 `--accent` + `0 0 0 3px var(--focus-ring-wash)` 光环表达，**不叠加全局 outline**，不写字面 rgba；3.1 五态表与本条同义。其它组件一律走全局焦点环，不得以「更好看」再开例外。
+2. 焦点环：全站统一 `:focus-visible { outline: 2px solid var(--accent-strong); outline-offset: 2px; border-radius: 3px }`，禁止组件单独覆盖。**唯一登记例外**：`TextInput` / `Textarea`（C05/C06，`prd.md` FR-12 已登记、`arch.md` 第 12 节（测试与验证）专项走查）用边框 `--accent` + `0 0 0 3px var(--focus-ring-wash)` 光环表达，**不叠加全局 outline**，不写字面 rgba；3.1 五态表与本条同义。其它组件一律走全局焦点环，不得以「更好看」再开例外。
 3. 语义：阶段轨道 `role=tablist/tab` + `aria-selected`；开关 `role=switch` + `aria-checked`；勾选 `role=checkbox` + `aria-checked` + `tabindex=0`；弹层 `role=dialog` + `aria-modal` + `aria-labelledby`；toast `role=status` + `aria-live=polite`；进度条 `role=progressbar` + `aria-valuenow/min/max`；图标 `aria-hidden=true`。
 4. 键盘：Space/Enter 切换计划勾选；Escape 关闭 Gate 2（触发 3.3 恢复态）；**Tab 必须能到达「重新提请授权」按钮**；Tab 顺序遵循 DOM 顺序；弹层打开时焦点移入并回退到触发元素（含由 `reopen-gate` 触发的情况）。
 5. `prefers-reduced-motion: reduce`：所有 `transition-duration` / `animation-duration` 压到 `.01ms`，脉冲点 `animation:none`，滚动 `scroll-behavior:auto`；自动引擎的 `autoDelay()` 同时降到 120ms（功能不减，只是节奏）。
@@ -514,6 +512,6 @@ const EXPECT = /`([^`]+)`/g;
 
 ## 12. v0.8 变更登记 · v2 后端服务架构补记
 
-**本版变更登记（等价于变更记录表的 v0.8 行）**：按 Joe 2026-11-11 决策，登记 v2 后端服务技术架构 `FastAPI` + `SQLite` + `SQLAlchemy`（async / `AsyncSession`） + `aiosqlite` + `Alembic`（`arch.md` 第 17 节 / ADR-012）。登记位置在文末而非第 11 节变更记录表，是为**避免在附录 A / A.1 / B 之前插入行导致全部附录行号漂移**，从而保护 V2 机检契约与历次评审报告的证据链；第 11 节标题已标注本节位置。
+**本版变更登记（等价于变更记录表的 v0.8 行）**：按 Joe 2026-11-11 决策，登记 v2 后端服务技术架构 `FastAPI` + `SQLite` + `SQLAlchemy`（async / `AsyncSession`） + `aiosqlite` + `Alembic`（`arch.md` 第 13 节（ADR 索引）/ ADR-012）。登记位置在文末而非第 11 节变更记录表，是为**避免在附录 A / A.1 / B 之前插入行导致全部附录行号漂移**，从而保护 V2 机检契约与历次评审报告的证据链；第 11 节标题已标注本节位置。
 
 **设计侧零改动**：本版不改任何 Token / 字阶 / 五态 / C01–C15 与 L01–L10 映射 / 动作主表 / 红线，附录 A 26 条、附录 A.1 11 条、附录 B 18 行四列数据与三组正则（`BROW` 扫 `sectionB` + 收紧 `[ \t]*`）逐字保持；V1–V9 判据、`check-tokens.mjs` 的路径基准 `path.resolve(import.meta.dirname, '../docs/design.md')` 与「第 5–7 行改列 V4 人工走查」的唯一读法均不变。服务端技术选型不产生任何前端视觉、组件或交互变更，v1 的 21 个 `.vue` 与目录树集合不变。关闭结论以 `review-v0.8.md` 判定，本文不自证。
