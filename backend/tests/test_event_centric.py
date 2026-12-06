@@ -1,4 +1,7 @@
 """event-centric 主链路测试：ingest → 规则 → 打点 → 时间线 → 审批。"""
+import importlib.util
+from pathlib import Path
+
 import pytest
 
 
@@ -137,6 +140,265 @@ async def test_workflow_clone_and_version_get(app_client):
     assert clone["workflow_id"].startswith("wf-")
     assert clone["definition"]["name"] == "复制工作流"
     assert [n["id"] for n in clone["definition"]["nodes"]] == ["start"]
+
+
+@pytest.mark.asyncio
+async def test_workflow_version_bumps_only_after_run(app_client):
+    wid = "wf-version-rule"
+
+    async def save(name: str) -> int:
+        payload = {
+            "name": name,
+            "definition": {
+                "version": 1, "name": name,
+                "nodes": [{
+                    "id": "start", "name": name, "kind": "echo",
+                    "position": {"x": 40, "y": 40}, "meta": {"output": "hi"},
+                }],
+                "edges": [],
+            },
+        }
+        r = await app_client.put(f"/api/v1/workflows/{wid}", json=payload)
+        assert r.status_code == 200, r.text
+        return r.json()["data"]["version"]
+
+    assert await save("v1") == 1
+    # 当前版本尚未被实例跑过：多次改动仍归属 v1。
+    assert await save("v1-改1") == 1
+    assert await save("v1-改2") == 1
+
+    for version in (1, 2):
+        r = await app_client.post(
+            f"/api/v1/workflows/{wid}/runs",
+            json={"workflow_id": wid, "workflow_version": version, "mode": "dry_run"},
+        )
+        assert r.status_code == 200, r.text
+        assert r.json()["data"]["workflow_version"] == version
+        expected = version + 1
+        assert await save(f"v{version}-跑后改动") == expected
+        # 新版本跑之前，连续改动仍停在同一版本。
+        assert await save(f"v{expected}-改2") == expected
+
+
+def test_builtin_workflows_registered_from_app_workflows():
+    from app.api.v1.workflow import _BUILTIN
+    from app.workflows import (
+        CODE_DELIVERY_ID, DEFAULT_ID, PICTURE_BOOK_ID, STOCK_INVESTMENT_ID,
+    )
+
+    assert set(_BUILTIN) == {
+        DEFAULT_ID, STOCK_INVESTMENT_ID, CODE_DELIVERY_ID, PICTURE_BOOK_ID,
+    }
+    for factory in _BUILTIN.values():
+        definition = factory()
+        assert definition.nodes and definition.version == 1
+
+
+@pytest.mark.asyncio
+async def test_picture_book_builtin_workflow(app_client):
+    r = await app_client.get("/api/v1/workflows/picture-book")
+    assert r.status_code == 200, r.text
+    definition = r.json()["data"]["definition"]
+    assert definition["name"] == "绘本制作（StoryCraft）"
+    assert [n["id"] for n in definition["nodes"]] == [
+        "book-inputs", "config", "story", "story-review", "illustrate",
+        "assets", "pdf-review", "pdf",
+    ]
+    scripts = [n["script_path"] for n in definition["nodes"] if n["kind"] == "script"]
+    assert scripts == [
+        "app/workflows/picture_book/scripts/collect_inputs.py",
+        "app/workflows/picture_book/scripts/validate_config.py",
+        "app/workflows/picture_book/scripts/generate_story.py",
+        "app/workflows/picture_book/scripts/generate_images.py",
+        "app/workflows/picture_book/scripts/validate_assets.py",
+        "app/workflows/picture_book/scripts/compose_pdf.py",
+    ]
+    inputs = next(n for n in definition["nodes"] if n["id"] == "book-inputs")
+    assert [f["key"] for f in inputs["meta"]["form_fields"]][:3] == [
+        "idea", "character", "num_scenes",
+    ]
+    for node in definition["nodes"]:
+        if node["kind"] != "script":
+            continue
+        assert node["meta"]["script_path"] == node["script_path"]
+        assert node["meta"]["script_path"].startswith("app/workflows/picture_book/scripts/")
+
+
+def test_prepare_node_rerun_only_node_keeps_downstream():
+    from agent.runtime.workflow_engine import engine
+    from app.schemas.workflow import WorkflowDefinition, WorkflowRunState
+
+    definition = WorkflowDefinition(version=1, name="demo", nodes=[
+        {"id": "a", "kind": "echo"},
+        {"id": "b", "kind": "echo", "depends_on": ["a"]},
+        {"id": "c", "kind": "echo", "depends_on": ["b"]},
+    ], edges=[])
+    state = WorkflowRunState(run_id="r1", workflow_id="wf-demo", status="running", node_states=[
+        {"node_id": "a", "status": "succeeded", "output": "A"},
+        {"node_id": "b", "status": "succeeded", "output": "B"},
+        {"node_id": "c", "status": "succeeded", "output": "C"},
+    ])
+
+    engine.prepare_node_rerun(definition, state, "b", only_node=True)
+    by_id = {n.node_id: n for n in state.node_states}
+    assert [by_id[k].status for k in ("a", "b", "c")] == ["succeeded", "pending", "succeeded"]
+    assert [by_id[k].output for k in ("a", "b", "c")] == ["A", "", "C"]
+    evt = next(e for e in state.events if e["event"] == "node_rerun")
+    assert evt["only_node"] is True and evt["downstream"] == []
+
+    state2 = WorkflowRunState(run_id="r2", workflow_id="wf-demo", status="running", node_states=[
+        {"node_id": "a", "status": "succeeded", "output": "A"},
+        {"node_id": "b", "status": "succeeded", "output": "B"},
+        {"node_id": "c", "status": "succeeded", "output": "C"},
+    ])
+    engine.prepare_node_rerun(definition, state2, "b")
+    by_id2 = {n.node_id: n for n in state2.node_states}
+    assert [by_id2[k].status for k in ("a", "b", "c")] == ["succeeded", "pending", "pending"]
+    assert by_id2["c"].output == ""
+
+
+@pytest.mark.asyncio
+async def test_engine_merges_top_level_script_fields_into_handler_meta():
+    from agent.runtime.workflow_engine import WorkflowEngine
+    from app.schemas.workflow import WorkflowDefinition, WorkflowRunState
+
+    captured = {}
+
+    async def capture(inputs, meta):
+        captured.update({k: meta.get(k) for k in ("script_path", "script_language", "timeout_s")})
+        return "ok", ""
+
+    async def noop_persist(*args, **kwargs):
+        return None
+
+    eng = WorkflowEngine(handlers={"script": capture})
+    eng._persist = noop_persist
+    definition = WorkflowDefinition(version=1, name="demo", nodes=[{
+        "id": "s1", "kind": "script",
+        "script_path": "app/workflows/picture_book/scripts/collect_inputs.py",
+        "timeout_s": 60,
+    }])
+    state = WorkflowRunState(
+        run_id="r1", workflow_id="wf-demo", status="running",
+        node_states=[{"node_id": "s1", "status": "pending"}],
+    )
+    await eng.run(None, definition, state, workflow_id="wf-demo", inputs={})
+
+    assert captured["script_path"] == "app/workflows/picture_book/scripts/collect_inputs.py"
+    assert captured["script_language"] == "python"
+    assert captured["timeout_s"] == 60
+
+
+@pytest.mark.asyncio
+async def test_script_node_live_executes(app_client, monkeypatch):
+    import settings
+
+    monkeypatch.setattr(settings, "agent_live_enabled", True)
+    definition = {
+        "version": 1, "name": "live-script",
+        "nodes": [{
+            "id": "s1", "kind": "script",
+            "script": "import sys,json; print(json.load(sys.stdin)['x'].upper())",
+        }],
+        "edges": [],
+    }
+    r = await app_client.put("/api/v1/workflows/wf-live-script", json={
+        "name": "live-script", "definition": definition,
+    })
+    assert r.status_code == 200, r.text
+    r = await app_client.post("/api/v1/workflows/wf-live-script/runs", json={
+        "workflow_id": "wf-live-script", "mode": "live", "input": {"x": "hi"},
+    })
+    assert r.status_code == 200, r.text
+    node = r.json()["data"]["node_states"][0]
+    assert node["status"] == "succeeded"
+    assert node["output"].strip() == "HI"
+
+
+def test_picture_book_scripts_use_vendored_storycraft():
+    script = (Path(__file__).resolve().parents[1]
+              / "app/workflows/picture_book/scripts/_common.py")
+    spec = importlib.util.spec_from_file_location("picture_book_common", script)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    root = script.resolve().parents[1]
+    assert mod.VENDOR_ROOT.resolve() == root
+    assert (root / "storycraft" / "api_server" / "services.py").is_file()
+    assert (root / "storycraft" / "core" / "pdf_generator.py").is_file()
+
+
+@pytest.mark.asyncio
+async def test_resume_after_gate_hydrates_upstream_outputs():
+    from agent.runtime.workflow_engine import WorkflowEngine
+    from app.schemas.workflow import WorkflowDefinition, WorkflowRunState
+
+    captured = {}
+
+    async def first(inputs, meta):
+        return "UPSTREAM_OUTPUT", ""
+
+    async def second(inputs, meta):
+        captured.update(inputs)
+        return "done", ""
+
+    async def noop_persist(*args, **kwargs):
+        return None
+
+    eng = WorkflowEngine(handlers={"first": first, "second": second})
+    eng._persist = noop_persist
+    definition = WorkflowDefinition(version=1, name="demo", nodes=[
+        {"id": "a", "kind": "script", "ref": "first"},
+        {"id": "gate", "kind": "human_gate", "depends_on": ["a"]},
+        {"id": "b", "kind": "script", "ref": "second", "depends_on": ["gate"]},
+    ])
+    state = WorkflowRunState(run_id="r1", workflow_id="wf-demo", status="running", node_states=[
+        {"node_id": "a", "status": "pending"},
+        {"node_id": "gate", "status": "pending"},
+        {"node_id": "b", "status": "pending"},
+    ])
+
+    await eng.run(None, definition, state, workflow_id="wf-demo")
+    assert state.status == "waiting"
+    await eng.approve(None, state, "gate", "approve", workflow_id="wf-demo")
+    await eng.run(None, definition, state, workflow_id="wf-demo")
+
+    assert state.status == "succeeded"
+    assert captured["a"] == "UPSTREAM_OUTPUT"
+
+
+def test_picture_book_logger_does_not_emit_stderr():
+    import logging
+
+    root = Path(__file__).resolve().parents[1] / "app/workflows/picture_book/storycraft/core"
+    spec = importlib.util.spec_from_file_location("picture_book_logger", root / "logger.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    logger = mod.setup_logger("test_picture_book_no_stderr", str(root / "test.log"))
+    assert not any(type(h) is logging.StreamHandler for h in logger.handlers)
+    assert any(isinstance(h, logging.FileHandler) for h in logger.handlers)
+
+    pdf_source = (root / "pdf_generator.py").read_text(encoding="utf-8")
+    assert "print(" not in pdf_source
+
+
+@pytest.mark.skipif(importlib.util.find_spec("PIL") is None, reason="缺少绘本工作流可选依赖")
+def test_picture_book_preload_imports_vendored_modules():
+    script = (Path(__file__).resolve().parents[1]
+              / "app/workflows/picture_book/scripts/_common.py")
+    spec = importlib.util.spec_from_file_location("picture_book_common_preload", script)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    root, services, state, config = mod.preload()
+    assert root == script.resolve().parents[1]
+    assert callable(services.make_text_generator)
+    assert state.resolve_output_dir().parent == root
+    assert hasattr(config, "IMAGE_SERVICE")
+
+    gen = services.make_image_generator(session_dir="test-session")
+    assert gen.output_dir == state.resolve_output_dir() / "test-session"
 
 
 @pytest.mark.asyncio

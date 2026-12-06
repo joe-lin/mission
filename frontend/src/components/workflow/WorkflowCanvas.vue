@@ -55,9 +55,9 @@
         </div>
         <div class="wf-node-meta">{{ node.ref || node.id }}</div>
         <div v-if="node.kind === 'human_gate' && nodeStatus(node.id) === 'waiting'" class="wf-gate-actions">
-          <button type="button" class="wf-gate-approve" title="通过并继续"
+          <button type="button" class="wf-gate-approve" title="通过并继续" :disabled="decisionBusy"
                   @pointerdown.stop @pointerup.stop @click.stop="$emit('decide', { nodeId: node.id, decision: 'approve' })">通过</button>
-          <button type="button" class="wf-gate-reject" title="驳回"
+          <button type="button" class="wf-gate-reject" title="驳回" :disabled="decisionBusy"
                   @pointerdown.stop @pointerup.stop @click.stop="$emit('decide', { nodeId: node.id, decision: 'reject' })">驳回</button>
         </div>
         <div class="wf-node-ports">
@@ -79,6 +79,7 @@
     <aside
       v-if="selectedNode" ref="propsPanel" class="wf-props"
       :class="{ 'is-expanded': propsExpanded }" :style="propsExpanded ? undefined : propsStyle"
+      @wheel.stop
     >
       <div
         class="wf-props-title" :title="propsExpanded ? '' : '拖动标题可移动面板'"
@@ -115,6 +116,20 @@
         <p v-if="selectedUseLlm" class="wf-scope-hint">票据：{{ scopeLabel }}（自动识别，可在高级中覆盖）</p>
       </template>
       <label v-else>引用<input v-model="selectedNode.ref" @change="commit" /></label>
+      <details v-if="formFields.length" class="wf-props-form-fields">
+        <summary>运行参数（节点内定义）</summary>
+        <p class="wf-form-hint">运行时会自动生成参数弹窗；这里修改字段名和默认值。</p>
+        <div v-for="(field, index) in formFields" :key="field.key" class="wf-form-field-row">
+          <input :value="field.key" class="wf-form-key" readonly title="参数 key" />
+          <input :value="field.label || ''" placeholder="显示名" @change="setFormField(index, 'label', $event.target.value)" />
+          <input
+            :value="field.default ?? ''"
+            :type="field.type === 'number' ? 'number' : 'text'"
+            placeholder="默认值"
+            @change="setFormField(index, 'default', field.type === 'number' ? Number($event.target.value) : $event.target.value)"
+          />
+        </div>
+      </details>
       <details class="wf-props-advanced">
         <summary>高级设置</summary>
         <label>重试<input v-model.number="selectedNode.retry" type="number" min="0" max="5" @change="commit" /></label>
@@ -160,13 +175,24 @@
       </details>
       <button
         type="button" class="wf-node-rerun" :disabled="!runState?.run_id"
-        title="重跑该节点及其全部下游节点" @click="$emit('rerunNode', selectedNode.id)"
-      >↻ 重跑此节点及下游</button>
+        title="重跑该节点及其全部下游节点"
+        @click="$emit('rerunNode', { nodeId: selectedNode.id, includeDownstream: true })"
+      >↻ 重跑节点及下游</button>
+      <button
+        type="button" class="wf-node-rerun is-only" :disabled="!runState?.run_id"
+        title="只重跑该节点，下游节点保持原状态与产出"
+        @click="$emit('rerunNode', { nodeId: selectedNode.id, includeDownstream: false })"
+      >↻ 重跑节点</button>
       <button type="button" class="wf-node-duplicate" title="复制节点（不含连线）" @click="duplicateNode">⧉ 复制节点</button>
       <button type="button" class="wf-del" @click="removeNode">删除节点</button>
+      <div
+        v-if="!propsExpanded" class="wf-props-resizer" title="拖动调整面板宽度"
+        @pointerdown.stop="onPropsResizeDown" @pointermove.stop="onPropsResizeMove"
+        @pointerup.stop="onPropsResizeUp" @pointercancel.stop="onPropsResizeUp"
+      />
     </aside>
 
-    <aside v-if="selectedEdgeDetail" ref="edgePanel" class="wf-props wf-edge-props" :class="{ 'is-expanded': propsExpanded }">
+    <aside v-if="selectedEdgeDetail" ref="edgePanel" class="wf-props wf-edge-props" :class="{ 'is-expanded': propsExpanded }" @wheel.stop>
       <div class="wf-props-title">
         <span>连线配置</span>
         <span class="wf-props-title-actions">
@@ -198,7 +224,8 @@ import { useMissionStore } from '@/stores/mission.js'
 const props = defineProps({
   definition: { type: Object, required: true },
   runState: { type: Object, default: null },
-  runMode: { type: String, default: 'dry_run' }
+  runMode: { type: String, default: 'dry_run' },
+  decisionBusy: { type: Boolean, default: false }
 })
 const emit = defineEmits(['save', 'change', 'decide', 'rerunNode'])
 const store = useMissionStore()
@@ -230,10 +257,15 @@ const drag = ref(null)
 const propsPanel = ref(null)
 const propsPos = ref(null)
 const propsDrag = ref(null)
+const propsResize = ref(null)
+const propsWidth = ref(190)
 const propsExpanded = ref(false)
-const propsStyle = computed(() => propsPos.value
-  ? { left: `${propsPos.value.x}px`, top: `${propsPos.value.y}px`, right: 'auto' }
-  : {})
+const propsStyle = computed(() => ({
+  ...(propsPos.value
+    ? { left: `${propsPos.value.x}px`, top: `${propsPos.value.y}px`, right: 'auto' }
+    : {}),
+  width: `${propsWidth.value}px`,
+}))
 let panStart = null
 
 onMounted(async () => {
@@ -249,6 +281,7 @@ const viewportStyle = computed(() => ({
 }))
 const selectedNode = computed(() => props.definition.nodes.find(n => n.id === selected.value) || null)
 const selectedEdgeDetail = computed(() => props.definition.edges.find(e => e.id === selectedEdge.value) || null)
+const formFields = computed(() => selectedNode.value?.meta?.form_fields || [])
 const liveMode = computed(() => props.runMode === 'live')
 const selectedUseLlm = computed(() => liveMode.value || !!selectedNode.value?.meta?.use_llm)
 const useLlmHint = computed(() => liveMode.value
@@ -286,6 +319,11 @@ function setNodeMeta(key, value) {
 function setEnvAllowlist(value) {
   const names = String(value || '').split(',').map(s => s.trim()).filter(Boolean)
   setNodeMeta('env_allowlist', names)
+}
+function setFormField(index, key, value) {
+  if (!selectedNode.value?.meta?.form_fields?.[index]) return
+  selectedNode.value.meta.form_fields[index][key] = value
+  commit()
 }
 function toggleUseLlm() {
   if (!selectedNode.value || liveMode.value) return
@@ -429,6 +467,34 @@ function onPropsMove(e) {
 function onPropsUp(e) {
   if (!propsDrag.value) return
   propsDrag.value = null
+  e.currentTarget?.releasePointerCapture?.(e.pointerId)
+}
+function onPropsResizeDown(e) {
+  if (propsExpanded.value || !stage.value) return
+  const rect = stage.value.getBoundingClientRect()
+  // 手柄在左侧：面板右缘保持不动，向左拉宽时左缘左移。
+  const maxWidth = propsPos.value
+    ? Math.max(180, propsPos.value.x + propsWidth.value - 4)
+    : Math.max(180, rect.width - 24)
+  propsResize.value = {
+    pointerId: e.pointerId, startX: e.clientX, startWidth: propsWidth.value,
+    startXPos: propsPos.value?.x ?? 0, maxWidth,
+  }
+  e.currentTarget?.setPointerCapture?.(e.pointerId)
+}
+function onPropsResizeMove(e) {
+  const r = propsResize.value
+  if (!r || r.pointerId !== e.pointerId) return
+  const next = Math.round(clamp(r.startWidth + (r.startX - e.clientX), 180, r.maxWidth))
+  const delta = next - propsWidth.value
+  propsWidth.value = next
+  if (propsPos.value) {
+    propsPos.value = { ...propsPos.value, x: Math.max(4, r.startXPos - delta) }
+  }
+}
+function onPropsResizeUp(e) {
+  if (!propsResize.value) return
+  propsResize.value = null
   e.currentTarget?.releasePointerCapture?.(e.pointerId)
 }
 function onStageDown(e) {
@@ -609,13 +675,16 @@ function onKeydown(e) {
     zoomAt(1 / 1.15)
   }
 }
-// 只在父级整体替换定义（保存成功后）时清空脏标记；本地编辑是原地修改，
-// 不能被 deep watch 误判为“已保存”。
-watch(() => props.definition, () => {
+// 只在父级整体替换定义（保存成功后 / 异步加载完成）时清空脏标记；
+// 本地编辑是原地修改，不能被 deep watch 误判为“已保存”。
+// 画布初次挂载时 definition 可能还是空对象，异步加载完成后需要重新适配。
+watch(() => props.definition, async () => {
   dirty.value = false
   undoStack.value = []
   redoStack.value = []
   lastSnapshot = JSON.stringify(props.definition)
+  await nextTick()
+  fit()
 })
 </script>
 
@@ -688,6 +757,7 @@ watch(() => props.definition, () => {
 .wf-gate-actions button { flex: 1; padding: 3px 0; border: 1px solid var(--line); border-radius: 4px; background: var(--surface); color: var(--ink); cursor: pointer; font-size: 10px; font-family: var(--sans); }
 .wf-gate-approve { border-color: var(--chat-brand, #8DB89E) !important; color: var(--chat-brand-strong, #6F9C82) !important; }
 .wf-gate-reject { border-color: var(--bad) !important; color: var(--bad) !important; }
+.wf-gate-actions button:disabled { opacity: .5; cursor: not-allowed; }
 .wf-node-ports { position: absolute; inset: 0; pointer-events: none; }
 .wf-port {
   position: absolute; top: 50%; width: 9px; height: 9px; margin-top: -4px;
@@ -708,9 +778,20 @@ watch(() => props.definition, () => {
 .wf-mini-node.s-pending { background: var(--wf-edge); opacity: .45; }
 .wf-props {
   position: absolute; right: 12px; top: 12px; width: 190px; padding: 12px;
+  max-height: calc(100% - 24px); overflow-y: auto; overflow-x: hidden;
   background: var(--surface); border: 1px solid var(--line); border-radius: 8px; box-shadow: var(--sh-md);
   display: flex; flex-direction: column; gap: 8px; z-index: 10;
 }
+.wf-props > * { flex-shrink: 0; }
+.wf-props-resizer {
+  position: absolute; top: 0; left: 0; bottom: 0; width: 9px;
+  cursor: ew-resize; touch-action: none; z-index: 2;
+}
+.wf-props-resizer::after {
+  content: ''; position: absolute; top: 42%; left: 2px; width: 3px; height: 22px;
+  border-radius: 3px; background: var(--line);
+}
+.wf-props-resizer:hover::after { background: var(--chat-brand-strong, #6F9C82); }
 .wf-props-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; font-weight: 700; color: var(--ink); cursor: move; touch-action: none; user-select: none; }
 .wf-props-title-actions { display: inline-flex; align-items: center; gap: 6px; }
 .wf-props-close, .wf-props-expand { border: none; background: transparent; color: var(--muted); cursor: pointer; font-size: 13px; padding: 0 2px; }
@@ -732,12 +813,19 @@ watch(() => props.definition, () => {
 .wf-check input:disabled { cursor: not-allowed; }
 .wf-real-hint { margin: -2px 0 2px; font-size: 9px; line-height: 1.4; color: #D97706; }
 .wf-scope-hint { margin: -2px 0 2px; font-size: 9px; line-height: 1.4; color: #6366F1; }
+.wf-props-form-fields { display: flex; flex-direction: column; gap: 6px; }
+.wf-props-form-fields summary { font-size: 10px; color: var(--muted); cursor: pointer; }
+.wf-form-hint { margin: 0; font-size: 9px; line-height: 1.4; color: var(--muted); }
+.wf-form-field-row { display: grid; grid-template-columns: 80px 1fr 1fr; gap: 4px; align-items: center; }
+.wf-form-field-row input { width: 100%; box-sizing: border-box; padding: 4px 5px; border: 1px solid var(--line); border-radius: 4px; font-size: 9px; font-family: var(--sans); color: var(--ink); background: var(--surface); }
+.wf-form-field-row .wf-form-key { color: var(--muted); background: var(--paper-2); }
 .wf-props-advanced { display: flex; flex-direction: column; gap: 8px; }
 .wf-props-advanced summary { font-size: 10px; color: var(--muted); cursor: pointer; }
 .wf-input-label { gap: 4px !important; }
-.wf-input-label textarea { width: 100%; box-sizing: border-box; resize: vertical; padding: 5px 6px; border: 1px solid var(--line); border-radius: 5px; font-size: 10px; font-family: var(--mono, monospace); color: var(--ink); background: var(--surface); }
-.wf-script-hint { margin: -2px 0 2px; font-size: 9px; line-height: 1.5; color: var(--muted); }
+.wf-input-label textarea { width: 100%; box-sizing: border-box; resize: vertical; min-height: 64px; line-height: 1.5; padding: 5px 6px; border: 1px solid var(--line); border-radius: 5px; font-size: 10px; font-family: var(--mono, monospace); color: var(--ink); background: var(--surface); }
+.wf-script-hint { margin: 2px 0 4px; font-size: 9px; line-height: 1.5; color: var(--muted); }
 .wf-node-rerun { border: 1px solid #6366F1; background: transparent; color: #6366F1; border-radius: 5px; padding: 5px; cursor: pointer; font-size: 11px; }
+.wf-node-rerun.is-only { border-color: var(--chat-brand, #8DB89E); color: var(--chat-brand-strong, #6F9C82); }
 .wf-node-rerun:disabled { opacity: .45; cursor: not-allowed; }
 .wf-node-duplicate { border: 1px solid var(--chat-brand, #8DB89E); background: transparent; color: var(--chat-brand-strong, #6F9C82); border-radius: 5px; padding: 5px; cursor: pointer; font-size: 11px; }
 .wf-del { border: 1px solid var(--bad); background: transparent; color: var(--bad); border-radius: 5px; padding: 5px; cursor: pointer; font-size: 11px; }

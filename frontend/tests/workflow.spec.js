@@ -3,9 +3,58 @@ import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { useMissionStore } from '../src/stores/mission'
 import WorkflowCanvas from '../src/components/workflow/WorkflowCanvas.vue'
+import WorkflowView from '../src/components/workflow/WorkflowView.vue'
 
 describe('工作流画布', () => {
   beforeEach(() => setActivePinia(createPinia()))
+
+  it('异步加载定义后自动适配画布', async () => {
+    const store = useMissionStore()
+    vi.spyOn(store, 'loadCatalogs').mockResolvedValue()
+    const w = mount(WorkflowCanvas, {
+      props: { definition: { version: 1, name: '', nodes: [], edges: [] } },
+    })
+    await flushPromises()
+
+    await w.setProps({
+      definition: {
+        version: 1, name: 'demo',
+        nodes: [{ id: 'n1', name: '开始', kind: 'echo', position: { x: 0, y: 0 }, depends_on: [], retry: 0, meta: {} }],
+        edges: [],
+      },
+    })
+    await flushPromises()
+
+    expect(w.find('.wf-viewport').attributes('style')).toContain('translate(20px, 84px)')
+    w.unmount()
+  })
+
+  it('节点内运行参数字段可在配置面板编辑', async () => {
+    const store = useMissionStore()
+    vi.spyOn(store, 'loadCatalogs').mockResolvedValue()
+    const definition = {
+      version: 1, name: 'demo',
+      nodes: [{
+        id: 'params', name: '参数', kind: 'script', position: { x: 0, y: 0 }, depends_on: [], retry: 0,
+        meta: { form_fields: [{ key: 'idea', label: '创意', type: 'text', default: '兔子' }] },
+      }],
+      edges: [],
+    }
+    const w = mount(WorkflowCanvas, { props: { definition } })
+    await flushPromises()
+
+    const nodeEl = w.find('.wf-node').element
+    Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: vi.fn(() => nodeEl) })
+    await w.find('.wf-node').trigger('pointerdown', { pointerId: 1, clientX: 10, clientY: 10 })
+    await w.find('.wf-canvas').trigger('pointerup', { pointerId: 1, clientX: 10, clientY: 10 })
+
+    expect(w.find('.wf-props-form-fields').exists()).toBe(true)
+    const defaults = w.findAll('.wf-form-field-row input')
+    expect(defaults).toHaveLength(3)
+    await defaults[1].setValue('故事创意')
+    expect(definition.nodes[0].meta.form_fields[0].label).toBe('故事创意')
+    w.unmount()
+  })
 
   it('点击节点后打开节点配置面板', async () => {
     const store = useMissionStore()
@@ -94,6 +143,62 @@ describe('工作流画布', () => {
     w.unmount()
   })
 
+  it('属性面板滚轮滚动自身而不缩放画布', async () => {
+    const store = useMissionStore()
+    vi.spyOn(store, 'loadCatalogs').mockResolvedValue()
+    const definition = {
+      version: 1, name: 'demo',
+      nodes: [{ id: 'n1', name: '开始', kind: 'echo', position: { x: 0, y: 0 }, depends_on: [], retry: 0, meta: {} }],
+      edges: [],
+    }
+    const w = mount(WorkflowCanvas, { props: { definition } })
+    await flushPromises()
+
+    const nodeEl = w.find('.wf-node').element
+    Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: vi.fn(() => nodeEl) })
+    await w.find('.wf-node').trigger('pointerdown', { pointerId: 1, clientX: 10, clientY: 10 })
+    await w.find('.wf-canvas').trigger('pointerup', { pointerId: 1, clientX: 10, clientY: 10 })
+
+    const beforeZoom = w.find('.wf-zoom').text()
+    await w.find('.wf-props').trigger('wheel', { deltaY: 120 })
+    expect(w.find('.wf-zoom').text()).toBe(beforeZoom)
+    w.unmount()
+  })
+
+  it('节点配置面板可手动拉宽', async () => {
+    const store = useMissionStore()
+    vi.spyOn(store, 'loadCatalogs').mockResolvedValue()
+    const definition = {
+      version: 1, name: 'demo',
+      nodes: [{ id: 'n1', name: '开始', kind: 'echo', position: { x: 0, y: 0 }, depends_on: [], retry: 0, meta: {} }],
+      edges: [],
+    }
+    const w = mount(WorkflowCanvas, { props: { definition } })
+    await flushPromises()
+
+    const nodeEl = w.find('.wf-node').element
+    Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: vi.fn(() => nodeEl) })
+    await w.find('.wf-node').trigger('pointerdown', { pointerId: 1, clientX: 10, clientY: 10 })
+    await w.find('.wf-canvas').trigger('pointerup', { pointerId: 1, clientX: 10, clientY: 10 })
+
+    w.find('.wf-canvas').element.getBoundingClientRect = () => ({
+      width: 1000, height: 600, left: 0, top: 0, right: 1000, bottom: 600, x: 0, y: 0,
+    })
+    expect(w.find('.wf-props').attributes('style')).toContain('width: 190px')
+
+    const handle = w.find('.wf-props-resizer')
+    await handle.trigger('pointerdown', { pointerId: 7, clientX: 500 })
+    await handle.trigger('pointermove', { pointerId: 7, clientX: 400 })
+    await handle.trigger('pointerup', { pointerId: 7, clientX: 400 })
+    expect(w.find('.wf-props').attributes('style')).toContain('width: 290px')
+
+    await handle.trigger('pointerdown', { pointerId: 8, clientX: 400 })
+    await handle.trigger('pointermove', { pointerId: 8, clientX: 900 })
+    await handle.trigger('pointerup', { pointerId: 8, clientX: 900 })
+    expect(w.find('.wf-props').attributes('style')).toContain('width: 180px')
+    w.unmount()
+  })
+
   it('节点配置面板可铺满画布并恢复', async () => {
     const store = useMissionStore()
     vi.spyOn(store, 'loadCatalogs').mockResolvedValue()
@@ -146,6 +251,224 @@ describe('工作流画布', () => {
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true }))
     await w.vm.$nextTick()
     expect(definition.nodes).toHaveLength(2)
+    w.unmount()
+  })
+
+  it('脚本节点配置面板展示真实脚本路径', async () => {
+    const store = useMissionStore()
+    vi.spyOn(store, 'loadCatalogs').mockResolvedValue()
+    const scriptPath = 'app/workflows/picture_book/scripts/collect_inputs.py'
+    const definition = {
+      version: 1, name: 'demo',
+      nodes: [{
+        id: 's1', name: '绘本参数', kind: 'script', position: { x: 0, y: 0 }, depends_on: [], retry: 0,
+        meta: { script_language: 'python', script_path: scriptPath, timeout_s: 60 },
+      }],
+      edges: [],
+    }
+    const w = mount(WorkflowCanvas, { props: { definition } })
+    await flushPromises()
+
+    const nodeEl = w.find('.wf-node').element
+    Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: vi.fn(() => nodeEl) })
+    await w.find('.wf-node').trigger('pointerdown', { pointerId: 1, clientX: 10, clientY: 10 })
+    await w.find('.wf-canvas').trigger('pointerup', { pointerId: 1, clientX: 10, clientY: 10 })
+
+    const pathInput = w.findAll('.wf-props input').find((el) => el.element.value === scriptPath)
+    expect(pathInput).toBeDefined()
+    expect(w.text()).not.toContain("print('hello')")
+    w.unmount()
+  })
+
+  it('节点配置提供两种重跑按钮', async () => {
+    const store = useMissionStore()
+    vi.spyOn(store, 'loadCatalogs').mockResolvedValue()
+    const definition = {
+      version: 1, name: 'demo',
+      nodes: [{ id: 'n1', name: '开始', kind: 'echo', position: { x: 0, y: 0 }, depends_on: [], retry: 0, meta: {} }],
+      edges: [],
+    }
+    const w = mount(WorkflowCanvas, {
+      props: { definition, runState: { run_id: 'r1', status: 'succeeded' } },
+    })
+    await flushPromises()
+
+    const nodeEl = w.find('.wf-node').element
+    Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: vi.fn(() => nodeEl) })
+    await w.find('.wf-node').trigger('pointerdown', { pointerId: 1, clientX: 10, clientY: 10 })
+    await w.find('.wf-canvas').trigger('pointerup', { pointerId: 1, clientX: 10, clientY: 10 })
+
+    const buttons = w.findAll('.wf-node-rerun')
+    expect(buttons).toHaveLength(2)
+    expect(buttons[0].text()).toContain('重跑节点及下游')
+    expect(buttons[1].text()).toContain('重跑节点')
+    await buttons[0].trigger('click')
+    await buttons[1].trigger('click')
+    expect(w.emitted('rerunNode')).toEqual([
+      [{ nodeId: 'n1', includeDownstream: true }],
+      [{ nodeId: 'n1', includeDownstream: false }],
+    ])
+    w.unmount()
+  })
+
+  it('waiting 的 human_gate 节点展示审批按钮，提交中禁用', async () => {
+    const store = useMissionStore()
+    vi.spyOn(store, 'loadCatalogs').mockResolvedValue()
+    const definition = {
+      version: 1, name: 'demo',
+      nodes: [
+        { id: 'gate-1', name: '审批', kind: 'human_gate', position: { x: 0, y: 0 }, depends_on: [], retry: 0, meta: {} },
+        { id: 'gate-2', name: '已审批', kind: 'human_gate', position: { x: 0, y: 120 }, depends_on: [], retry: 0, meta: {} },
+      ],
+      edges: [],
+    }
+    const runState = {
+      run_id: 'r1', status: 'waiting', mode: 'dry_run',
+      node_states: [
+        { node_id: 'gate-1', status: 'waiting' },
+        { node_id: 'gate-2', status: 'succeeded' },
+      ],
+    }
+    const w = mount(WorkflowCanvas, { props: { definition, runState } })
+    await flushPromises()
+
+    expect(w.findAll('.wf-gate-actions')).toHaveLength(1)
+    await w.find('.wf-gate-approve').trigger('click')
+    await w.find('.wf-gate-reject').trigger('click')
+    expect(w.emitted('decide')).toEqual([
+      [{ nodeId: 'gate-1', decision: 'approve' }],
+      [{ nodeId: 'gate-1', decision: 'reject' }],
+    ])
+
+    await w.setProps({ decisionBusy: true })
+    expect(w.find('.wf-gate-approve').attributes('disabled')).toBeDefined()
+    expect(w.find('.wf-gate-reject').attributes('disabled')).toBeDefined()
+    w.unmount()
+  })
+})
+
+describe('工作流实例节点审批', () => {
+  beforeEach(() => setActivePinia(createPinia()))
+
+  it('实例节点列表上的通过按钮按节点提交并自动推进', async () => {
+    const store = useMissionStore()
+    vi.spyOn(store, 'loadWorkflows').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflow').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflowVersions').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflowRuns').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflowRun').mockResolvedValue()
+    vi.spyOn(store, 'loadCatalogs').mockResolvedValue()
+    vi.spyOn(store, 'showToast').mockImplementation(() => {})
+    const decide = vi.spyOn(store, 'decideWorkflowGate').mockResolvedValue()
+    const cont = vi.spyOn(store, 'continueWorkflowRun').mockResolvedValue()
+    vi.stubGlobal('EventSource', class { close() {} })
+    store.workflow = { definition: { version: 1, name: 'demo', nodes: [], edges: [] } }
+    store.workflowList = [{ workflow_id: 'default-five-step', name: '默认' }]
+    store.workflowRuns = [{ run_id: 'run-1', status: 'waiting', events: [] }]
+    store.workflowRun = {
+      run_id: 'run-1', status: 'waiting', mode: 'dry_run',
+      node_states: [
+        { node_id: 'gate-1', status: 'waiting' },
+        { node_id: 's1', status: 'succeeded' },
+      ],
+    }
+
+    const w = mount(WorkflowView)
+    await flushPromises()
+
+    expect(w.findAll('.wf-node-line')).toHaveLength(2)
+    expect(w.findAll('.wf-node-decide')).toHaveLength(2)
+    expect(w.find('.wf-head').text()).not.toContain('通过')
+
+    await w.findAll('.wf-node-decide')[0].trigger('click')
+    await flushPromises()
+    expect(decide).toHaveBeenCalledWith('default-five-step', 'run-1', 'gate-1', 'approve')
+    expect(cont).toHaveBeenCalledWith('default-five-step', 'run-1')
+    w.unmount()
+  })
+
+  it('刷新成功时提示状态已刷新，不再误报失败', async () => {
+    const store = useMissionStore()
+    const state = { run_id: 'run-1', status: 'succeeded', events: [] }
+    vi.spyOn(store, 'loadWorkflows').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflow').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflowVersions').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflowRuns').mockResolvedValue()
+    // 模拟 HMR 下旧 action 实例：不返回值，但仍会写入 workflowRun。
+    vi.spyOn(store, 'loadWorkflowRun').mockImplementation(async () => {
+      store.workflowRun = { ...state, status: 'succeeded' }
+    })
+    vi.spyOn(store, 'loadCatalogs').mockResolvedValue()
+    const toast = vi.spyOn(store, 'showToast').mockImplementation(() => {})
+    store.workflow = { definition: { version: 1, name: 'demo', nodes: [], edges: [] } }
+    store.workflowList = [{ workflow_id: 'picture-book', name: '绘本制作' }]
+    store.workflowRuns = [{ ...state }]
+    store.workflowRun = { ...state }
+    vi.stubGlobal('EventSource', class { close() {} })
+
+    const w = mount(WorkflowView)
+    await flushPromises()
+    await w.find('.wf-refresh').trigger('click')
+    await flushPromises()
+
+    expect(toast).toHaveBeenCalledWith('工作流状态已刷新', 'info')
+    expect(toast).not.toHaveBeenCalledWith(expect.stringContaining('刷新失败'), 'error')
+    w.unmount()
+  })
+
+  it('保存提示区分新版本与同版本更新', async () => {
+    const store = useMissionStore()
+    vi.spyOn(store, 'loadWorkflows').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflow').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflowVersions').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflowRuns').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflowRun').mockResolvedValue()
+    vi.spyOn(store, 'loadCatalogs').mockResolvedValue()
+    const toast = vi.spyOn(store, 'showToast').mockImplementation(() => {})
+    const saved = { name: 'demo', version: 2, definition: { version: 2, name: 'demo', nodes: [], edges: [] } }
+    vi.spyOn(store, 'saveWorkflow').mockResolvedValue(saved)
+    store.workflow = { definition: { version: 1, name: 'demo', nodes: [], edges: [] } }
+    store.workflowList = [{ workflow_id: 'default-five-step', name: '默认' }]
+    store.workflowRuns = []
+
+    const w = mount(WorkflowView)
+    await flushPromises()
+    const canvas = w.findComponent(WorkflowCanvas)
+    canvas.vm.$emit('save', { version: 1, name: 'demo', nodes: [], edges: [] })
+    await flushPromises()
+    canvas.vm.$emit('save', { version: 2, name: 'demo', nodes: [], edges: [] })
+    await flushPromises()
+
+    expect(toast).toHaveBeenCalledWith(expect.stringContaining('已保存为新版本 v2'))
+    expect(toast).toHaveBeenCalledWith(expect.stringContaining('已更新 v2'))
+    w.unmount()
+  })
+
+  it('仅重跑节点时向后端传 only_node', async () => {
+    const store = useMissionStore()
+    vi.spyOn(store, 'loadWorkflows').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflow').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflowVersions').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflowRuns').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflowRun').mockResolvedValue()
+    vi.spyOn(store, 'loadCatalogs').mockResolvedValue()
+    vi.spyOn(store, 'showToast').mockImplementation(() => {})
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const rerun = vi.spyOn(store, 'rerunWorkflowNode').mockResolvedValue({ status: 'succeeded' })
+    const state = { run_id: 'run-1', status: 'succeeded', events: [] }
+    store.workflow = { definition: { version: 1, name: 'demo', nodes: [], edges: [] } }
+    store.workflowList = [{ workflow_id: 'default-five-step', name: '默认' }]
+    store.workflowRuns = [{ ...state }]
+    store.workflowRun = { ...state }
+
+    const w = mount(WorkflowView)
+    await flushPromises()
+    w.findComponent(WorkflowCanvas).vm.$emit('rerunNode', { nodeId: 'n1', includeDownstream: false })
+    await flushPromises()
+
+    expect(rerun).toHaveBeenCalledWith(
+      'default-five-step', 'run-1', 'n1', { only_node: true }
+    )
     w.unmount()
   })
 })

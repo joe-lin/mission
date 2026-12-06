@@ -11,16 +11,17 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from agent.runtime.workflow_bridge import (
-    CODE_DELIVERY_ID, STOCK_INVESTMENT_ID, code_delivery_workflow,
-    default_workflow, stock_investment_workflow,
-)
 from agent.runtime.workflow_engine import engine, topological_waves
 from app.core.actor_ref import server_actor_ref
 from app.core.errors import NotFoundError, ValidationError
 from app.core.responses import success
 from app.repositories import chat_repo
 from app.services import outbox_service
+from app.workflows import (
+    CODE_DELIVERY_ID, DEFAULT_ID, PICTURE_BOOK_ID, STOCK_INVESTMENT_ID,
+    code_delivery_workflow, default_workflow, picture_book_workflow,
+    stock_investment_workflow,
+)
 from app.schemas.workflow import (
     WorkflowApproveIn, WorkflowCloneIn, WorkflowContinueIn, WorkflowDefinition,
     WorkflowNodeRerunIn, WorkflowOut, WorkflowRenameIn, WorkflowRunIn, WorkflowSaveIn,
@@ -29,19 +30,34 @@ from dependencies import get_session
 
 router = APIRouter(prefix="/workflows", tags=["workflow"])
 
-DEFAULT_ID = "default-five-step"
-
 # 预置工作流：无快照时回落到代码内定义，始终出现在列表中。
 _BUILTIN: dict[str, callable] = {
     DEFAULT_ID: default_workflow,
     STOCK_INVESTMENT_ID: stock_investment_workflow,
     CODE_DELIVERY_ID: code_delivery_workflow,
+    PICTURE_BOOK_ID: picture_book_workflow,
 }
+
+
+def _normalize_script_meta(definition: WorkflowDefinition) -> WorkflowDefinition:
+    """把节点顶层 script_* 字段回填到 meta，供配置面板展示与处理器读取。
+
+    历史快照可能只写了顶层字段；meta 中已有值（用户在页面上改过）优先保留。
+    """
+    for node in definition.nodes:
+        if node.kind != "script":
+            continue
+        node.meta.setdefault("script_language", node.script_language)
+        node.meta.setdefault("script_path", node.script_path)
+        node.meta.setdefault("timeout_s", node.timeout_s)
+        node.meta.setdefault("cwd", node.cwd)
+        node.meta.setdefault("env_allowlist", list(node.env_allowlist))
+    return definition
 
 
 def _builtin(workflow_id: str) -> WorkflowDefinition | None:
     factory = _BUILTIN.get(workflow_id)
-    return factory() if factory else None
+    return _normalize_script_meta(factory()) if factory else None
 
 
 def _ctx(request: Request) -> tuple[str, str]:
@@ -67,7 +83,7 @@ def _definition_from_row(row) -> WorkflowDefinition | None:
     if not isinstance(raw, dict):
         return None
     try:
-        return WorkflowDefinition.model_validate(raw)
+        return _normalize_script_meta(WorkflowDefinition.model_validate(raw))
     except (ValueError, TypeError):
         return None
 
@@ -80,7 +96,7 @@ async def _resolve_definition(
     if version is not None:
         item = await chat_repo.get_workflow_version(session, workflow_id, version)
         if item is not None:
-            return WorkflowDefinition.model_validate(item["definition"])
+            return _normalize_script_meta(WorkflowDefinition.model_validate(item["definition"]))
         if builtin is None:
             raise NotFoundError()
         return builtin
@@ -94,10 +110,22 @@ async def _persist_definition(
     session: AsyncSession, workflow_id: str, definition: WorkflowDefinition,
     *, actor_ref: str, request_id: str,
 ) -> WorkflowDefinition:
-    """追加定义快照并保持版本单调递增；历史版本与实例绑定不受影响。"""
+    """追加定义快照；只有当前版本已被实例跑过才递增版本号。
+
+    未被运行过的版本允许被多次保存覆盖（快照按 version 去重取最新），
+    因此「v1 跑过 → 后续改动都算 v2 → v2 跑过才升 v3」。
+    """
     prev = await chat_repo.latest_workflow(session, workflow_id)
     prev_version = int(chat_repo.payload(prev).get("definition", {}).get("version") or 0) if prev else 0
-    definition.version = max(definition.version, prev_version + 1)
+    if prev_version <= 0:
+        # 预置工作流没有保存快照时以代码内版本为基线，避免其历史实例被覆盖。
+        builtin = _builtin(workflow_id)
+        prev_version = builtin.version if builtin is not None else 0
+    if prev_version <= 0:
+        definition.version = 1
+    else:
+        runs = await chat_repo.list_workflow_runs(session, workflow_id, prev_version)
+        definition.version = prev_version + 1 if runs else prev_version
     await chat_repo.insert_workflow(
         session, workflow_id, definition.model_dump(mode="json"),
         actor_ref=actor_ref, request_id=request_id,
@@ -137,6 +165,15 @@ async def list_workflows(session: AsyncSession = Depends(get_session)):
 async def list_workflow_versions(workflow_id: str, session: AsyncSession = Depends(get_session)):
     """列出工作流所有已保存版本（倒序），供实例页选择。"""
     items = await chat_repo.list_workflow_versions(session, workflow_id)
+    for item in items:
+        raw = item.get("definition")
+        if isinstance(raw, dict):
+            try:
+                item["definition"] = _normalize_script_meta(
+                    WorkflowDefinition.model_validate(raw)
+                ).model_dump(mode="json")
+            except (ValueError, TypeError):
+                pass
     builtin = _builtin(workflow_id)
     if not items and builtin is not None:
         items = [{
@@ -172,7 +209,7 @@ async def save_workflow(
     session: AsyncSession = Depends(get_session),
 ):
     actor_ref, request_id = _ctx(request)
-    definition = body.definition
+    definition = _normalize_script_meta(body.definition)
     definition.name = body.name or definition.name
     definition = await _persist_definition(
         session, workflow_id, definition, actor_ref=actor_ref, request_id=request_id
@@ -414,10 +451,10 @@ async def rerun_workflow_node(
     workflow_id: str, run_id: str, node_id: str, body: WorkflowNodeRerunIn,
     request: Request, session: AsyncSession = Depends(get_session),
 ):
-    """重跑指定节点及其全部下游节点；可同时刷新 guard 票据。"""
+    """重跑指定节点；默认连带下游，only_node=True 时只重跑当前节点。"""
     actor_ref, request_id = _ctx(request)
     idem_key = _idem_key(request, body)
-    idem_scope = f"workflow_node_rerun:{run_id}:{node_id}"
+    idem_scope = f"workflow_node_rerun:{run_id}:{node_id}:{'only' if body.only_node else 'downstream'}"
     cached = await chat_repo.get_idempotency(session, idem_scope, idem_key)
     if cached is not None:
         return success(cached.get("result") or {})
@@ -444,6 +481,7 @@ async def rerun_workflow_node(
             # 只重置 + 落库，LLM 推进交给 Worker：HTTP 不再等待整轮真实调用。
             state, _ = engine.prepare_node_rerun(
                 definition, state, node_id, actor_ref=actor_ref, request_id=request_id,
+                only_node=body.only_node,
             )
             await engine._persist(
                 session, run_id, workflow_id, state, state.event_id, actor_ref, request_id,
@@ -467,6 +505,7 @@ async def rerun_workflow_node(
             state = await engine.rerun_node(
                 session, definition, state, node_id,
                 workflow_id=workflow_id, actor_ref=actor_ref, request_id=request_id,
+                only_node=body.only_node,
             )
     except ValueError as exc:
         raise ValidationError(str(exc))

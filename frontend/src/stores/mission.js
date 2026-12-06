@@ -496,7 +496,11 @@ export const useMissionStore = defineStore('mission', {
       try {
         this.workflowRun = await MissionRepository.getWorkflowRun(workflowId, runId)
         this.workflowEvents = this.workflowRun?.events || []
-      } catch (e) { this.workflowError = e.message }
+        return this.workflowRun
+      } catch (e) {
+        this.workflowError = e.message
+        return null
+      }
     },
     async startWorkflowRun(payload) {
       const wfId = typeof payload === 'string' ? payload : (payload?.workflow_id || payload?.id || '')
@@ -508,14 +512,17 @@ export const useMissionStore = defineStore('mission', {
     async cancelWorkflowRun(workflowId, runId) {
       await MissionRepository.cancelWorkflowRun(workflowId, runId)
       await this.loadWorkflowRun(workflowId, runId)
+      return this.workflowRun
     },
     async continueWorkflowRun(workflowId, runId, note = '', payload = null) {
       await MissionRepository.continueWorkflowRun(workflowId, runId)
       await this.loadWorkflowRun(workflowId, runId)
+      return this.workflowRun
     },
     async rerunWorkflowNode(workflowId, runId, nodeId, payload = null) {
-      await MissionRepository.rerunWorkflowNode(workflowId, runId, nodeId)
+      await MissionRepository.rerunWorkflowNode(workflowId, runId, nodeId, payload || {})
       await this.loadWorkflowRun(workflowId, runId)
+      return this.workflowRun
     },
     async issueWorkflowGrant(kind = 'deliberation', targetId = 0, roles = []) {
       this.showToast('授权票据已在事件驱动架构中自动处理', 'info')

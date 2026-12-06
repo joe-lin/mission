@@ -1,0 +1,8 @@
+# 绘本工作流（内置 StoryCraft 能力）依赖
+httpx>=0.25.0
+pillow>=10.0.0
+reportlab>=4.0.0
+PyPDF2>=1.28.0
+python-dotenv>=1.0.0
+# 豆包图片服务可选；使用通义时无需安装
+volcengine-python-sdk[ark]>=1.0.0

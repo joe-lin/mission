@@ -85,20 +85,21 @@ class WorkflowEngine:
 
     def prepare_node_rerun(
         self, definition: WorkflowDefinition, state: WorkflowRunState, node_id: str,
-        *, actor_ref: str = "", request_id: str = "",
+        *, actor_ref: str = "", request_id: str = "", only_node: bool = False,
     ) -> tuple[WorkflowRunState, dict[str, str]]:
         if node_id not in {n.id for n in definition.nodes}:
             raise ValueError(f"未知节点: {node_id}")
         affected = {node_id}
-        changed = True
-        while changed:
-            changed = False
-            for node in definition.nodes:
-                if node.id in affected:
-                    continue
-                if any(dep in affected for dep in node.depends_on):
-                    affected.add(node.id)
-                    changed = True
+        if not only_node:
+            changed = True
+            while changed:
+                changed = False
+                for node in definition.nodes:
+                    if node.id in affected:
+                        continue
+                    if any(dep in affected for dep in node.depends_on):
+                        affected.add(node.id)
+                        changed = True
         for item in state.node_states:
             if item.node_id in affected:
                 item.status = "pending"
@@ -111,7 +112,8 @@ class WorkflowEngine:
         state.transition("running", reason=f"node_rerun:{node_id}", actor_ref=actor_ref, request_id=request_id)
         state.events.append({
             "at": _now(), "event": "node_rerun", "node_id": node_id,
-            "downstream": sorted(affected - {node_id}), "trace_id": state.trace_id,
+            "downstream": sorted(affected - {node_id}),
+            "only_node": only_node, "trace_id": state.trace_id,
         })
         inputs = {
             item.node_id: item.output for item in state.node_states
@@ -122,10 +124,11 @@ class WorkflowEngine:
     async def rerun_node(
         self, session: AsyncSession, definition: WorkflowDefinition,
         state: WorkflowRunState, node_id: str, *, workflow_id: str,
-        actor_ref: str = "", request_id: str = "",
+        actor_ref: str = "", request_id: str = "", only_node: bool = False,
     ) -> WorkflowRunState:
         state, inputs = self.prepare_node_rerun(
             definition, state, node_id, actor_ref=actor_ref, request_id=request_id,
+            only_node=only_node,
         )
         return await self.run(
             session, definition, state, workflow_id=workflow_id,
@@ -143,6 +146,10 @@ class WorkflowEngine:
         inputs = dict(inputs or {})
         status_by_id = {s.node_id: s.status for s in state.node_states}
         outputs = {s.node_id: s.output for s in state.node_states if s.output}
+        # 人工闸门/失败后恢复时，已完成节点的输出已落库但不会再次执行，
+        # 需要回填到 inputs，否则下游脚本读不到上游产出。
+        for node_id, output in outputs.items():
+            inputs.setdefault(node_id, output)
         attempts_by_id = {s.node_id: s.attempts for s in state.node_states}
         error_by_id: dict[str, str] = {}
         artifact_by_id: dict[str, str] = {s.node_id: s.artifact_id for s in state.node_states if s.artifact_id}
@@ -203,8 +210,18 @@ class WorkflowEngine:
                     attempts += 1
                     attempts_by_id[node.id] = attempts
                     try:
+                        # 节点顶层 script_* 字段与 meta 等价：页面配置面板读写 meta，
+                        # 代码内定义/旧数据可能只填顶层字段，二者都交给处理器。
+                        script_meta = {
+                            "script_language": node.script_language,
+                            "script": node.script,
+                            "script_path": node.script_path,
+                            "timeout_s": node.timeout_s,
+                            "cwd": node.cwd,
+                            "env_allowlist": list(node.env_allowlist),
+                        }
                         call_meta = {
-                            **node.meta,
+                            **script_meta, **node.meta,
                             "_ctx": {
                                 "session": session, "run_id": state.run_id,
                                 "session_id": state.session_id,

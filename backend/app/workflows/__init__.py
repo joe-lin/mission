@@ -1,0 +1,13 @@
+"""Mission 内置工作流定义集中注册目录。"""
+
+from .code_delivery import CODE_DELIVERY_ID, code_delivery_workflow
+from .default import DEFAULT_ID, default_workflow
+from .picture_book import PICTURE_BOOK_ID, picture_book_workflow
+from .stock_investment import STOCK_INVESTMENT_ID, stock_investment_workflow
+
+__all__ = [
+    "DEFAULT_ID", "default_workflow",
+    "STOCK_INVESTMENT_ID", "stock_investment_workflow",
+    "CODE_DELIVERY_ID", "code_delivery_workflow",
+    "PICTURE_BOOK_ID", "picture_book_workflow",
+]

@@ -88,7 +88,7 @@ export const MissionRepository = {
   startWorkflowRun: (payload) => post(`/workflows/${encodeURIComponent(payload.workflow_id)}/runs`, payload),
   continueWorkflowRun: (id, runId) => post(`/workflows/${encodeURIComponent(id)}/runs/${encodeURIComponent(runId)}/continue`, {}),
   cancelWorkflowRun: (id, runId) => post(`/workflows/${encodeURIComponent(id)}/runs/${encodeURIComponent(runId)}/cancel`, {}),
-  rerunWorkflowNode: (id, runId, nodeId) => post(`/workflows/${encodeURIComponent(id)}/runs/${encodeURIComponent(runId)}/nodes/${encodeURIComponent(nodeId)}/rerun`, {}),
+  rerunWorkflowNode: (id, runId, nodeId, body = {}) => post(`/workflows/${encodeURIComponent(id)}/runs/${encodeURIComponent(runId)}/nodes/${encodeURIComponent(nodeId)}/rerun`, body),
   decideWorkflowGate: (id, runId, nodeId, decision) => post(
     `/workflows/${encodeURIComponent(id)}/runs/${encodeURIComponent(runId)}/decision`,
     { run_id: runId, node_id: nodeId, decision },

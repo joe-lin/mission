@@ -5,10 +5,6 @@
         <h3>工作流</h3>
         <p class="wf-sub">通用 DAG 编排 · 零新增表（audit_log 投影） · 五步流程只是预置实例之一</p>
       </div>
-      <div class="wf-actions">
-        <AppButton v-if="runId && runStatus === 'waiting'" variant="primary" size="sm" @click="decide('approve')">通过</AppButton>
-        <AppButton v-if="runId && runStatus === 'waiting'" variant="ghost" size="sm" @click="decide('reject')">驳回</AppButton>
-      </div>
     </header>
 
     <nav class="wf-tabs" role="tablist" aria-label="工作流子页面">
@@ -79,6 +75,7 @@
         <div class="wf-canvas-wrap">
           <WorkflowCanvas
             :definition="definition" run-mode="dry_run" :run-state="store.workflowRun"
+            :decision-busy="deciding"
             @save="save" @decide="decideNode" @rerun-node="rerunNodeAt"
           />
         </div>
@@ -192,20 +189,32 @@
           <div class="wf-run-id">{{ store.workflowRun.run_id }} <span class="wf-status" :class="`s-${runStatus}`">{{ runStatus }}</span></div>
           <div class="wf-nodes">
             <template v-for="n in store.workflowRun.node_states" :key="n.node_id">
-              <button
-                type="button" class="wf-node-row" :class="{ 'is-open': expandedOutput === n.node_id }"
-                :title="n.error || (n.output ? '点击查看 LLM 产出' : null)"
-                @click="toggleOutput(n.node_id)"
-              >
-                <span class="wf-dot" :class="`s-${n.status}`" />
-                <span class="wf-node-label">{{ n.node_id }}</span>
-                <span v-if="n.output" class="wf-output-mark">产出</span>
-                <span class="wf-node-state">{{ n.status }}</span>
-              </button>
+              <div class="wf-node-line">
+                <button
+                  type="button" class="wf-node-row" :class="{ 'is-open': expandedOutput === n.node_id }"
+                  :title="n.error || (n.output ? '点击查看 LLM 产出' : null)"
+                  @click="toggleOutput(n.node_id)"
+                >
+                  <span class="wf-dot" :class="`s-${n.status}`" />
+                  <span class="wf-node-label">{{ n.node_id }}</span>
+                  <span v-if="n.output" class="wf-output-mark">产出</span>
+                  <span class="wf-node-state">{{ n.status }}</span>
+                </button>
+                <template v-if="n.status === 'waiting'">
+                  <button
+                    type="button" class="wf-node-decide is-approve" :disabled="deciding"
+                    title="通过并继续" @click="decideNode({ nodeId: n.node_id, decision: 'approve' })"
+                  >通过</button>
+                  <button
+                    type="button" class="wf-node-decide is-reject" :disabled="deciding"
+                    title="驳回" @click="decideNode({ nodeId: n.node_id, decision: 'reject' })"
+                  >驳回</button>
+                </template>
+              </div>
               <div v-if="n.status === 'failed' && n.error" class="wf-node-error">{{ n.error }}</div>
             </template>
           </div>
-          <p v-if="runStatus === 'waiting'" class="wf-wait-hint">需先在顶部点「通过 / 驳回」完成人工审批，再点「通过」自动推进。</p>
+          <p v-if="runStatus === 'waiting'" class="wf-wait-hint">在待审批节点上点「通过 / 驳回」完成人工审批，系统会自动推进。</p>
           <template v-else-if="runStatus === 'failed'">
             <button type="button" class="wf-continue wf-continue-primary" :disabled="operating" @click="rerunRun(runId)">重跑 →</button>
           </template>
@@ -232,6 +241,35 @@
           <div v-if="!store.workflowRuns.length" class="wf-empty">暂无记录</div>
         </div>
       </aside>
+    </div>
+
+    <div v-if="runParamsOpen" class="wf-confirm-backdrop" @click.self="runParamsOpen = false">
+      <div class="wf-confirm wf-run-params" role="dialog" aria-modal="true" aria-label="运行参数">
+        <div class="wf-confirm-title">运行参数</div>
+        <p class="wf-confirm-text">参数来自工作流内「绘本参数」节点的字段定义。</p>
+        <template v-for="node in runParamNodes" :key="node.id">
+          <p class="wf-run-param-node">{{ node.name || node.id }}</p>
+          <label v-for="field in node.meta.form_fields" :key="field.key" class="wf-run-param-field">
+            <span>{{ field.label || field.key }}<em v-if="field.required">*</em></span>
+            <textarea
+              v-if="field.type === 'textarea'" v-model="runParams[field.key]" rows="3"
+              :placeholder="field.label || field.key"
+            />
+            <select v-else-if="field.type === 'select'" v-model="runParams[field.key]">
+              <option v-for="opt in field.options || []" :key="opt" :value="opt">{{ opt }}</option>
+            </select>
+            <input
+              v-else-if="field.type === 'number'" v-model.number="runParams[field.key]"
+              type="number" :min="field.min" :max="field.max"
+            />
+            <input v-else v-model="runParams[field.key]" type="text" :placeholder="field.label || field.key" />
+          </label>
+        </template>
+        <div class="wf-confirm-actions">
+          <button type="button" class="wf-confirm-cancel" @click="runParamsOpen = false">取消</button>
+          <button type="button" class="wf-confirm-next" @click="confirmRunParams">开始运行</button>
+        </div>
+      </div>
     </div>
 
     <div v-if="deleteTarget" class="wf-confirm-backdrop" @click.self="cancelDeleteWorkflow">
@@ -313,12 +351,15 @@ import { markdownView } from '@/domain/flowArtifact.js'
 
 const store = useMissionStore()
 const DEFAULT = 'default-five-step'
-const BUILTIN_IDS = [DEFAULT, 'stock-investment', 'code-delivery']
+const BUILTIN_IDS = [DEFAULT, 'stock-investment', 'code-delivery', 'picture-book']
 const isBuiltin = (id) => BUILTIN_IDS.includes(id)
 const workflowId = ref(DEFAULT)
 const page = ref('manage')  // manage | instances
 const wfSearch = ref('')
 const runMode = ref('dry_run')
+const runParamsOpen = ref(false)
+const runParamNodes = ref([])
+const runParams = ref({})
 const fileInput = ref(null)
 const selectedVersion = ref(null)  // null = 最新版本
 const runId = ref('')
@@ -328,6 +369,7 @@ const expandedRun = ref('')
 const starting = ref(false)
 const refreshing = ref(false)
 const operating = ref(false)
+const deciding = ref(false)
 const deleteTarget = ref(null)
 const deleteStep = ref(0)
 const deleting = ref(false)
@@ -580,11 +622,18 @@ async function refreshRun() {
   if (!runId.value || refreshing.value) return
   refreshing.value = true
   try {
-    const state = await store.loadWorkflowRun(workflowId.value, runId.value)
+    // 不依赖 action 的返回值：HMR 下旧 action 实例可能没有 return，
+    // 但它仍然会写入 workflowRun，直接校验刷新后的状态更可靠。
+    store.workflowError = null
+    await store.loadWorkflowRun(workflowId.value, runId.value)
+    const refreshed = store.workflowRun?.run_id === runId.value && !store.workflowError
     await store.loadWorkflowRuns(workflowId.value, selectedVersion.value)
     // 刷新后重接 SSE：运行中是补上断开的流，终态则由 subscribe() 主动关闭。
     subscribe()
-    store.showToast(state ? '工作流状态已刷新' : '刷新失败，请稍后再试')
+    store.showToast(
+      refreshed ? '工作流状态已刷新' : `刷新失败：${store.workflowError || '请稍后再试'}`,
+      refreshed ? 'info' : 'error'
+    )
   } finally {
     refreshing.value = false
   }
@@ -594,10 +643,15 @@ async function save(def) {
   if (out) {
     // 用服务端返回的最新快照覆盖本地：version 变化触发画布 watch，dirty 清零、按钮回到禁用态，
     // 让用户能从「按钮变灰」看出保存已完成。
+    const bumped = out.version !== def.version
     definition.value = JSON.parse(JSON.stringify(out.definition || def))
     selectedVersion.value = null
     store.loadWorkflowVersions(workflowId.value)
-    store.showToast(`工作流「${out.name || def.name}」已保存（v${out.version}）· 改动需点「运行」开新运行才生效`)
+    store.showToast(
+      bumped
+        ? `工作流「${out.name || def.name}」已保存为新版本 v${out.version}（原版本已被实例运行）`
+        : `工作流「${out.name || def.name}」已更新 v${out.version}（该版本尚无实例运行，后续改动仍归属 v${out.version}）`
+    )
   } else if (store.workflowError) {
     store.showToast(`保存失败：${store.workflowError}`)
   }
@@ -670,8 +724,54 @@ async function importWorkflow(event) {
     event.target.value = ''
   }
 }
+function collectParamNodes() {
+  return (definition.value.nodes || []).filter(
+    (n) => Array.isArray(n.meta?.form_fields) && n.meta.form_fields.length > 0,
+  )
+}
+function openRunParams() {
+  const nodes = collectParamNodes()
+  if (!nodes.length) return false
+  runParamNodes.value = JSON.parse(JSON.stringify(nodes))
+  const values = {}
+  for (const node of nodes) {
+    for (const field of node.meta.form_fields) values[field.key] = field.default ?? ''
+  }
+  runParams.value = values
+  runParamsOpen.value = true
+  return true
+}
+async function confirmRunParams() {
+  for (const node of runParamNodes.value) {
+    for (const field of node.meta.form_fields || []) {
+      const value = runParams.value[field.key]
+      if (field.required && (value === '' || value === null || value === undefined)) {
+        store.showToast(`请填写：${field.label || field.key}`, 'error')
+        return
+      }
+      if (field.type === 'number') {
+        const num = Number(value)
+        if (!Number.isFinite(num) || (field.min !== undefined && num < field.min) ||
+            (field.max !== undefined && num > field.max)) {
+          store.showToast(`${field.label || field.key} 超出允许范围`, 'error')
+          return
+        }
+      }
+    }
+  }
+  const input = {}
+  for (const [key, value] of Object.entries(runParams.value)) {
+    input[key] = typeof value === 'string' ? value.trim() : value
+  }
+  runParamsOpen.value = false
+  await doStart(input)
+}
 async function start() {
   if (starting.value || store.workflowLoading) return
+  if (openRunParams()) return
+  await doStart(null)
+}
+async function doStart(input) {
   starting.value = true
   resetRunSnapshot()  // 启动新运行时不再展示上一次运行的状态与失败原因
   store.showToast('正在启动运行…')
@@ -680,6 +780,7 @@ async function start() {
       workflow_id: workflowId.value,
       workflow_version: selectedVersion.value === '' ? null : Number(selectedVersion.value) || null,
       mode: runMode.value,
+      ...(input ? { input } : {}),
     })
     if (!run) {
       store.showToast(`启动失败：${store.workflowError || '未知错误'}`)
@@ -737,32 +838,36 @@ async function rerunRun(id) {
     operating.value = false
   }
 }
-async function rerunNodeAt(nodeId) {
+async function rerunNodeAt({ nodeId, includeDownstream = true }) {
   if (!nodeId || !runId.value || operating.value) return
-  if (!window.confirm(`确认重跑节点「${nodeId}」及其所有下游节点？`)) return
+  const scope = includeDownstream ? '及其所有下游节点' : '（下游保持不变）'
+  if (!window.confirm(`确认重跑节点「${nodeId}」${scope}？`)) return
   operating.value = true
   try {
-    const out = await store.rerunWorkflowNode(workflowId.value, runId.value, nodeId)
+    const out = await store.rerunWorkflowNode(
+      workflowId.value, runId.value, nodeId, { only_node: !includeDownstream }
+    )
     if (!out) {
-      store.showToast(`节点重跑失败：${store.workflowError || '未知错误'}`)
+      store.showToast(`节点重跑失败：${store.workflowError || '未知错误'}`, 'error')
       return
     }
-    store.showToast(`节点「${nodeId}」及下游已重跑，状态：${out.status}`)
+    store.showToast(`节点「${nodeId}」${scope}已重跑，状态：${out.status}`)
     subscribe()
   } finally {
     operating.value = false
   }
 }
-async function decide(d) {
-  if (!runId.value) return
-  const waiting = store.workflowRun.node_states.find(n => n.status === 'waiting')
-  if (!waiting) return
-  await decideNode({ nodeId: waiting.node_id, decision: d })
-}
 async function decideNode({ nodeId, decision }) {
-  if (!runId.value || !nodeId) return
-  await store.decideWorkflowGate(workflowId.value, runId.value, nodeId, decision)
-  await cont()
+  if (!runId.value || !nodeId || deciding.value) return
+  deciding.value = true
+  try {
+    await store.decideWorkflowGate(workflowId.value, runId.value, nodeId, decision)
+    store.showToast(`${decision === 'approve' ? '已通过' : '已驳回'}节点「${nodeId}」`)
+    await cont()
+    subscribe()
+  } finally {
+    deciding.value = false
+  }
 }
 function subscribe() {
   closeStream()
@@ -802,7 +907,6 @@ onUnmounted(closeStream)
 .wf-head { display: flex; align-items: flex-end; justify-content: space-between; gap: var(--s3); flex-wrap: wrap; }
 .wf-head h3 { margin: 0; font-size: var(--fs-16); color: var(--ink); }
 .wf-sub { margin: 4px 0 0; font-size: var(--fs-11); color: var(--muted); }
-.wf-actions { display: flex; gap: var(--s2); align-items: center; }
 .wf-select { padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; font-size: var(--fs-12); font-family: var(--sans); color: var(--ink); background: var(--surface); }
 .wf-error { color: var(--bad); font-size: var(--fs-11); margin: 0; }
 .wf-run-error { padding: 6px 8px; border: 1px solid currentColor; border-radius: 6px; line-height: 1.5; word-break: break-word; }
@@ -880,8 +984,13 @@ onUnmounted(closeStream)
 .s-failed, .s-rejected { color: var(--bad); }
 .s-pending { color: var(--muted); }
 .wf-nodes { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
-.wf-node-row { width: 100%; display: flex; align-items: center; gap: 6px; font-size: var(--fs-10); border: 1px solid transparent; background: transparent; border-radius: 4px; padding: 2px 4px; cursor: pointer; color: var(--muted); font-family: var(--sans); text-align: left; }
+.wf-node-line { display: flex; align-items: center; gap: 4px; }
+.wf-node-row { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; font-size: var(--fs-10); border: 1px solid transparent; background: transparent; border-radius: 4px; padding: 2px 4px; cursor: pointer; color: var(--muted); font-family: var(--sans); text-align: left; }
 .wf-node-row:hover, .wf-node-row.is-open { border-color: var(--line); background: var(--surface); }
+.wf-node-decide { flex: 0 0 auto; padding: 2px 6px; border: 1px solid var(--line); border-radius: 4px; background: var(--surface); color: var(--ink); cursor: pointer; font-size: 9px; font-family: var(--sans); white-space: nowrap; }
+.wf-node-decide.is-approve { border-color: var(--chat-brand, #8DB89E); color: var(--chat-brand-strong, #6F9C82); }
+.wf-node-decide.is-reject { border-color: var(--bad); color: var(--bad); }
+.wf-node-decide:disabled { opacity: .5; cursor: not-allowed; }
 .wf-output-mark { font-size: 9px; color: var(--chat-brand-strong, #6F9C82); border: 1px solid currentColor; border-radius: 3px; padding: 0 3px; }
 .wf-confirm-backdrop { position: fixed; inset: 0; z-index: 920; display: flex; align-items: center; justify-content: center; background: rgba(20, 30, 28, .32); }
 .wf-confirm { width: min(420px, calc(100vw - 40px)); padding: 18px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--sh-md); }
@@ -893,6 +1002,12 @@ onUnmounted(closeStream)
 .wf-confirm-next { border: 1px solid var(--chat-brand); background: var(--surface); color: var(--chat-brand-strong, #6F9C82); }
 .wf-confirm-danger { border: none; background: var(--bad); color: #fff; }
 .wf-confirm-danger:disabled { opacity: .5; cursor: not-allowed; }
+.wf-run-params { width: min(520px, calc(100vw - 40px)); max-height: min(80vh, 720px); overflow: auto; }
+.wf-run-param-node { margin: 14px 0 4px; font-size: var(--fs-11); font-weight: 700; color: var(--ink); }
+.wf-run-param-field { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; font-size: var(--fs-10); color: var(--muted); }
+.wf-run-param-field em { color: var(--bad); font-style: normal; margin-left: 2px; }
+.wf-run-param-field input, .wf-run-param-field select, .wf-run-param-field textarea { width: 100%; box-sizing: border-box; padding: 6px 8px; border: 1px solid var(--line); border-radius: 5px; font-size: var(--fs-11); font-family: var(--sans); color: var(--ink); background: var(--surface); }
+.wf-run-param-field textarea { resize: vertical; }
 .wf-output-backdrop { position: fixed; inset: 0; z-index: 900; background: rgba(0, 0, 0, .18); }
 .wf-output-panel { position: fixed; z-index: 901; right: 24px; top: 96px; width: min(680px, calc(100vw - 320px)); max-height: calc(100vh - 130px); display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--sh-md); }
 .wf-output-head { display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; border-bottom: 1px solid var(--line); }

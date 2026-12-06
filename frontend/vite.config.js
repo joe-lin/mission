@@ -38,7 +38,9 @@ export default defineConfig({
     // v2 后端（FastAPI）挂 /api/v1；dev 期把 /api 反代到后端 8000，不加 rewrite（保留 /api 前缀）。
     proxy: {
       '/api': {
-        target: 'http://localhost:8000',
+        // Node 18+ 可能把 localhost 先解析为 ::1，而后端只监听 0.0.0.0(IPv4)，
+        // 导致 ECONNREFUSED；显式走 IPv4 回环地址。
+        target: 'http://127.0.0.1:8000',
         changeOrigin: true
       }
     }

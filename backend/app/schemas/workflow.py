@@ -213,6 +213,8 @@ class WorkflowNodeRerunIn(BaseModel):
     """节点级重跑：可同时刷新 guard 票据（live 重跑常需要新票）。"""
     approval_ref: str = ""
     execution_approval_ref: str = ""
+    # only_node=True 时只重置当前节点，下游节点保留原状态与产出。
+    only_node: bool = False
     # background=True：同步重置节点状态并提交，实际 LLM 推进交给 Worker，
     # 避免 live 下整轮真实调用把 HTTP 卡住（前端表现为「点了没反应」）。
     background: bool = False

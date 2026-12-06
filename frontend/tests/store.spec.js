@@ -90,6 +90,29 @@ describe('事件工作台 store', () => {
     expect(runs).toHaveBeenCalledWith('wf-1', 3)
   })
 
+  it('运行控制 action 返回刷新后的运行状态', async () => {
+    const state = { run_id: 'r1', status: 'running', events: [] }
+    vi.spyOn(MissionRepository, 'cancelWorkflowRun').mockResolvedValue({})
+    vi.spyOn(MissionRepository, 'continueWorkflowRun').mockResolvedValue({})
+    vi.spyOn(MissionRepository, 'rerunWorkflowNode').mockResolvedValue({})
+    vi.spyOn(MissionRepository, 'getWorkflowRun').mockResolvedValue(state)
+    const store = useMissionStore()
+
+    expect(await store.cancelWorkflowRun('wf-1', 'r1')).toEqual(state)
+    expect(await store.continueWorkflowRun('wf-1', 'r1')).toEqual(state)
+    expect(await store.rerunWorkflowNode('wf-1', 'r1', 'n1')).toEqual(state)
+  })
+
+  it('loadWorkflowRun 返回运行状态并同步事件', async () => {
+    const run = { run_id: 'r1', status: 'succeeded', events: [{ event: 'run_started' }] }
+    vi.spyOn(MissionRepository, 'getWorkflowRun').mockResolvedValue(run)
+    const store = useMissionStore()
+    const out = await store.loadWorkflowRun('wf-1', 'r1')
+    expect(out).toEqual(run)
+    expect(store.workflowRun).toEqual(run)
+    expect(store.workflowEvents).toEqual(run.events)
+  })
+
   it('工作流审批决策传 node_id', async () => {
     const spy = vi.spyOn(MissionRepository, 'decideWorkflowGate').mockResolvedValue({})
     vi.spyOn(MissionRepository, 'getWorkflowRun').mockResolvedValue({})
@@ -105,6 +128,15 @@ describe('事件工作台 store', () => {
     const out = await store.cloneWorkflow('wf-1', '副本', 2)
     expect(spy).toHaveBeenCalledWith('wf-1', '副本', 2)
     expect(out.workflow_id).toBe('wf-new')
+  })
+
+  it('startWorkflowRun 透传运行输入', async () => {
+    const spy = vi.spyOn(MissionRepository, 'startWorkflowRun').mockResolvedValue({ run_id: 'r1' })
+    const store = useMissionStore()
+    const payload = { workflow_id: 'picture-book', mode: 'live', input: { idea: '小兔' } }
+    const out = await store.startWorkflowRun(payload)
+    expect(spy).toHaveBeenCalledWith(payload)
+    expect(out.run_id).toBe('r1')
   })
 
   it('审批决策后刷新审批、时间线与事件列表', async () => {

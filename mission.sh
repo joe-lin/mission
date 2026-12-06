@@ -3,10 +3,31 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BACKEND_DIR="$ROOT_DIR/backend"
+FRONTEND_DIR="$ROOT_DIR/frontend"
 RUN_DIR="$ROOT_DIR/.mission"
-PYTHON_BIN="${PYTHON_BIN:-python3}"
+PYTHON_BIN="${PYTHON_BIN:-}"
+NPM_BIN="${NPM_BIN:-npm}"
 
-NAMES=(main worker dingtalk)
+# 优先使用显式指定的解释器；否则自动选择已安装 uvicorn 的解释器。
+# 系统 python3 可能没有后端依赖，直接启动 main.py 会 ModuleNotFoundError。
+if [[ -z "$PYTHON_BIN" ]]; then
+  for candidate in python3 \
+    /opt/miniconda3/envs/agentenv/bin/python \
+    "$HOME/miniconda3/envs/agentenv/bin/python" \
+    "$HOME/anaconda3/envs/agentenv/bin/python"; do
+    if { command -v "$candidate" >/dev/null 2>&1 || [[ -x "$candidate" ]]; } &&
+       "$candidate" -c 'import uvicorn' >/dev/null 2>&1; then
+      PYTHON_BIN="$candidate"
+      break
+    fi
+  done
+fi
+if [[ -z "$PYTHON_BIN" ]]; then
+  echo "未找到已安装 uvicorn 的 Python；请用 PYTHON_BIN=/path/to/python 指定后重试"
+  exit 1
+fi
+
+NAMES=(main worker dingtalk frontend)
 
 mkdir -p "$RUN_DIR"
 
@@ -66,6 +87,16 @@ start_one() {
     return 0
   fi
 
+  # 端口占用是服务启动失败最常见原因；先给出明确提示，避免记录无效 PID。
+  if [[ "$name" == "main" ]] && lsof -nP -iTCP:8000 -sTCP:LISTEN >/dev/null 2>&1; then
+    echo "main: port 8000 already in use; see 'lsof -nP -iTCP:8000 -sTCP:LISTEN'"
+    return 1
+  fi
+  if [[ "$name" == "frontend" ]] && lsof -nP -iTCP:5173 -sTCP:LISTEN >/dev/null 2>&1; then
+    echo "frontend: port 5173 already in use; see 'lsof -nP -iTCP:5173 -sTCP:LISTEN'"
+    return 1
+  fi
+
   case "$name" in
     main)
       MISSION_EXTERNAL_WORKERS=1 nohup "$PYTHON_BIN" app/main.py >> "$(log_file main)" 2>&1 &
@@ -91,10 +122,28 @@ async def _run():
 asyncio.run(_run())
 ' >> "$(log_file dingtalk)" 2>&1 &
       ;;
+    frontend)
+      if ! command -v "$NPM_BIN" >/dev/null 2>&1; then
+        echo "frontend: npm not found; set NPM_BIN=/path/to/npm and retry"
+        return 1
+      fi
+      nohup bash -c "cd '$FRONTEND_DIR' && exec '$NPM_BIN' run dev -- --host 127.0.0.1" >> "$(log_file frontend)" 2>&1 &
+      ;;
   esac
 
-  echo $! > "$(pid_file "$name")"
-  echo "$name: started pid=$!"
+  pid=$!
+  echo "$pid" > "$(pid_file "$name")"
+  sleep 0.4
+  if ! is_alive "$pid"; then
+    rm -f "$(pid_file "$name")"
+    if [[ "$name" == "dingtalk" ]]; then
+      echo "$name: exited (disabled or not configured); see $(log_file "$name")"
+      return 0
+    fi
+    echo "$name: failed to start; see $(log_file "$name")"
+    return 1
+  fi
+  echo "$name: started pid=$pid"
 }
 
 status() {
@@ -110,6 +159,8 @@ status() {
 }
 
 start_all() {
+  echo "PYTHON_BIN=$PYTHON_BIN"
+  echo "NPM_BIN=$NPM_BIN"
   cd "$BACKEND_DIR"
   for name in "${NAMES[@]}"; do
     start_one "$name"
@@ -139,7 +190,7 @@ case "${1:-}" in
     status
     ;;
   logs)
-    tail -f "$RUN_DIR/main.log" "$RUN_DIR/worker.log" "$RUN_DIR/dingtalk.log"
+    tail -f "$RUN_DIR/main.log" "$RUN_DIR/worker.log" "$RUN_DIR/dingtalk.log" "$RUN_DIR/frontend.log"
     ;;
   *)
     echo "Usage: $0 {start|stop|restart|status|logs}"
@@ -149,8 +200,8 @@ esac
 
 
 
-# ./mission.sh start      # 启动 main.py / Event Worker / 钉钉 Stream
-# ./mission.sh stop       # 停止这 3 个进程及其子进程
+# ./mission.sh start      # 启动 main.py / Event Worker / 钉钉 Stream / 前端 Vite
+# ./mission.sh stop       # 停止这 4 个进程及其子进程
 # ./mission.sh restart    # 重启
 # ./mission.sh status     # 查看运行状态
 # ./mission.sh logs       # 跟踪日志
