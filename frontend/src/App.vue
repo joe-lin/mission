@@ -21,6 +21,7 @@ const currentView = computed(() => views[store.topView] || EventInboxView)
 const currentProps = computed(() => store.topView === 'teams' ? { mode: 'teams' } : {})
 
 onMounted(() => {
+  store.loadAuthUser()
   store.fetchEvents()
   store.fetchRules()
   store.loadCatalogs()

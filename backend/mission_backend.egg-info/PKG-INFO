@@ -1,0 +1,30 @@
+Metadata-Version: 2.4
+Name: mission-backend
+Version: 0.2.0
+Summary: mission v2 backend (FastAPI) + agentic-rag (Streamlit) 双运行时；依赖按 optional-groups 拆分
+Requires-Python: >=3.12
+Provides-Extra: v2
+Requires-Dist: fastapi[standard]==0.141.1; extra == "v2"
+Requires-Dist: uvicorn[standard]==0.46.0; extra == "v2"
+Requires-Dist: sqlalchemy[asyncio]==2.0.49; extra == "v2"
+Requires-Dist: pydantic==2.13.4; extra == "v2"
+Requires-Dist: python-dotenv==1.2.2; extra == "v2"
+Requires-Dist: aiosqlite==0.22.1; extra == "v2"
+Requires-Dist: alembic==1.20.1; extra == "v2"
+Requires-Dist: pytest==9.2.0; extra == "v2"
+Requires-Dist: httpx==0.28.1; extra == "v2"
+Provides-Extra: rag
+Requires-Dist: praisonaiagents==1.7.14; extra == "rag"
+Requires-Dist: langchain==1.3.13; extra == "rag"
+Requires-Dist: langchain-core==1.4.9; extra == "rag"
+Requires-Dist: langchain-openai==1.3.3; extra == "rag"
+Requires-Dist: langchain-chroma==1.1.0; extra == "rag"
+Requires-Dist: langchain-community==0.4.1; extra == "rag"
+Requires-Dist: langchain-text-splitters==1.1.2; extra == "rag"
+Requires-Dist: openai==2.36.0; extra == "rag"
+Requires-Dist: chromadb==1.5.9; extra == "rag"
+Requires-Dist: pypdf==6.14.2; extra == "rag"
+Requires-Dist: transformers==4.57.6; extra == "rag"
+Requires-Dist: tavily-python==0.8.5; extra == "rag"
+Requires-Dist: streamlit==1.57.0; extra == "rag"
+Requires-Dist: requests==2.34.2; extra == "rag"

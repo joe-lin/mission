@@ -22,6 +22,8 @@ export const useMissionStore = defineStore('mission', {
     // ===== 顶层视图（兼容模块）=====
     topView: 'event-inbox',
     toast: null,
+    // ===== Logto 登录态（BFF Cookie 会话）=====
+    authUser: null, authReady: false,
     // ===== 议题兼容（新架构用 event_id 替代）=====
     missionId: 0,
     topic: '',
@@ -59,6 +61,16 @@ export const useMissionStore = defineStore('mission', {
   },
 
   actions: {
+    async loadAuthUser() {
+      try {
+        const me = await MissionRepository.authMe()
+        this.authUser = me?.authenticated ? me.user : null
+      } catch {
+        this.authUser = null
+      } finally {
+        this.authReady = true
+      }
+    },
     showToast(message, kind = 'info') {
       const id = uid()
       clearTimeout(toastTimer)

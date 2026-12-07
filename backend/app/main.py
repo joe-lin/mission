@@ -22,16 +22,18 @@ import json
 import os
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
 from app.api.v1 import (
-    memory, agents, workflow, runtime_ops, timers, sources, agent_adapters, event_inbox, chat,
+    auth, memory, agents, workflow, runtime_ops, timers, sources, agent_adapters, event_inbox, chat,
 )
 from agent.runtime.contracts import AgentRateLimitError, AgentRunError
+from dependencies import get_current_user
+from settings import AUTH_ENABLED
 from app.core.errors import AppError
 from app.core.logging import RequestIDMiddleware, build_log_config, get_logger
 from app.core.responses import success
@@ -51,17 +53,20 @@ async def lifespan(application: FastAPI):
     from app.services import event_worker
 
     task = asyncio.create_task(event_worker.loop())
+    scheduler_task = asyncio.create_task(event_worker.scheduler_loop())
     from app.services import dingtalk_stream
     stream_task = dingtalk_stream.start()
     try:
         yield
     finally:
         await dingtalk_stream.stop(stream_task)
-        task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
+        for background in (task, scheduler_task):
+            background.cancel()
+        for background in (task, scheduler_task):
+            try:
+                await background
+            except asyncio.CancelledError:
+                pass
 
 
 app = FastAPI(title="Mission v2 API", version="0.9.0", lifespan=lifespan)
@@ -92,7 +97,7 @@ except Exception:  # noqa: BLE001 - 校验本身不得阻断启动
 _allowed = [
     o.strip()
     for o in os.getenv(
-        "CORS_ORIGINS", "http://localhost:5173,http://localhost:4173"
+        "CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173"
     ).split(",")
     if o.strip()
 ]
@@ -105,15 +110,19 @@ app.add_middleware(
 )
 app.add_middleware(RequestIDMiddleware)
 
-app.include_router(memory.router, prefix="/api/v1")
-app.include_router(chat.router, prefix="/api/v1")
-app.include_router(agents.router, prefix="/api/v1")
-app.include_router(workflow.router, prefix="/api/v1")
-app.include_router(runtime_ops.router, prefix="/api/v1")
-app.include_router(timers.router, prefix="/api/v1")
+# auth 路由本身公开（登录/回调/登出/me）；业务路由在认证开启时统一要求登录。
+# sources 的 webhook 入站保持公开（GitHub 用 X-Hub-Signature-256 验签）。
+app.include_router(auth.router, prefix="/api/v1")
+_auth_deps = [Depends(get_current_user)] if AUTH_ENABLED else []
+app.include_router(memory.router, prefix="/api/v1", dependencies=_auth_deps)
+app.include_router(chat.router, prefix="/api/v1", dependencies=_auth_deps)
+app.include_router(agents.router, prefix="/api/v1", dependencies=_auth_deps)
+app.include_router(workflow.router, prefix="/api/v1", dependencies=_auth_deps)
+app.include_router(runtime_ops.router, prefix="/api/v1", dependencies=_auth_deps)
+app.include_router(timers.router, prefix="/api/v1", dependencies=_auth_deps)
 app.include_router(sources.router, prefix="/api/v1")
-app.include_router(agent_adapters.router, prefix="/api/v1")
-app.include_router(event_inbox.router, prefix="/api/v1")
+app.include_router(agent_adapters.router, prefix="/api/v1", dependencies=_auth_deps)
+app.include_router(event_inbox.router, prefix="/api/v1", dependencies=_auth_deps)
 
 
 @app.get("/health")
@@ -209,7 +218,7 @@ if __name__ == "__main__":
     uvicorn.run(
         "app.main:app",
         host="0.0.0.0",
-        port=8000,
+        port=8003,
         reload=True,
         # flat layout 下 cwd 通常是 backend/app/；默认只监听该目录会漏掉
         # backend/agent/ 等平级包，导致工作流引擎改动不生效。

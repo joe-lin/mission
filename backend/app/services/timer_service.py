@@ -186,7 +186,7 @@ async def dispatch_due_timers(session: AsyncSession) -> dict:
 
     用 event_id='timer:fire:{timer_id}:{due}' 保证同一到期点只入队一次。
     """
-    from app.repositories import mission_repo
+    from app.repositories import event_repo
     from app.services import outbox_service
 
     due = await due_timers(session)
@@ -194,16 +194,17 @@ async def dispatch_due_timers(session: AsyncSession) -> dict:
     for timer in due:
         timer_id = timer["timer_id"]
         due_at = str(timer.get("next_due_at") or timer.get("due_at") or "")
-        event_id = f"timer:fire:{timer_id}:{due_at}"
-        event_id = timer.get("event_id")
+        event_id = timer.get("event_id") or f"timer:fire:{timer_id}:{due_at}"
 
         # 写 inbox 事件（幂等：重复 event_id 返回 dropped）
         if event_id:
-            await mission_repo.append_event(session, event_id, {
-                "tm": datetime.now(timezone.utc).strftime("%H:%M"),
-                "kind": "info", "tx": f"定时器触发：{timer_id} · {timer.get('prompt', '')[:40]}",
-                "event_id": event_id, "status": "done", "session_id": f"timer:{timer_id}",
-            })
+            await event_repo.append_event(
+                session, event_id=event_id, source="timer", type="timer.fired",
+                subject=timer_id,
+                tx=f"定时器触发：{timer_id} · {timer.get('prompt', '')[:40]}",
+                payload={"status": "done", "session_id": f"timer:{timer_id}"},
+                actor_ref="server", request_id="",
+            )
 
         # 登记 worker task（topic=timer_fired）
         await outbox_service.enqueue(

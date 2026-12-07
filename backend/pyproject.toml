@@ -31,6 +31,7 @@ v2 = [
   "pytest==9.2.0",
   "httpx==0.28.1",
   "pytest-asyncio==1.5.0",  # B11 异步用例；Joe 2026-11-14 拍板安装，agentenv 实测 1.5.0，与 pytest 9.2.0 配套
+  "logto==0.2.1",  # Logto BFF Web SDK（AUTH_ENABLED=true 时使用；agentenv 实测）
 ]
 # ── agentic-rag 旧工程：由 backend/requirements.txt 并入，逐项与 agentenv 实测一致 ──
 rag = [

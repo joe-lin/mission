@@ -18,7 +18,7 @@ class Event(Base):
         Index("ix_event_status_available", "status", "available_at"),
         Index("ix_event_source_type", "source", "type"),
         CheckConstraint(
-            "status IN ('pending','processing','done','failed','dropped')",
+            "status IN ('pending','processing','waiting','done','failed','dropped')",
             name="ck_event_status",
         ),
         CheckConstraint("version >= 1", name="ck_event_version"),

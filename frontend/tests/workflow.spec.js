@@ -45,8 +45,10 @@ describe('工作流画布', () => {
 
     const nodeEl = w.find('.wf-node').element
     Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: vi.fn(() => nodeEl) })
-    await w.find('.wf-node').trigger('pointerdown', { pointerId: 1, clientX: 10, clientY: 10 })
-    await w.find('.wf-canvas').trigger('pointerup', { pointerId: 1, clientX: 10, clientY: 10 })
+    for (const pid of [1, 2]) {
+      await w.find('.wf-node').trigger('pointerdown', { pointerId: pid, clientX: 10, clientY: 10 })
+      await w.find('.wf-canvas').trigger('pointerup', { pointerId: pid, clientX: 10, clientY: 10 })
+    }
 
     expect(w.find('.wf-props-form-fields').exists()).toBe(true)
     const defaults = w.findAll('.wf-form-field-row input')
@@ -56,7 +58,28 @@ describe('工作流画布', () => {
     w.unmount()
   })
 
-  it('点击节点后打开节点配置面板', async () => {
+  it('单击节点只选中不打开属性面板', async () => {
+    const store = useMissionStore()
+    vi.spyOn(store, 'loadCatalogs').mockResolvedValue()
+    const definition = {
+      version: 1, name: 'demo',
+      nodes: [{ id: 'n1', name: '开始', kind: 'agent', ref: '', position: { x: 0, y: 0 }, depends_on: [], retry: 0, meta: {} }],
+      edges: [],
+    }
+    const w = mount(WorkflowCanvas, { props: { definition } })
+    await flushPromises()
+
+    const nodeEl = w.find('.wf-node').element
+    Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: vi.fn(() => nodeEl) })
+    await w.find('.wf-node').trigger('pointerdown', { pointerId: 1, clientX: 10, clientY: 10 })
+    await w.find('.wf-canvas').trigger('pointerup', { pointerId: 1, clientX: 10, clientY: 10 })
+
+    expect(w.find('.wf-node').classes()).toContain('selected')
+    expect(w.find('.wf-props').exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('双击节点后打开节点配置面板', async () => {
     const store = useMissionStore()
     vi.spyOn(store, 'loadCatalogs').mockResolvedValue()
     const definition = {
@@ -76,8 +99,10 @@ describe('工作流画布', () => {
       configurable: true,
       value: vi.fn(() => nodeEl),
     })
-    await w.find('.wf-node').trigger('pointerdown', { pointerId: 1, clientX: 10, clientY: 10 })
-    await w.find('.wf-canvas').trigger('pointerup', { pointerId: 1, clientX: 10, clientY: 10 })
+    for (const pid of [1, 2]) {
+      await w.find('.wf-node').trigger('pointerdown', { pointerId: pid, clientX: 10, clientY: 10 })
+      await w.find('.wf-canvas').trigger('pointerup', { pointerId: pid, clientX: 10, clientY: 10 })
+    }
 
     expect(w.find('.wf-props').exists()).toBe(true)
     expect(w.text()).toContain('节点配置')
@@ -133,8 +158,10 @@ describe('工作流画布', () => {
 
     const nodeEl = w.find('.wf-node').element
     Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: vi.fn(() => nodeEl) })
-    await w.find('.wf-node').trigger('pointerdown', { pointerId: 1, clientX: 10, clientY: 10 })
-    await w.find('.wf-canvas').trigger('pointerup', { pointerId: 1, clientX: 10, clientY: 10 })
+    for (const pid of [1, 2]) {
+      await w.find('.wf-node').trigger('pointerdown', { pointerId: pid, clientX: 10, clientY: 10 })
+      await w.find('.wf-canvas').trigger('pointerup', { pointerId: pid, clientX: 10, clientY: 10 })
+    }
 
     const textareas = w.findAll('.wf-input-label textarea')
     expect(textareas.length).toBeGreaterThan(0)
@@ -156,8 +183,10 @@ describe('工作流画布', () => {
 
     const nodeEl = w.find('.wf-node').element
     Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: vi.fn(() => nodeEl) })
-    await w.find('.wf-node').trigger('pointerdown', { pointerId: 1, clientX: 10, clientY: 10 })
-    await w.find('.wf-canvas').trigger('pointerup', { pointerId: 1, clientX: 10, clientY: 10 })
+    for (const pid of [1, 2]) {
+      await w.find('.wf-node').trigger('pointerdown', { pointerId: pid, clientX: 10, clientY: 10 })
+      await w.find('.wf-canvas').trigger('pointerup', { pointerId: pid, clientX: 10, clientY: 10 })
+    }
 
     const beforeZoom = w.find('.wf-zoom').text()
     await w.find('.wf-props').trigger('wheel', { deltaY: 120 })
@@ -178,8 +207,10 @@ describe('工作流画布', () => {
 
     const nodeEl = w.find('.wf-node').element
     Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: vi.fn(() => nodeEl) })
-    await w.find('.wf-node').trigger('pointerdown', { pointerId: 1, clientX: 10, clientY: 10 })
-    await w.find('.wf-canvas').trigger('pointerup', { pointerId: 1, clientX: 10, clientY: 10 })
+    for (const pid of [1, 2]) {
+      await w.find('.wf-node').trigger('pointerdown', { pointerId: pid, clientX: 10, clientY: 10 })
+      await w.find('.wf-canvas').trigger('pointerup', { pointerId: pid, clientX: 10, clientY: 10 })
+    }
 
     w.find('.wf-canvas').element.getBoundingClientRect = () => ({
       width: 1000, height: 600, left: 0, top: 0, right: 1000, bottom: 600, x: 0, y: 0,
@@ -212,8 +243,10 @@ describe('工作流画布', () => {
 
     const nodeEl = w.find('.wf-node').element
     Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: vi.fn(() => nodeEl) })
-    await w.find('.wf-node').trigger('pointerdown', { pointerId: 1, clientX: 10, clientY: 10 })
-    await w.find('.wf-canvas').trigger('pointerup', { pointerId: 1, clientX: 10, clientY: 10 })
+    for (const pid of [1, 2]) {
+      await w.find('.wf-node').trigger('pointerdown', { pointerId: pid, clientX: 10, clientY: 10 })
+      await w.find('.wf-canvas').trigger('pointerup', { pointerId: pid, clientX: 10, clientY: 10 })
+    }
 
     const toggle = w.find('.wf-props-expand')
     expect(toggle.exists()).toBe(true)
@@ -243,8 +276,10 @@ describe('工作流画布', () => {
 
     const nodeEl = w.findAll('.wf-node')[0].element
     Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: vi.fn(() => nodeEl) })
-    await w.findAll('.wf-node')[0].trigger('pointerdown', { pointerId: 1, clientX: 10, clientY: 10 })
-    await w.find('.wf-canvas').trigger('pointerup', { pointerId: 1, clientX: 10, clientY: 10 })
+    for (const pid of [1, 2]) {
+      await w.findAll('.wf-node')[0].trigger('pointerdown', { pointerId: pid, clientX: 10, clientY: 10 })
+      await w.find('.wf-canvas').trigger('pointerup', { pointerId: pid, clientX: 10, clientY: 10 })
+    }
     await w.find('.wf-node-duplicate').trigger('click')
     expect(definition.nodes).toHaveLength(3)
 
@@ -271,8 +306,10 @@ describe('工作流画布', () => {
 
     const nodeEl = w.find('.wf-node').element
     Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: vi.fn(() => nodeEl) })
-    await w.find('.wf-node').trigger('pointerdown', { pointerId: 1, clientX: 10, clientY: 10 })
-    await w.find('.wf-canvas').trigger('pointerup', { pointerId: 1, clientX: 10, clientY: 10 })
+    for (const pid of [1, 2]) {
+      await w.find('.wf-node').trigger('pointerdown', { pointerId: pid, clientX: 10, clientY: 10 })
+      await w.find('.wf-canvas').trigger('pointerup', { pointerId: pid, clientX: 10, clientY: 10 })
+    }
 
     const pathInput = w.findAll('.wf-props input').find((el) => el.element.value === scriptPath)
     expect(pathInput).toBeDefined()
@@ -295,8 +332,10 @@ describe('工作流画布', () => {
 
     const nodeEl = w.find('.wf-node').element
     Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: vi.fn(() => nodeEl) })
-    await w.find('.wf-node').trigger('pointerdown', { pointerId: 1, clientX: 10, clientY: 10 })
-    await w.find('.wf-canvas').trigger('pointerup', { pointerId: 1, clientX: 10, clientY: 10 })
+    for (const pid of [1, 2]) {
+      await w.find('.wf-node').trigger('pointerdown', { pointerId: pid, clientX: 10, clientY: 10 })
+      await w.find('.wf-canvas').trigger('pointerup', { pointerId: pid, clientX: 10, clientY: 10 })
+    }
 
     const buttons = w.findAll('.wf-node-rerun')
     expect(buttons).toHaveLength(2)

@@ -253,3 +253,36 @@ agent_actor_ref_mode = "server"
 # ③ A approval_ref 必须绑定本议题最近一条 approved 的 gate_approval.id，
 #    强制且不可配置关闭（不再是开关，见 guard.check）。
 agent_require_bound_approval = True
+
+# ==================== Logto 账户系统（默认关闭，AUTH_ENABLED=true 才生效） ====================
+# 设计见 docs/logto-auth-integration.md：后端 BFF 持有 token，前端只有 HttpOnly 签名 Cookie。
+def _env_flag(name: str, default: str = "false") -> bool:
+    return _get(name, default).strip().lower() in {"1", "true", "yes", "on"}
+
+
+AUTH_ENABLED = _env_flag("AUTH_ENABLED")
+LOGTO_ENDPOINT = _get("LOGTO_ENDPOINT").strip().rstrip("/")
+LOGTO_APP_ID = _get("LOGTO_APP_ID").strip()
+LOGTO_APP_SECRET = _get("LOGTO_APP_SECRET").strip()
+LOGTO_BASE_URL = _get("LOGTO_BASE_URL", "http://127.0.0.1:8000").strip().rstrip("/")
+LOGTO_POST_LOGOUT_REDIRECT_URI = _get("LOGTO_POST_LOGOUT_REDIRECT_URI", "http://127.0.0.1:5173/").strip()
+LOGTO_RESOURCE_INDICATOR = _get("LOGTO_RESOURCE_INDICATOR", "https://mission.api").strip()
+LOGTO_M2M_APP_ID = _get("LOGTO_M2M_APP_ID").strip()
+LOGTO_M2M_APP_SECRET = _get("LOGTO_M2M_APP_SECRET").strip()
+AUTH_SESSION_SECRET = _get("AUTH_SESSION_SECRET").strip()
+AUTH_SESSION_TTL = int(_get("AUTH_SESSION_TTL", str(14 * 86400)))
+AUTH_COOKIE_NAME = "mission_session"
+
+if AUTH_ENABLED:
+    missing = [
+        name for name, value in (
+            ("LOGTO_ENDPOINT", LOGTO_ENDPOINT), ("LOGTO_APP_ID", LOGTO_APP_ID),
+            ("LOGTO_APP_SECRET", LOGTO_APP_SECRET), ("AUTH_SESSION_SECRET", AUTH_SESSION_SECRET),
+        ) if not value
+    ]
+    if missing:
+        raise RuntimeError(
+            "AUTH_ENABLED=true 但未配置: " + ", ".join(missing) + "；请写入 backend/.env"
+        )
+    if len(AUTH_SESSION_SECRET.encode()) < 32:
+        raise RuntimeError("AUTH_SESSION_SECRET 至少 32 字节；请用 secrets.token_urlsafe(32) 生成")

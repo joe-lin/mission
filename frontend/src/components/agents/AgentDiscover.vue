@@ -121,7 +121,7 @@
           <label class="field"><span>后端类型</span>
             <select v-model="backendChoice" @change="onBackendChoice">
               <option value="sdk">SDK（PraisonAI / LangChain）</option>
-              <option v-for="a in adapterOptions" :key="a.name" :value="a.name">{{ a.name }} · {{ a.check ? '未就绪' : '可用' }}</option>
+              <option v-for="a in adapterOptions" :key="a.name" :value="a.name">{{ adapterLabel(a.name) }}</option>
             </select>
           </label>
           <template v-if="backendChoice !== 'sdk'">
@@ -191,11 +191,34 @@ const checking = ref(false)
 const previewing = ref(false)
 const checkResult = ref('')
 const previewResult = ref('')
-const adapterOptions = computed(() => (store.agentAdapters || []).filter((a) => a.enabled !== false))
+// command 是空白通用模板（无 program 时不可用），前端不展示，避免误选；
+// 后端仍保留该 preset，已有绑定不受影响。
+const HIDDEN_ADAPTERS = new Set(['command'])
+const adapterOptions = computed(() => {
+  const all = store.agentAdapters || []
+  const visible = all.filter((a) => a.enabled !== false && !HIDDEN_ADAPTERS.has(a.name))
+  // 已绑定隐藏项时仍列出，避免配置弹窗选中态丢失、保存时被误改成解绑。
+  const bound = store.adapterBindings?.[configAgent.value?.id] || store.adapterBindings?.default
+  if (bound && HIDDEN_ADAPTERS.has(bound) && !visible.some((a) => a.name === bound)) {
+    const hidden = all.find((a) => a.name === bound)
+    if (hidden) visible.push(hidden)
+  }
+  return visible
+})
+
+// 内置预设的展示名，只影响展示，option 的 value 仍是适配器原名，保证绑定关系不变。
+const ADAPTER_LABELS = {
+  codebuddy: 'CodeBuddy CLI',
+  'codebuddy-json': 'CodeBuddy CLI · JSON',
+}
+function adapterLabel(name) {
+  const key = String(name || '')
+  return ADAPTER_LABELS[key] || key
+}
 
 function bindingLabel(item) {
   const bound = store.adapterBindings?.[item.id] || store.adapterBindings?.default
-  return bound && bound !== 'sdk' ? bound : ''
+  return bound && bound !== 'sdk' ? adapterLabel(bound) : ''
 }
 
 function applyAdapterDraft(name) {

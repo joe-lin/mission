@@ -89,6 +89,8 @@ def compute_dedupe_key(row, ext: dict) -> str:
         "subject": row.subject or "",
         "repo": str(payload.get("repo") or ""),
         "issue_number": str(payload.get("number") or ""),
+        "fingerprint": str(payload.get("fingerprint") or ""),
+        "severity": str(payload.get("severity") or ""),
     }
     key = key_tpl
     for k, v in tokens.items():

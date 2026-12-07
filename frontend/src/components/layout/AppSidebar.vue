@@ -1,9 +1,16 @@
 <script setup>
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { useMissionStore } from '../../stores/mission'
+import MissionRepository from '../../services/repository'
 
 const store = useMissionStore()
 const collapsed = ref(false)
+const userLabel = computed(() =>
+  store.authUser?.name || store.authUser?.username || store.authUser?.actor_ref || ''
+)
+function signIn() { window.location.assign(MissionRepository.signInUrl()) }
+function signOut() { window.location.assign(MissionRepository.signOutUrl()) }
+function onBrandClick() { if (collapsed.value) collapsed.value = false }
 
 const items = [
   { key: 'event-inbox', label: '事件箱', icon: '📥' },
@@ -15,10 +22,10 @@ const items = [
 
 <template>
   <aside class="app-sidebar" :class="{ collapsed }" aria-label="主导航">
-    <div class="side-brand">
-      <span class="side-logo">M</span>
+    <div class="side-brand" @click="onBrandClick">
+      <span class="side-logo" :title="collapsed ? '展开侧边栏' : ''">M</span>
       <span class="side-name">Mission</span>
-      <button type="button" class="side-toggle" :title="collapsed ? '展开' : '收起'" @click="collapsed = !collapsed">
+      <button type="button" class="side-toggle" :title="collapsed ? '展开' : '收起'" @click.stop="collapsed = !collapsed">
         {{ collapsed ? '›' : '‹' }}
       </button>
     </div>
@@ -36,6 +43,13 @@ const items = [
         <span class="side-tip" aria-hidden="true">{{ item.label }}</span>
       </button>
     </nav>
+    <div class="side-auth">
+      <template v-if="store.authUser">
+        <span v-if="!collapsed" class="side-user" :title="userLabel">{{ userLabel }}</span>
+        <button v-if="!collapsed" type="button" class="side-auth-btn" title="退出登录" @click="signOut">退出</button>
+      </template>
+      <button v-else-if="!collapsed" type="button" class="side-auth-btn" title="登录" @click="signIn">登录</button>
+    </div>
     <div class="side-foot"><span v-if="!collapsed">Mission · event-driven</span></div>
   </aside>
 </template>
@@ -45,7 +59,9 @@ const items = [
 .app-sidebar.collapsed { width: 48px; flex-basis: 48px; }
 .app-sidebar.collapsed .side-name, .app-sidebar.collapsed .side-label { display: none; }
 .side-brand { display: flex; align-items: center; gap: 10px; padding: 16px 12px; border-bottom: 1px solid rgba(148,163,184,.2); }
+.app-sidebar.collapsed .side-brand { justify-content: center; padding: 16px 0; }
 .side-logo { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 8px; background: #6366F1; color: #fff; font-weight: 700; }
+.app-sidebar.collapsed .side-logo { cursor: pointer; }
 .side-name { font-weight: 600; }
 .side-nav { display: flex; flex-direction: column; padding: 12px 8px; gap: 4px; }
 .side-item { display: flex; align-items: center; gap: 10px; width: 100%; padding: 9px 10px; border: 0; border-radius: 8px; background: transparent; color: inherit; cursor: pointer; text-align: left; }
@@ -57,5 +73,11 @@ const items = [
 .side-tip { display: none; position: absolute; left: 52px; background: #0F172A; color: #fff; padding: 4px 8px; border-radius: 4px; font-size: 12px; white-space: nowrap; }
 .app-sidebar.collapsed .side-item:hover .side-tip { display: block; }
 .side-toggle { margin-left: auto; width: 18px; height: 18px; border: 1px solid rgba(148,163,184,.45); border-radius: 50%; background: transparent; color: #94A3B8; cursor: pointer; font-size: 11px; }
-.side-foot { margin-top: auto; padding: 12px; font-size: 11px; color: #94A3B8; }
+.app-sidebar.collapsed .side-toggle { display: none; }
+.side-auth { margin-top: auto; padding: 12px; display: flex; align-items: center; gap: 8px; border-top: 1px solid rgba(148,163,184,.2); }
+.app-sidebar.collapsed .side-auth { padding: 8px 0; border-top: 0; }
+.side-user { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.side-auth-btn { flex: 0 0 auto; padding: 4px 10px; border: 1px solid rgba(148,163,184,.45); border-radius: 6px; background: transparent; color: inherit; cursor: pointer; font-size: 12px; }
+.side-auth-btn:hover { background: rgba(148,163,184,.15); color: #fff; }
+.side-foot { padding: 0 12px 12px; font-size: 11px; color: #94A3B8; }
 </style>

@@ -102,7 +102,26 @@ start_one() {
       MISSION_EXTERNAL_WORKERS=1 nohup "$PYTHON_BIN" app/main.py >> "$(log_file main)" 2>&1 &
       ;;
     worker)
-      nohup "$PYTHON_BIN" -c 'import asyncio; from app.services import event_worker; asyncio.run(event_worker.loop())' >> "$(log_file worker)" 2>&1 &
+      nohup "$PYTHON_BIN" -c '
+import asyncio
+from app.services import event_worker
+
+async def _run():
+    inbox = asyncio.create_task(event_worker.loop())
+    scheduler = asyncio.create_task(event_worker.scheduler_loop())
+    try:
+        await asyncio.gather(inbox, scheduler)
+    finally:
+        for task in (inbox, scheduler):
+            task.cancel()
+        for task in (inbox, scheduler):
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+
+asyncio.run(_run())
+' >> "$(log_file worker)" 2>&1 &
       ;;
     dingtalk)
       nohup "$PYTHON_BIN" -c '

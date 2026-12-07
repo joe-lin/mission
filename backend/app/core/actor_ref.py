@@ -15,6 +15,9 @@ from fastapi import Request
 
 
 def server_actor_ref(request: Request) -> str:
-    """由 request_id 派生不可逆的匿名标识；无 request_id 时退化为随机请求级值。"""
+    """登录用户用 Logto sub 派生的 actor_ref；未登录仍是请求级匿名标识。"""
+    user = getattr(request.state, "user", None)
+    if user and user.get("actor_ref"):
+        return user["actor_ref"]
     rid = getattr(request.state, "request_id", "") or uuid.uuid4().hex
     return "anon-" + hashlib.sha256(rid.encode()).hexdigest()[:12]

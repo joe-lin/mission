@@ -1,18 +1,20 @@
 /** 事件驱动 API 封装（event-centric）+ 聊天/智能体/工作流模块接口。 */
 const API_BASE = import.meta.env.VITE_API_BASE || '/api/v1'
 
-function token() {
-  return localStorage.getItem('mission_token') || ''
-}
-
 async function request(path, options = {}) {
   const headers = { 'Content-Type': 'application/json' }
-  const t = token()
-  if (t) headers.Authorization = `Bearer ${t}`
+  // Logto BFF：凭证是后端签发的 HttpOnly Cookie，前端不接触 token。
   const r = await fetch(`${API_BASE}${path}`, {
-    ...options, headers: { ...headers, ...(options.headers || {}) },
+    ...options, credentials: 'include',
+    headers: { ...headers, ...(options.headers || {}) },
   })
   const data = await r.json().catch(() => ({}))
+  if (r.status === 401 && path !== '/auth/me') {
+    const err = new Error(data.message || '未登录或会话已过期')
+    err.code = data.code || 40100
+    err.unauthorized = true
+    throw err
+  }
   if (!r.ok || data.code) throw new Error(data.message || `请求失败 (${r.status})`)
   return data
 }
@@ -23,6 +25,10 @@ const put = (path, body) => request(path, { method: 'PUT', body: JSON.stringify(
 const del = (path) => request(path, { method: 'DELETE' }).then(r => r.data)
 
 export const MissionRepository = {
+  // Logto BFF（API_BASE 已是 /api/v1）
+  authMe: () => list('/auth/me'),
+  signInUrl: () => `${API_BASE}/auth/sign-in`,
+  signOutUrl: () => `${API_BASE}/auth/sign-out`,
   // 事件收件箱
   async listEvents(params = {}) {
     const q = new URLSearchParams()

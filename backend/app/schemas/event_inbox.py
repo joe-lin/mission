@@ -5,9 +5,9 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-EVENT_STATUSES = ("pending", "processing", "done", "failed", "dropped")
+EVENT_STATUSES = ("pending", "processing", "waiting", "done", "failed", "dropped")
 
-EventStatusIn = Literal["pending", "done", "dropped", "failed"]
+EventStatusIn = Literal["pending", "done", "dropped", "failed", "waiting"]
 
 
 class EventStatusUpdateIn(BaseModel):

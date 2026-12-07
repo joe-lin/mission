@@ -47,7 +47,7 @@
            class="wf-node" :data-node-id="node.id"
            :class="[`kind-${node.kind}`, `status-${nodeStatus(node.id)}`, { selected: selected === node.id }]"
            :style="{ transform: `translate(${node.position.x}px, ${node.position.y}px)` }"
-           @pointerdown.stop="onNodeDown($event, node)" @click.stop="selectNode(node.id)">
+           @pointerdown.stop="onNodeDown($event, node)">
         <div class="wf-node-head">
           <span class="wf-node-icon">{{ iconFor(node.kind) }}</span>
           <span class="wf-node-name">{{ node.name || node.id }}</span>
@@ -77,7 +77,7 @@
     </div>
 
     <aside
-      v-if="selectedNode" ref="propsPanel" class="wf-props"
+      v-if="propsOpen && selectedNode" ref="propsPanel" class="wf-props"
       :class="{ 'is-expanded': propsExpanded }" :style="propsExpanded ? undefined : propsStyle"
       @wheel.stop
     >
@@ -246,6 +246,7 @@ const tx = ref(40)
 const ty = ref(30)
 const panning = ref(false)
 const selected = ref('')
+const propsOpen = ref(false)
 const selectedEdge = ref('')
 const dirty = ref(false)
 const undoStack = ref([])
@@ -267,6 +268,7 @@ const propsStyle = computed(() => ({
   width: `${propsWidth.value}px`,
 }))
 let panStart = null
+let lastNodeTap = { id: '', at: 0 }
 
 onMounted(async () => {
   if (!(store.agentCatalog?.agents || []).length) store.loadCatalogs()
@@ -345,11 +347,19 @@ function removeEdge() {
 function selectNode(id) {
   selected.value = id
   selectedEdge.value = ''
+  propsOpen.value = false
+  propsExpanded.value = false
+}
+function openNodeProps(id) {
+  selected.value = id
+  selectedEdge.value = ''
+  propsOpen.value = true
   propsExpanded.value = false
 }
 function selectEdge(id) {
   selectedEdge.value = id
   selected.value = ''
+  propsOpen.value = false
   propsExpanded.value = false
 }
 function commit() {
@@ -532,10 +542,18 @@ function onStageUp(e) {
   if (linking.value?.source) {
     if (targetId && targetId !== linking.value.source) addEdge(linking.value.source, targetId)
   } else if (targetId) {
-    selectNode(targetId)
+    const now = Date.now()
+    if (lastNodeTap.id === targetId && now - lastNodeTap.at < 350) {
+      openNodeProps(targetId)
+      lastNodeTap = { id: '', at: 0 }
+    } else {
+      selectNode(targetId)
+      lastNodeTap = { id: targetId, at: now }
+    }
   } else if (!drag.value) {
     selectNode('')  // 点画布空白处关闭节点/连线配置
     selectedEdge.value = ''
+    lastNodeTap = { id: '', at: 0 }
   }
   if (drag.value?.moved || linking.value) commit()
   drag.value = null
@@ -682,6 +700,8 @@ watch(() => props.definition, async () => {
   dirty.value = false
   undoStack.value = []
   redoStack.value = []
+  propsOpen.value = false
+  lastNodeTap = { id: '', at: 0 }
   lastSnapshot = JSON.stringify(props.definition)
   await nextTick()
   fit()

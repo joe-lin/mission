@@ -62,6 +62,35 @@
       }
     },
     {
+      "id": "linux-log-error",
+      "source": "webhook",
+      "types": [
+        "linux.log.error"
+      ],
+      "route": {
+        "cwd": "/Users/joe/Documents/pythonProject/AI-agent/mission",
+        "skills": [],
+        "max_hops": 4,
+        "require_approval": [
+          "restart_service",
+          "modify_config"
+        ]
+      },
+      "dedupe": {
+        "key": "{source}:{type}:{subject}:{fingerprint}",
+        "window_s": 86400
+      },
+      "instructions": {
+        "task": "分析 Linux 服务日志错误，给出根因判断与修复建议。若需重启服务或修改配置，只输出方案等待人工审批，不要自行执行。",
+        "data_refs": [
+          "detail",
+          "fingerprint",
+          "count",
+          "subject"
+        ]
+      }
+    },
+    {
       "id": "webhook-default",
       "source": "webhook",
       "types": [],

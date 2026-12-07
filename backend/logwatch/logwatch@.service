@@ -1,0 +1,30 @@
+[Unit]
+Description=Mission logwatch collector for %i
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=logwatch
+Environment=LOGWATCH_TOKEN=%E
+# 从 /etc/logwatch/<service>.env 读取：LOGWATCH_URL / LOGWATCH_UNIT / LOGWATCH_PATH / LOGWATCH_SERVICE
+EnvironmentFile=-/etc/logwatch/%i.env
+WorkingDirectory=/opt/mission/backend
+ExecStart=/opt/miniconda3/envs/agentenv/bin/python -m logwatch.run \
+  --service %i \
+  --source ${LOGWATCH_SOURCE:-journal} \
+  --unit ${LOGWATCH_UNIT:-} \
+  --path ${LOGWATCH_PATH:-} \
+  --url ${LOGWATCH_URL} \
+  --token ${LOGWATCH_TOKEN} \
+  --state-file /var/lib/logwatch/%i.json \
+  --window-s ${LOGWATCH_WINDOW_S:-60}
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/logwatch
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
