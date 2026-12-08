@@ -134,6 +134,30 @@ async def set_status(
     return row
 
 
+async def set_payload_field(
+    session: AsyncSession, event_id: str, key: str, value,
+) -> Event | None:
+    """在 payload_json 上写一个字段（审批后记录 approved_access / action_type）。"""
+    import json
+
+    row = await get_event(session, event_id)
+    if row is None:
+        return None
+    payload: dict = {}
+    if row.payload_json:
+        try:
+            parsed = json.loads(row.payload_json)
+            if isinstance(parsed, dict):
+                payload = parsed
+        except (ValueError, TypeError):
+            pass
+    payload[key] = value
+    row.payload_json = json.dumps(payload, ensure_ascii=False)
+    row.updated_at = _now()
+    await session.flush()
+    return row
+
+
 async def find_pending_by_dedupe(
     session: AsyncSession, dedupe_key: str, *, window_s: int = 60,
 ) -> list[Event]:

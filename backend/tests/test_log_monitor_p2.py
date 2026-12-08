@@ -10,9 +10,9 @@ class _Row:
     type = "linux.log.error"
     subject = "prod-01/nginx"
     link = ""
+    detail = "ERROR 502 upstream timeout api_key=secret123"
+    summary = "nginx err x12"
     payload_json = json.dumps({
-        "detail": "ERROR 502 upstream timeout api_key=secret123",
-        "summary": "nginx err x12",
         "fingerprint": "fp-abc",
         "count": 12,
         "severity": "error",
@@ -32,6 +32,19 @@ def test_webhook_top_level_fields_enter_agent_data_file():
     finally:
         import os
         os.unlink(path)
+
+
+def test_ingest_preserves_detail_in_payload(monkeypatch):
+    """webhook detail 必须进 payload_json，否则 Agent 资料文件看不到日志正文。"""
+    from app.sources.base import NormalizedEvent
+    from app.sources import builtin_webhook
+
+    events = builtin_webhook.source.normalize(
+        headers={},
+        body={"event_id": "e1", "type": "linux.log.error", "detail": "ERROR 502 upstream"},
+    )
+    assert events[0].detail == "ERROR 502 upstream"
+    assert "detail" not in events[0].extra  # extra 不含 detail，需入站层补写
 
 
 def test_dedupe_key_supports_fingerprint():

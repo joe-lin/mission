@@ -24,8 +24,18 @@ MISSION_RECEIPT_SCHEMA = json.dumps({
     "type": "object",
     "properties": {
         "text": {"type": "string"},
-        **{key: {"type": "string"} for key in ALLOWED_FIELDS if key != "events"},
+        **{key: {"type": "string"} for key in ALLOWED_FIELDS
+           if key not in ("events", "approval_request")},
         "events": {"type": "array", "items": {"type": "object"}},
+        "approval_request": {
+            "type": "object",
+            "properties": {
+                "action_type": {"type": "string"},
+                "reason": {"type": "string"},
+                "requested_access": {"type": "string", "enum": ["read", "edit", "full"]},
+            },
+            "required": ["action_type"],
+        },
     },
     "required": ["text"],
 }, ensure_ascii=False, separators=(",", ":"))

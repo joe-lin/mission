@@ -1,0 +1,60 @@
+# 密钥 —— 最重要的一条
+.env
+.env.local
+.env.prod
+.env.*
+!.env.example
+*.pem
+*.key
+id_ed25519*
+
+# Python 缓存
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.workbuddy/
+
+# 虚拟环境
+venv/
+.venv/
+env/
+
+# 开发工具
+.vscode/
+.idea/
+.DS_Store
+
+# 测试与文档
+tests/
+docs/
+*.md
+
+# 数据与产物
+outputs/
+docs/
+*.db
+*.sqlite3
+
+# data/ 里只有 onthisday.json 必须随镜像走：
+#   services/onthisday_service.py 启动时若 SQL 表为空要从它 seed，
+#   非 SQL 驱动也直接读它（缺文件 → 503 ONTHISDAY_DATA_UNAVAILABLE）。
+# 同目录的 dreams.json 是 local 驱动的本机库、*.db 是本机 SQLite，不进镜像。
+# 写法是「排除内容 + 单列例外」——直接删掉 data/ 整行会把 1.17MB 数据集一起漏掉，
+# 那种故障在线上是静默的：接口只返 503，编译构建毫无报错。
+data/*
+!data/onthisday.json
+
+# 前端绝不进镜像
+frontend/
+../frontend
+
+# 版本控制与 CI
+.git
+.gitignore
+.github/
+Dockerfile
+docker-compose.yml
+.dockerignore

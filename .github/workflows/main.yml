@@ -38,6 +38,19 @@ jobs:
       - name: Lowercase image name
         run: echo "IMAGE_NAME=${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
 
+      # 支持 Dockerfile 不在仓库根目录：根目录有就用根目录，否则用 backend/Dockerfile
+      - name: Determine Dockerfile path
+        run: |
+          if [ -s Dockerfile ]; then
+            echo "DOCKERFILE=Dockerfile" >> "$GITHUB_ENV"
+          elif [ -f backend/Dockerfile ]; then
+            echo "DOCKERFILE=backend/Dockerfile" >> "$GITHUB_ENV"
+          else
+            echo "::error::Dockerfile not found in repo root or backend/"
+            exit 1
+          fi
+          echo "Using Dockerfile: $DOCKERFILE"
+
       # 测试门禁：失败则中断，不构建镜像
       - name: Run tests
         run: |
@@ -86,13 +99,15 @@ jobs:
 
       # Build and push Docker image with Buildx (don't push on PR)
       # https://github.com/docker/build-push-action
+
       - name: Build and push Docker image
         id: build-and-push
         uses: docker/build-push-action@0565240e2d4ab88bba5387d719585280857ece09 # v5.0.0
         with:
           context: .
+          file: ${{ env.DOCKERFILE }}          # ← 新增
           push: ${{ github.event_name != 'pull_request' }}
-          platforms: linux/amd64
+          # platforms: linux/amd64             ← 删掉
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
@@ -119,7 +134,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: production
-      url: https://auth.example.com
+      url: https://datastory.chat
     steps:
       - name: Deploy over SSH
         uses: appleboy/ssh-action@v1

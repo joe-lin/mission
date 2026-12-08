@@ -86,6 +86,52 @@ describe('事件收件箱（event-driven）', () => {
     w.unmount()
   })
 
+  it('已完结事件的审批按钮置灰，改为提示文案', async () => {
+    const store = useMissionStore()
+    store.events = [item('evt-done', 'done')]
+    vi.spyOn(store, 'fetchTimeline').mockResolvedValue()
+    vi.spyOn(store, 'fetchApprovals').mockResolvedValue()
+    vi.spyOn(store, 'fetchEvents').mockResolvedValue()
+    store.approvals = [{
+      id: 1, action_type: 'deploy', decision: 'approved',
+      approver_ref: 'u1', reason: 'ok', decided_at: '10:00:03',
+    }]
+    const w = mount(EventInboxView)
+    await w.find('.inbox-row').trigger('click')
+    const tabs = w.findAll('.detail-tabs button')
+    await tabs[1].trigger('click')
+    expect(w.find('.approval-actions button').exists()).toBe(false)
+    expect(w.text()).toContain('事件已完结')
+    expect(w.text()).toContain('无需审批')
+    w.unmount()
+  })
+
+  it('待审批事件可点批准，且使用待决策记录的 action_type', async () => {
+    const store = useMissionStore()
+    store.events = [item('evt-wait', 'waiting')]
+    vi.spyOn(store, 'fetchTimeline').mockResolvedValue()
+    vi.spyOn(store, 'fetchApprovals').mockResolvedValue()
+    vi.spyOn(store, 'fetchEvents').mockResolvedValue()
+    const approveSpy = vi.spyOn(store, 'decideApproval').mockResolvedValue()
+    store.approvals = [{
+      id: 1, action_type: 'restart_service', decision: 'pending',
+      approver_ref: '', reason: '', decided_at: '',
+    }]
+    vi.spyOn(window, 'prompt').mockReturnValue('确认')
+    const w = mount(EventInboxView)
+    await w.find('.inbox-row').trigger('click')
+    const tabs = w.findAll('.detail-tabs button')
+    await tabs[1].trigger('click')
+    const buttons = w.findAll('.approval-actions button')
+    expect(buttons).toHaveLength(2)
+    expect(buttons[0].attributes('disabled')).toBeUndefined()
+    await buttons[0].trigger('click')
+    expect(approveSpy).toHaveBeenCalledWith('evt-wait', expect.objectContaining({
+      action_type: 'restart_service', decision: 'approved',
+    }))
+    w.unmount()
+  })
+
   it('案例按钮默认白底，当前标记按钮点亮为红色', async () => {
     const store = useMissionStore()
     store.events = [item('evt-6', 'done')]

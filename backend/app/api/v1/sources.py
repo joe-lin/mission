@@ -66,7 +66,12 @@ async def ingest(
         if existing is not None:
             out.append({"event_id": event_id, "status": "duplicate"})
             continue
-        payload = (ev.extra or {}) if hasattr(ev, "extra") else {}
+        payload = dict(ev.extra or {}) if hasattr(ev, "extra") else {}
+        # NormalizedEvent.detail/summary 不在 extra 里；补进 payload 供 Agent 资料文件读取。
+        if getattr(ev, "detail", None):
+            payload.setdefault("detail", ev.detail)
+        if getattr(ev, "summary", None):
+            payload.setdefault("summary", ev.summary)
         # rules.json 扩展：写入合并键与跳数，内核据此合并同事件/熔断。
         ext = rule_extensions.match(source, ev.type)
         defaults = rule_extensions.defaults()

@@ -123,7 +123,30 @@ async def decide_approval(
         decision=body.decision, approver_ref=body.approver_ref,
         reason=body.reason,
     )
-    from app.repositories import event_action_repo
+    from app.repositories import event_action_repo, event_repo
+
+    # 批准/重新打开：把 waiting 事件恢复 pending，并按挂起时记录的 access 提权重跑；
+    # 拒绝/取消则保持终态，不重跑。
+    if body.decision in ("approved", "reopened"):
+        current = await event_repo.get_event(session, event_key)
+        if current is not None and current.status == "waiting":
+            pending_action = {}
+            if current.payload_json:
+                import json
+                try:
+                    parsed = json.loads(current.payload_json)
+                    if isinstance(parsed, dict) and isinstance(parsed.get("pending_action"), dict):
+                        pending_action = parsed["pending_action"]
+                except (ValueError, TypeError):
+                    pass
+            await event_repo.set_payload_field(
+                session, event_key, "approved_access",
+                pending_action.get("requested_access") or "edit",
+            )
+            await event_repo.set_status(session, event_key, "pending", blocked_reason="")
+            from app.services import event_worker
+            event_worker.notify()  # 立即唤醒 worker，不必等 2s 轮询
+
     await event_action_repo.record(
         session, event_id=event_key,
         action="approval_decision", actor_type="human",

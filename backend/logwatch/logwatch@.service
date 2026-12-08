@@ -6,9 +6,10 @@ Wants=network-online.target
 [Service]
 Type=simple
 User=logwatch
-Environment=LOGWATCH_TOKEN=%E
-# 从 /etc/logwatch/<service>.env 读取：LOGWATCH_URL / LOGWATCH_UNIT / LOGWATCH_PATH / LOGWATCH_SERVICE
-EnvironmentFile=-/etc/logwatch/%i.env
+# 所有参数从 /etc/logwatch/<service>.env 读取：
+#   LOGWATCH_URL / LOGWATCH_TOKEN / LOGWATCH_UNIT / LOGWATCH_PATH / LOGWATCH_HOST / LOGWATCH_WINDOW_S
+# %E 不是合法 systemd 转义，切勿用 Environment= 注入 token；env 文件权限设为 600。
+EnvironmentFile=/etc/logwatch/%i.env
 WorkingDirectory=/opt/mission/backend
 ExecStart=/opt/miniconda3/envs/agentenv/bin/python -m logwatch.run \
   --service %i \
@@ -18,7 +19,8 @@ ExecStart=/opt/miniconda3/envs/agentenv/bin/python -m logwatch.run \
   --url ${LOGWATCH_URL} \
   --token ${LOGWATCH_TOKEN} \
   --state-file /var/lib/logwatch/%i.json \
-  --window-s ${LOGWATCH_WINDOW_S:-60}
+  --window-s ${LOGWATCH_WINDOW_S:-60} \
+  --host ${LOGWATCH_HOST:-}
 Restart=always
 RestartSec=5
 NoNewPrivileges=true

@@ -13,7 +13,7 @@ from typing import Any
 
 _FENCE = re.compile(r"```agent-autoloop\s*(.*?)```", re.DOTALL)
 
-ALLOWED_FIELDS = ("ask", "notice", "resolve", "later", "events")
+ALLOWED_FIELDS = ("ask", "notice", "resolve", "later", "events", "approval_request")
 
 
 def parse_receipt(text: str) -> tuple[str, dict[str, Any] | None]:

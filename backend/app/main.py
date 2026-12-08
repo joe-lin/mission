@@ -218,7 +218,7 @@ if __name__ == "__main__":
     uvicorn.run(
         "app.main:app",
         host="0.0.0.0",
-        port=8003,
+        port=int(os.environ.get("MISSION_PORT", "8003")),
         reload=True,
         # flat layout 下 cwd 通常是 backend/app/；默认只监听该目录会漏掉
         # backend/agent/ 等平级包，导致工作流引擎改动不生效。

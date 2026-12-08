@@ -7,6 +7,9 @@ FRONTEND_DIR="$ROOT_DIR/frontend"
 RUN_DIR="$ROOT_DIR/.mission"
 PYTHON_BIN="${PYTHON_BIN:-}"
 NPM_BIN="${NPM_BIN:-npm}"
+# 后端端口：与 backend/app/main.py 的 uvicorn.run(port=...) 保持一致。
+MISSION_PORT="${MISSION_PORT:-8003}"
+FRONTEND_PORT="${FRONTEND_PORT:-5173}"
 
 # 优先使用显式指定的解释器；否则自动选择已安装 uvicorn 的解释器。
 # 系统 python3 可能没有后端依赖，直接启动 main.py 会 ModuleNotFoundError。
@@ -55,6 +58,11 @@ kill_tree() {
   kill "-$sig" "$pid" 2>/dev/null || true
 }
 
+port_listener() {
+  local port="$1"
+  lsof -nP -iTCP:"$port" -sTCP:LISTEN 2>/dev/null | awk 'NR==2 {print $2}'
+}
+
 stop_one() {
   local name="$1" pid f i
   pid="$(read_pid "$name")"
@@ -80,26 +88,34 @@ stop_one() {
 }
 
 start_one() {
-  local name="$1" pid
+  local name="$1" pid port listener
   pid="$(read_pid "$name")"
   if is_alive "$pid"; then
     echo "$name: already running pid=$pid"
     return 0
   fi
 
-  # 端口占用是服务启动失败最常见原因；先给出明确提示，避免记录无效 PID。
-  if [[ "$name" == "main" ]] && lsof -nP -iTCP:8000 -sTCP:LISTEN >/dev/null 2>&1; then
-    echo "main: port 8000 already in use; see 'lsof -nP -iTCP:8000 -sTCP:LISTEN'"
-    return 1
+  # 按实际端口检测占用；端口被外部进程占用时不再记录无效 PID。
+  if [[ "$name" == "main" ]]; then
+    listener="$(port_listener "$MISSION_PORT")"
+    if [[ -n "$listener" ]]; then
+      echo "main: port $MISSION_PORT already in use by pid=$listener; see 'lsof -nP -iTCP:$MISSION_PORT -sTCP:LISTEN'"
+      return 1
+    fi
   fi
-  if [[ "$name" == "frontend" ]] && lsof -nP -iTCP:5173 -sTCP:LISTEN >/dev/null 2>&1; then
-    echo "frontend: port 5173 already in use; see 'lsof -nP -iTCP:5173 -sTCP:LISTEN'"
-    return 1
+  if [[ "$name" == "frontend" ]]; then
+    listener="$(port_listener "$FRONTEND_PORT")"
+    if [[ -n "$listener" ]]; then
+      echo "frontend: port $FRONTEND_PORT already in use by pid=$listener; see 'lsof -nP -iTCP:$FRONTEND_PORT -sTCP:LISTEN'"
+      return 1
+    fi
   fi
 
   case "$name" in
     main)
-      MISSION_EXTERNAL_WORKERS=1 nohup "$PYTHON_BIN" app/main.py >> "$(log_file main)" 2>&1 &
+      # 端口从环境变量传给 main.py，避免脚本与代码两处硬编码不一致。
+      MISSION_EXTERNAL_WORKERS=1 MISSION_PORT="$MISSION_PORT" \
+        nohup "$PYTHON_BIN" app/main.py >> "$(log_file main)" 2>&1 &
       ;;
     worker)
       nohup "$PYTHON_BIN" -c '
@@ -162,65 +178,122 @@ asyncio.run(_run())
     echo "$name: failed to start; see $(log_file "$name")"
     return 1
   fi
+
+  # 进程活着不代表服务真的起来：对有 TCP 端口的服务校验监听已建立。
+  if [[ "$name" == "main" || "$name" == "frontend" ]]; then
+    if [[ "$name" == "main" ]]; then port="$MISSION_PORT"; else port="$FRONTEND_PORT"; fi
+    for _ in $(seq 1 30); do
+      listener="$(port_listener "$port")"
+      [[ -n "$listener" ]] && break
+      sleep 0.2
+    done
+    if [[ -z "$(port_listener "$port")" ]]; then
+      echo "$name: pid=$pid alive but port $port not listening; see $(log_file "$name")"
+      return 1
+    fi
+  fi
+
   echo "$name: started pid=$pid"
 }
 
+status_one() {
+  local name="$1" pid listener
+  pid="$(read_pid "$name")"
+  if is_alive "$pid"; then
+    local extra=""
+    if [[ "$name" == "main" ]]; then
+      listener="$(port_listener "$MISSION_PORT")"
+      [[ -n "$listener" ]] && extra=" (port $MISSION_PORT listener pid=$listener)"
+    elif [[ "$name" == "frontend" ]]; then
+      listener="$(port_listener "$FRONTEND_PORT")"
+      [[ -n "$listener" ]] && extra=" (port $FRONTEND_PORT listener pid=$listener)"
+    fi
+    echo "$name: running pid=$pid log=$(log_file "$name")$extra"
+  else
+    echo "$name: stopped"
+  fi
+}
+
 status() {
-  local name pid
-  for name in "${NAMES[@]}"; do
-    pid="$(read_pid "$name")"
-    if is_alive "$pid"; then
-      echo "$name: running pid=$pid log=$(log_file "$name")"
-    else
-      echo "$name: stopped"
+  local n
+  for n in "${NAMES[@]}"; do
+    status_one "$n"
+  done
+}
+
+resolve_targets() {
+  local arg="${1:-}"
+  if [[ -z "$arg" ]]; then
+    TARGETS=("${NAMES[@]}")
+    return 0
+  fi
+  for n in "${NAMES[@]}"; do
+    if [[ "$n" == "$arg" ]]; then
+      TARGETS=("$arg")
+      return 0
     fi
   done
+  echo "unknown service: $arg (choose from ${NAMES[*]})"
+  return 1
 }
 
-start_all() {
+start_targets() {
   echo "PYTHON_BIN=$PYTHON_BIN"
   echo "NPM_BIN=$NPM_BIN"
+  echo "MISSION_PORT=$MISSION_PORT FRONTEND_PORT=$FRONTEND_PORT"
   cd "$BACKEND_DIR"
-  for name in "${NAMES[@]}"; do
-    start_one "$name"
+  local n
+  for n in "${TARGETS[@]}"; do
+    start_one "$n"
   done
   sleep 1
-  status
+  status_targets
 }
 
-stop_all() {
-  for name in "${NAMES[@]}"; do
-    stop_one "$name"
+stop_targets() {
+  local n
+  for n in "${TARGETS[@]}"; do
+    stop_one "$n"
   done
 }
 
-case "${1:-}" in
-  start)
-    start_all
-    ;;
-  stop)
-    stop_all
-    ;;
-  restart)
-    stop_all
-    start_all
-    ;;
-  status)
-    status
+status_targets() {
+  local n
+  for n in "${TARGETS[@]}"; do
+    status_one "$n"
+  done
+}
+
+ACTION="${1:-}"
+SERVICE="${2:-}"
+case "$ACTION" in
+  start|stop|restart|status)
+    resolve_targets "$SERVICE"
     ;;
   logs)
-    tail -f "$RUN_DIR/main.log" "$RUN_DIR/worker.log" "$RUN_DIR/dingtalk.log" "$RUN_DIR/frontend.log"
+    TARGETS=("${NAMES[@]}")
     ;;
   *)
-    echo "Usage: $0 {start|stop|restart|status|logs}"
+    echo "Usage: $0 {start|stop|restart|status|logs} [main|worker|dingtalk|frontend]"
     exit 1
     ;;
 esac
 
-
-
-# ./mission.sh start      # 启动 main.py / Event Worker / 钉钉 Stream / 前端 Vite
-# ./mission.sh stop       # 停止这 4 个进程及其子进程
-# ./mission.sh restart    # 重启
-# ./mission.sh status     # 查看运行状态
-# ./mission.sh logs       # 跟踪日志
+case "$ACTION" in
+  start)
+    start_targets
+    ;;
+  stop)
+    stop_targets
+    ;;
+  restart)
+    stop_targets
+    start_targets
+    ;;
+  status)
+    status_targets
+    ;;
+  logs)
+    tail -f "$RUN_DIR/main.log" "$RUN_DIR/worker.log" "$RUN_DIR/dingtalk.log" "$RUN_DIR/frontend.log"
+    ;;
+esac

@@ -12,8 +12,8 @@ class EventApproval(Base):
     __table_args__ = (
         Index("ix_event_approval_event_decided", "event_id", "decided_at"),
         CheckConstraint(
-            "decision IN ('approved','rejected','cancelled','reopened','revoked')",
-            name="ck_event_approval_decision",
+            "decision IN ('pending','waiting','approved','rejected','cancelled','reopened','revoked')",
+            name="ck_event_approval_ck_event_approval_decision",
         ),
         CheckConstraint("version >= 1", name="ck_event_approval_version"),
     )

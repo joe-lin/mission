@@ -37,6 +37,7 @@ const statusOptions = [
   { value: 'all', label: '全部' },
   { value: 'pending', label: '待处理' },
   { value: 'processing', label: '处理中' },
+  { value: 'waiting', label: '待审批' },
   { value: 'done', label: '已完成' },
   { value: 'failed', label: '失败' },
   { value: 'dropped', label: '已丢弃' },
@@ -65,7 +66,7 @@ function actionLabel(action) {
 }
 
 function statusKind(status) {
-  const map = { pending: 'warn', processing: 'info', done: 'ok', failed: 'bad', dropped: 'info' }
+  const map = { pending: 'warn', processing: 'info', waiting: 'warn', done: 'ok', failed: 'bad', dropped: 'info' }
   return map[status] || 'info'
 }
 
@@ -103,10 +104,25 @@ function switchTab(tab) {
   if (tab === 'approvals') store.fetchApprovals(expandedKey.value)
 }
 
+const TERMINAL_STATUSES = new Set(['done', 'failed', 'dropped'])
+function approvalClosed(ev) {
+  return TERMINAL_STATUSES.has(ev?.status)
+}
+
+// 待决策审批的 action_type；全是无终态决策记录时取第一条，避免硬编码 deploy。
+function pendingApproval() {
+  return store.approvals.find((a) =>
+    ['', 'pending', 'waiting'].includes(String(a.decision || '').toLowerCase())
+  ) || store.approvals[0]
+}
+
 async function decide(decision) {
+  const pending = pendingApproval()
+  if (!pending) return
   const reason = window.prompt('审批备注（可选）：') || ''
   await store.decideApproval(expandedKey.value, {
-    action_type: 'deploy', decision, approver_ref: 'user', reason,
+    action_type: pending.action_type || 'deploy', decision,
+    approver_ref: 'user', reason,
   })
 }
 
@@ -134,99 +150,104 @@ onMounted(() => {
     </div>
 
     <template v-if="viewTab === 'events'">
-    <div class="inbox-filters">
-      <div class="status-tabs">
-        <button
-          v-for="opt in statusOptions" :key="opt.value" type="button"
-          :class="['status-tab', { active: store.eventsStatus === opt.value }]"
-          @click="store.setEventStatusFilter(opt.value)"
-        >{{ opt.label }}</button>
-      </div>
-      <input
-        class="inbox-search" type="search" aria-label="搜索事件"
-        placeholder="搜索事件 ID / 主题 / 正文"
-        :value="store.eventsSearch" @change="store.eventsSearch = $event.target.value; store.fetchEvents()"
-      />
-    </div>
-
-    <p v-if="store.eventsError" class="inbox-empty is-error" role="alert">{{ store.eventsError }}</p>
-    <p v-else-if="store.eventsLoading && !store.events.length" class="inbox-empty">正在加载事件…</p>
-    <p v-else-if="!store.events.length" class="inbox-empty">暂无事件</p>
-
-    <ul v-else class="inbox-list">
-      <li
-        v-for="ev in store.events" :key="ev.key" class="inbox-item"
-        :class="{ 'is-expanded': expandedKey === ev.key }"
-        @click="toggleExpand(ev.key)"
-      >
-        <div class="inbox-row">
-          <span class="inbox-caret" aria-hidden="true">{{ expandedKey === ev.key ? '▾' : '▸' }}</span>
-          <span class="inbox-key mono" :title="ev.event_id">{{ ev.event_id }}</span>
-          <span class="inbox-source">{{ ev.source }}</span>
-          <span class="inbox-subject" :title="ev.subject || ev.tx">{{ ev.subject || ev.tx || ev.type }}</span>
-          <StatusBadge :kind="statusKind(ev.status)" :label="ev.status" />
-          <span class="inbox-time mono">{{ localTime(ev.created_at) }}</span>
+      <div class="inbox-filters">
+        <div class="status-tabs">
+          <button
+            v-for="opt in statusOptions" :key="opt.value" type="button"
+            :class="['status-tab', { active: store.eventsStatus === opt.value }]"
+            @click="store.setEventStatusFilter(opt.value)"
+          >{{ opt.label }}</button>
         </div>
+        <input
+          class="inbox-search" type="search" aria-label="搜索事件"
+          placeholder="搜索事件 ID / 主题 / 正文"
+          :value="store.eventsSearch" @change="store.eventsSearch = $event.target.value; store.fetchEvents()"
+        />
+      </div>
 
-        <div v-if="expandedKey === ev.key" class="inbox-detail" @click.stop>
-          <div class="detail-tabs">
-            <button type="button" :class="{ active: detailTab === 'timeline' }" @click="switchTab('timeline')">处理过程</button>
-            <button type="button" :class="{ active: detailTab === 'approvals' }" @click="switchTab('approvals')">审批记录</button>
-            <button type="button" class="detail-close" @click="toggleExpand(ev.key)">收起</button>
+      <p v-if="store.eventsError" class="inbox-empty is-error" role="alert">{{ store.eventsError }}</p>
+      <p v-else-if="store.eventsLoading && !store.events.length" class="inbox-empty">正在加载事件…</p>
+      <p v-else-if="!store.events.length" class="inbox-empty">暂无事件</p>
+
+      <ul v-else class="inbox-list">
+        <li
+          v-for="ev in store.events" :key="ev.key" class="inbox-item"
+          :class="{ 'is-expanded': expandedKey === ev.key }"
+          @click="toggleExpand(ev.key)"
+        >
+          <div class="inbox-row">
+            <span class="inbox-caret" aria-hidden="true">{{ expandedKey === ev.key ? '▾' : '▸' }}</span>
+            <span class="inbox-key mono" :title="ev.event_id">{{ ev.event_id }}</span>
+            <span class="inbox-source">{{ ev.source }}</span>
+            <span class="inbox-subject" :title="ev.subject || ev.tx">{{ ev.subject || ev.tx || ev.type }}</span>
+            <StatusBadge :kind="statusKind(ev.status)" :label="ev.status" />
+            <span class="inbox-time mono">{{ localTime(ev.created_at) }}</span>
           </div>
 
-          <template v-if="detailTab === 'timeline'">
-            <p v-if="store.timelineLoading" class="detail-empty">正在加载处理明细…</p>
-            <p v-else-if="store.timelineError" class="detail-empty is-error" role="alert">{{ store.timelineError }}</p>
-            <p v-else-if="!store.timeline.length" class="detail-empty">暂无处理记录</p>
-            <ol v-else class="detail-timeline">
-              <li v-for="step in store.timeline" :key="step.seq" class="detail-step">
-                <span class="step-at mono">{{ localTime(step.at) }}</span>
-                <span class="step-action">{{ actionLabel(step.action) }}</span>
-                <StatusBadge :kind="step.status === 'succeeded' ? 'ok' : step.status === 'failed' ? 'bad' : 'info'" :label="step.status" />
-                <span class="step-detail">{{ stepSummary(step) }}</span>
-              </li>
-            </ol>
-            <div class="case-actions">
-              <span class="case-actions-label">标记案例：</span>
-              <AppButton
-                :variant="currentCaseLabel === 'goodcase' ? 'danger' : 'ghost'"
-                size="sm" :class="{ 'is-active': currentCaseLabel === 'goodcase' }"
-                @click="markCase(ev.key, 'goodcase')"
-              >👍 优秀案例</AppButton>
-              <AppButton
-                :variant="currentCaseLabel === 'badcase' ? 'danger' : 'ghost'"
-                size="sm" :class="{ 'is-active': currentCaseLabel === 'badcase' }"
-                @click="markCase(ev.key, 'badcase')"
-              >👎 问题案例</AppButton>
+          <div v-if="expandedKey === ev.key" class="inbox-detail" @click.stop>
+            <div class="detail-tabs">
+              <button type="button" :class="{ active: detailTab === 'timeline' }" @click="switchTab('timeline')">处理过程</button>
+              <button type="button" :class="{ active: detailTab === 'approvals' }" @click="switchTab('approvals')">审批记录</button>
+              <button type="button" class="detail-close" @click="toggleExpand(ev.key)">收起</button>
             </div>
-          </template>
 
-          <template v-else>
-            <p v-if="store.approvalsLoading" class="detail-empty">正在加载审批记录…</p>
-            <p v-else-if="!store.approvals.length" class="detail-empty">暂无审批记录</p>
-            <ul v-else class="approval-list">
-              <li v-for="a in store.approvals" :key="a.id" class="approval-item">
-                <span class="mono">{{ a.decided_at }}</span>
-                <span>{{ a.action_type }}</span>
-                <StatusBadge :kind="a.decision === 'approved' ? 'ok' : a.decision === 'rejected' ? 'bad' : 'info'" :label="a.decision" />
-                <span>{{ a.approver_ref }} {{ a.reason }}</span>
-              </li>
-            </ul>
-            <div class="approval-actions" @click.stop>
-              <AppButton variant="accent" size="sm" @click="decide('approved')">批准</AppButton>
-              <AppButton variant="ghost" size="sm" @click="decide('rejected')">拒绝</AppButton>
-            </div>
-          </template>
-        </div>
-      </li>
-    </ul>
+            <template v-if="detailTab === 'timeline'">
+              <p v-if="store.timelineLoading" class="detail-empty">正在加载处理明细…</p>
+              <p v-else-if="store.timelineError" class="detail-empty is-error" role="alert">{{ store.timelineError }}</p>
+              <p v-else-if="!store.timeline.length" class="detail-empty">暂无处理记录</p>
+              <ol v-else class="detail-timeline">
+                <li v-for="step in store.timeline" :key="step.seq" class="detail-step">
+                  <span class="step-at mono">{{ localTime(step.at) }}</span>
+                  <span class="step-action">{{ actionLabel(step.action) }}</span>
+                  <StatusBadge :kind="step.status === 'succeeded' ? 'ok' : step.status === 'failed' ? 'bad' : 'info'" :label="step.status" />
+                  <span class="step-detail">{{ stepSummary(step) }}</span>
+                </li>
+              </ol>
+              <div class="case-actions">
+                <span class="case-actions-label">标记案例：</span>
+                <AppButton
+                  :variant="currentCaseLabel === 'goodcase' ? 'danger' : 'ghost'"
+                  size="sm" :class="{ 'is-active': currentCaseLabel === 'goodcase' }"
+                  @click="markCase(ev.key, 'goodcase')"
+                >👍 优秀案例</AppButton>
+                <AppButton
+                  :variant="currentCaseLabel === 'badcase' ? 'danger' : 'ghost'"
+                  size="sm" :class="{ 'is-active': currentCaseLabel === 'badcase' }"
+                  @click="markCase(ev.key, 'badcase')"
+                >👎 问题案例</AppButton>
+              </div>
+            </template>
 
-    <footer v-if="store.eventsPages > 1" class="inbox-pager">
-      <button type="button" :disabled="store.eventsPage <= 1" @click="store.setEventPage(store.eventsPage - 1)">上一页</button>
-      <span>{{ store.eventsPage }} / {{ store.eventsPages }}</span>
-      <button type="button" :disabled="store.eventsPage >= store.eventsPages" @click="store.setEventPage(store.eventsPage + 1)">下一页</button>
-    </footer>
+            <template v-else>
+              <p v-if="store.approvalsLoading" class="detail-empty">正在加载审批记录…</p>
+              <p v-else-if="!store.approvals.length" class="detail-empty">暂无审批记录</p>
+              <ul v-else class="approval-list">
+                <li v-for="a in store.approvals" :key="a.id" class="approval-item">
+                  <span class="mono">{{ a.decided_at }}</span>
+                  <span>{{ a.action_type }}</span>
+                  <StatusBadge :kind="a.decision === 'approved' ? 'ok' : a.decision === 'rejected' ? 'bad' : 'info'" :label="a.decision" />
+                  <span>{{ a.approver_ref }} {{ a.reason }}</span>
+                </li>
+              </ul>
+              <div class="approval-actions" @click.stop>
+                <template v-if="approvalClosed(ev)">
+                  <span class="approval-closed-hint">事件已完结（{{ ev.status }}），无需审批</span>
+                </template>
+                <template v-else>
+                  <AppButton variant="accent" size="sm" :disabled="!store.approvals.length" @click="decide('approved')">批准</AppButton>
+                  <AppButton variant="ghost" size="sm" :disabled="!store.approvals.length" @click="decide('rejected')">拒绝</AppButton>
+                </template>
+              </div>
+            </template>
+          </div>
+        </li>
+      </ul>
+
+      <footer v-if="store.eventsPages > 1" class="inbox-pager">
+        <button type="button" :disabled="store.eventsPage <= 1" @click="store.setEventPage(store.eventsPage - 1)">上一页</button>
+        <span>{{ store.eventsPage }} / {{ store.eventsPages }}</span>
+        <button type="button" :disabled="store.eventsPage >= store.eventsPages" @click="store.setEventPage(store.eventsPage + 1)">下一页</button>
+      </footer>
     </template>
 
     <template v-else>
@@ -313,6 +334,7 @@ onMounted(() => {
 .step-detail { flex: 1 1 auto; min-width: 0; color: var(--muted); white-space: pre-wrap; word-break: break-word; }
 .approval-list { list-style: none; margin: 0; padding: 0; }
 .approval-item { display: flex; gap: var(--s2); padding: var(--s2) 0; font-size: var(--fs-12); }
-.approval-actions { display: flex; gap: var(--s2); margin-top: var(--s2); }
+.approval-actions { display: flex; gap: var(--s2); margin-top: var(--s2); align-items: center; }
+.approval-closed-hint { font-size: var(--fs-12); color: var(--muted); }
 .inbox-pager { display: flex; justify-content: center; align-items: center; gap: var(--s3); margin-top: var(--s3); font-size: var(--fs-12); color: var(--muted); }
 </style>
