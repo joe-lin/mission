@@ -20,15 +20,14 @@ RUN groupadd --system --gid 1001 appgroup && \
 WORKDIR /app
 
 # 1) 先把依赖描述文件单独拷进来，命中缓存时业务代码改动不重装依赖
-COPY backend/pyproject.toml /app/pyproject.toml
-# 有锁文件就一起拷（uv.lock / poetry.lock），可加速并保证可复现
-# COPY backend/uv.lock /app/uv.lock
+# 注意：pip 的 extras 只能配目录形式 `.[v2,rag]`，不支持 `/app/pyproject.toml[v2,rag]`
+# （后者会被当成文件名报 Invalid requirement），故放到 /app/deps/ 下以目录安装。
+COPY backend/pyproject.toml /app/deps/pyproject.toml
 
-# 2) 装依赖：优先用 uv（快），失败回落 pip
-# v2 = FastAPI 运行时 + PG 驱动；rag = LLM 后端（agent/llm/factory.py 依赖 praison/langchain）。
+# 2) 装依赖：v2 = FastAPI + PG 驱动；rag = LLM 后端（praison/langchain/litellm）。
 # 两者都要装：生产聊天走 praison，缺 rag 会在 LLMService._load_invoker 抛 AgentRunError。
 RUN pip install --no-cache-dir --upgrade pip \
-    && pip install --no-cache-dir "/app/pyproject.toml[v2,rag]"
+    && cd /app/deps && pip install --no-cache-dir ".[v2,rag]"
 
 # 3) 再拷源码，放最后保证前面层的缓存不被频繁击穿
 COPY --chown=appuser:appgroup backend /app/backend
