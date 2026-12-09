@@ -147,3 +147,4 @@ jobs:
           script_stop: true
           envs: GHCR_TOKEN,GHCR_USER
           script: bash /home/ubuntu/mission/deploy.sh
+
