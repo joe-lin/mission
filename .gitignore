@@ -1,6 +1,7 @@
 # 长期记忆落盘目录（含用户隐私，不入库）
 data/
-prompts/
+# prompts/ 是运行时必需的人设配置（roles/registry.py 的 resolved_prompt 读盘），
+# 必须入库，否则生产容器缺文件 → /api/v1/agents 500。以前误排除，现已放行。
 logs/
 # Python
 __pycache__/
