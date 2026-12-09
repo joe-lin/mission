@@ -6,6 +6,11 @@ import tempfile
 _TMP_DB = tempfile.NamedTemporaryFile(prefix="mission_test_", suffix=".db", delete=False)
 _TMP_DB.close()
 os.environ["MISSION_DB_PATH"] = _TMP_DB.name
+# 测试套件锚定临时 SQLite：避免 .env 里的 MISSION_DB_URL 把用例指到生产库。
+os.environ["MISSION_DB_URL"] = ""
+os.environ["DB_URL"] = ""
+os.environ["DB_DRIVER"] = "sqlite"
+os.environ["ALEMBIC_DB_URL"] = ""
 
 import asyncio  # noqa: E402
 import pytest  # noqa: E402

@@ -17,9 +17,12 @@ from models import Base
 
 config = context.config
 
-database_url = settings.DB_URI
+# ALEMBIC_DB_URL 只覆盖迁移目标（测试指到临时库）；运行时引擎仍由 settings.DB_URI 决定。
+# DB_URI 已是异步 driver URL（sqlite+aiosqlite / postgresql+psycopg），
+# Alembic 这里用 async_engine_from_config 执行，不需要再转同步 URL。
+database_url = settings.ALEMBIC_DB_URL or settings.DB_URI
 if not database_url:
-    raise ValueError("DB_URI 未设置（settings.DB_URI）")
+    raise ValueError("数据库 URL 未设置（settings.ALEMBIC_DB_URL / settings.DB_URI）")
 config.set_main_option("sqlalchemy.url", database_url)
 
 if config.config_file_name is not None:

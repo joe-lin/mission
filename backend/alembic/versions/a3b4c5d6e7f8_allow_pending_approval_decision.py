@@ -49,8 +49,20 @@ def _rebuild(decision_sql: str) -> None:
 
 
 def upgrade() -> None:
-    _rebuild(_NEW)
+    if op.get_bind().dialect.name == "postgresql":
+        # PG 支持在线 ALTER CONSTRAINT；保留 SERIAL/IDENTITY，避免显式重建丢掉自增序列。
+        # 传基础名即可：MetaData 的 ck 命名约定会自动补成 ck_event_approval_ck_event_approval_decision。
+        with op.batch_alter_table("event_approval", schema=None) as batch_op:
+            batch_op.drop_constraint("ck_event_approval_decision", type_="check")
+            batch_op.create_check_constraint("ck_event_approval_decision", _NEW)
+    else:
+        _rebuild(_NEW)
 
 
 def downgrade() -> None:
-    _rebuild(_OLD)
+    if op.get_bind().dialect.name == "postgresql":
+        with op.batch_alter_table("event_approval", schema=None) as batch_op:
+            batch_op.drop_constraint("ck_event_approval_decision", type_="check")
+            batch_op.create_check_constraint("ck_event_approval_decision", _OLD)
+    else:
+        _rebuild(_OLD)

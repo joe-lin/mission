@@ -134,7 +134,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: production
-      url: https://datastory.chat
+      url: https://www.datastory.chat
     steps:
       - name: Deploy over SSH
         uses: appleboy/ssh-action@v1
@@ -146,4 +146,4 @@ jobs:
           known_hosts: ${{ secrets.SSH_KNOWN_HOSTS }}
           script_stop: true
           envs: GHCR_TOKEN,GHCR_USER
-          script: bash /opt/logto/deploy.sh
+          script: bash /home/ubuntu/mission/deploy.sh

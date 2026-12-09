@@ -10,4 +10,8 @@ alembic.ini 的 prepend_sys_path=. 以 cwd 为基准，从项目根 mission/ 执
   alembic revision --autogenerate -m "0001_initial_schema"
   alembic upgrade head
 
-settings.DB_URI 显式锚定 backend/.env 与 backend/mission.db，不依赖启动目录。
+迁移目标由 settings.ALEMBIC_DB_URL（可选覆盖）或 settings.DB_URI 决定，不依赖 cwd。
+生产 DB_URI 来自 .env 的 MISSION_DB_URL（支持 postgres:// 与 postgresql://，自动归一
+到 postgresql+psycopg://）；开发环境 MISSION_DB_URL 留空则走 SQLite，默认 backend/mission.db。
+Alembic 以 async_engine_from_config 执行同一套迁移链。
+运行环境与迁移环境必须指向同一个库：先 alembic upgrade head，再启动服务。

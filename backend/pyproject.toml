@@ -25,6 +25,9 @@ v2 = [
   "pydantic==2.13.4",
   "python-dotenv==1.2.2",
   "aiosqlite==0.22.1",
+  # 生产 PostgreSQL 驱动：psycopg3 同时提供 sync/async dialect，
+  # 运行时用 postgresql+psycopg，Alembic/备份工具可直接复用同一 URL。
+  "psycopg[binary]>=3.1,<4",
   "alembic==1.20.1",
   # 测试 / 验证：agentenv 实测
   # pytest-asyncio 已安装（Joe 2026-11-14 拍板装，agentenv 实测 1.5.0）；B11/B08/B09 异步用例用 @pytest.mark.asyncio，asyncio_mode=auto 见 [tool.pytest.ini_options]

@@ -202,6 +202,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-ledger", action="store_true", help="不把 key 台账纳入本次快照（默认纳入）")
     args = parser.parse_args(argv)
 
+    if settings.DB_DIALECT != "sqlite":
+        print("本脚本仅支持 SQLite 单文件备份；PostgreSQL 请使用 pg_dump 或托管备份。", file=sys.stderr)
+        return 2
+
     source = Path(args.source).expanduser() if args.source else Path(settings.db_path)
     if not source.is_absolute():
         source = settings.backend_dir / source

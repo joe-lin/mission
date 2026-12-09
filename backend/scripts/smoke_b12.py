@@ -25,6 +25,10 @@ import tempfile
 # 必须在 import settings / app 之前设定：load_dotenv 默认不覆盖已有 env。
 _TMP_DB = tempfile.mkstemp(suffix=".db")[1]
 os.environ["MISSION_DB_PATH"] = _TMP_DB
+# 本脚本是 SQLite 临时库契约自检，强制覆盖，避免误连 .env 里的生产 PostgreSQL。
+os.environ["MISSION_DB_URL"] = ""
+os.environ["DB_URL"] = ""
+os.environ["DB_DRIVER"] = "sqlite"
 os.environ.setdefault("CORS_ORIGINS", "http://localhost:5173,http://localhost:4173")
 
 # 兼容直接 `python scripts/smoke_b12.py` 运行（backend/ 入 sys.path）。

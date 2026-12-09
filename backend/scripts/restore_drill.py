@@ -141,6 +141,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--request-id", default="", help="请求/工单号（登记用）")
     args = parser.parse_args(argv)
 
+    if settings.DB_DIALECT != "sqlite":
+        print("本脚本仅支持 SQLite 快照演练；PostgreSQL 请使用 pg_restore 或托管恢复演练。", file=sys.stderr)
+        return 2
+
     snapshot = Path(args.snapshot).expanduser()
     if not snapshot.is_absolute():
         snapshot = Path.cwd() / snapshot

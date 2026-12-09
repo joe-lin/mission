@@ -4,12 +4,14 @@ import pytest
 
 @pytest.mark.asyncio
 async def test_tables_and_dictionary_seeded(migrated_engine):
-    from sqlalchemy import text
+    from sqlalchemy import inspect, text
+
+    def _table_names(sync_conn):
+        return set(inspect(sync_conn).get_table_names())
 
     async with migrated_engine.connect() as conn:
-        tables = {r[0] for r in (await conn.execute(text(
-            "SELECT name FROM sqlite_master WHERE type='table'"
-        ))).fetchall()}
+        # 方言无关：SQLite 用 sqlite_master，PostgreSQL 用 information_schema。
+        tables = await conn.run_sync(_table_names)
         expected = {"event", "event_action_log", "event_approval",
                     "event_route_rule", "registry_item", "audit_log"}
         assert expected <= tables

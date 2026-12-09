@@ -24,16 +24,6 @@ load_dotenv(str(backend_dir / ".env"))
 
 # 兼容旧变量名：root_dir 的语义是后端根 backend/，不是项目根 mission/。
 root_dir = backend_dir
-_db_path_raw = os.getenv("MISSION_DB_PATH")
-if _db_path_raw and not Path(_db_path_raw).is_absolute():
-    # 相对路径一律相对 backend/ 解析，而不是随启动目录漂移。
-    _db_path_raw = str((backend_dir / _db_path_raw).resolve())
-db_path = _db_path_raw or str(backend_dir / "mission.db")
-
-DB_URI = "sqlite+aiosqlite:///" + db_path
-SYNC_DB_URI = "sqlite:///" + db_path
-
-
 def _get(name: str, default: str = "") -> str:
     return os.getenv(name, default)
 
@@ -50,6 +40,90 @@ def _int(name: str, default: int = 0) -> int:
     if raw is None or raw.strip() == "":
         return default
     return int(raw)
+
+
+# ==================== 数据库：生产 PostgreSQL / 开发 SQLite ====================
+# 生产入口就是 .env 里的 MISSION_DB_URL（与 LOGTO_DB_URL 同风格），支持
+# postgres:// 与 postgresql:// 两种 scheme。DB_URL 是兼容别名；
+# POSTGRES_* 分项仅在两者都为空时作为 fallback；MISSION_DB_PATH 仅用于 SQLite。
+MISSION_DB_URL = _get("MISSION_DB_URL", "").strip()
+DB_URL = _get("DB_URL", "").strip()
+DB_DRIVER = _get("DB_DRIVER", "sqlite").strip().lower()
+# 仅 Alembic 迁移使用的覆盖入口（测试可把迁移指到临时库），不参与运行时引擎创建。
+ALEMBIC_DB_URL = _get("ALEMBIC_DB_URL", "").strip()
+DB_ECHO = _bool("DB_ECHO", False)
+
+_db_path_raw = _get("MISSION_DB_PATH")
+if _db_path_raw and not Path(_db_path_raw).is_absolute():
+    # 相对路径一律相对 backend/ 解析，而不是随启动目录漂移。
+    _db_path_raw = str((backend_dir / _db_path_raw).resolve())
+db_path = _db_path_raw or str(backend_dir / "mission.db")
+
+POSTGRES_HOST = _get("POSTGRES_HOST", "127.0.0.1")
+POSTGRES_PORT = _int("POSTGRES_PORT", 5432)
+POSTGRES_USER = _get("POSTGRES_USER", "mission")
+POSTGRES_PASSWORD = _get("POSTGRES_PASSWORD", "")
+POSTGRES_DB = _get("POSTGRES_DB", "mission")
+
+
+def _to_async_url(url: str) -> str:
+    """把通用/同步 URL 归一到项目使用的异步 driver。
+
+    postgres:// 是 libpq 别名，SQLAlchemy 2.x 不认识，必须换成 postgresql://。
+    """
+    if not url:
+        return url
+    scheme, sep, rest = url.partition("://")
+    if not sep:
+        return url
+    base, _, driver = scheme.partition("+")
+    if base == "postgres":
+        base = "postgresql"
+    if base == "sqlite":
+        return f"sqlite+aiosqlite://{rest}" if not driver else url
+    if base == "postgresql":
+        # psycopg3 的 SQLAlchemy dialect 同时支持 sync/async，统一收敛到 psycopg。
+        if driver in ("", "psycopg2", "psycopg"):
+            return f"postgresql+psycopg://{rest}"
+        return f"{base}+{driver}://{rest}"  # asyncpg 等已是异步 driver
+    return url
+
+
+def _to_sync_url(url: str) -> str:
+    """同步入口（备份/工具）使用；psycopg3 同一 dialect 同时支持 sync/async。"""
+    if url.startswith("sqlite+aiosqlite://"):
+        return "sqlite://" + url[len("sqlite+aiosqlite://"):]
+    if url.startswith("postgresql+asyncpg://"):
+        return "postgresql+psycopg://" + url[len("postgresql+asyncpg://"):]
+    return url
+
+
+def _resolve_db_uri() -> str:
+    # 生产 .env 已配置 MISSION_DB_URL，优先于一切分项/别名。
+    if MISSION_DB_URL:
+        return _to_async_url(MISSION_DB_URL)
+    if DB_URL:
+        return _to_async_url(DB_URL)
+    if DB_DRIVER == "sqlite":
+        return "sqlite+aiosqlite:///" + db_path
+    if DB_DRIVER in ("postgresql", "postgres", "pg"):
+        from urllib.parse import quote_plus
+        return (
+            f"postgresql+psycopg://{quote_plus(POSTGRES_USER)}:{quote_plus(POSTGRES_PASSWORD)}"
+            f"@{POSTGRES_HOST}:{POSTGRES_PORT}/{POSTGRES_DB}"
+        )
+    raise RuntimeError(f"不支持的 DB_DRIVER={DB_DRIVER!r}；可选 sqlite / postgresql")
+
+
+DB_URI = _resolve_db_uri()
+SYNC_DB_URI = _to_sync_url(DB_URI)
+DB_DIALECT = DB_URI.split(":", 1)[0].split("+", 1)[0]
+
+
+def mask_url(url: str) -> str:
+    """日志脱敏：postgresql+psycopg://user:secret@host/db → ...:***@host/db。"""
+    import re
+    return re.sub(r"(?<=:)[^:@/]+(?=@)", "***", url)
 
 
 # ==================== 日志 ====================

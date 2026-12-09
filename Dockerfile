@@ -22,8 +22,8 @@ COPY backend/pyproject.toml /app/pyproject.toml
 # 2) 装依赖：优先用 uv（快 10 倍以上），没有则回落到 pip
 RUN pip install --no-cache-dir --upgrade pip \
     && (pip install --no-cache-dir uv \
-        && uv pip install --system -r /app/pyproject.toml \
-        || pip install --no-cache-dir /app/pyproject.toml)
+        && uv pip install --system --extra v2 -r /app/pyproject.toml \
+        || pip install --no-cache-dir "/app/pyproject.toml[v2]")
 
 # 3) 再拷源码，放最后保证前面层的缓存不被频繁击穿
 COPY backend /app/backend
