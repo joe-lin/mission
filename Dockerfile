@@ -28,9 +28,7 @@ COPY backend/pyproject.toml /app/pyproject.toml
 # v2 = FastAPI 运行时 + PG 驱动；rag = LLM 后端（agent/llm/factory.py 依赖 praison/langchain）。
 # 两者都要装：生产聊天走 praison，缺 rag 会在 LLMService._load_invoker 抛 AgentRunError。
 RUN pip install --no-cache-dir --upgrade pip \
-    && (pip install --no-cache-dir uv \
-        && uv pip install --system --extra v2 --extra rag -r /app/pyproject.toml \
-        || pip install --no-cache-dir "/app/pyproject.toml[v2,rag]")
+    && pip install --no-cache-dir "/app/pyproject.toml[v2,rag]"
 
 # 3) 再拷源码，放最后保证前面层的缓存不被频繁击穿
 COPY --chown=appuser:appgroup backend /app/backend
