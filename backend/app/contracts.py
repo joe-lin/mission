@@ -54,6 +54,8 @@ def set_permission_provider(provider: PermissionProvider | None) -> None:
 
 def get_permission_provider() -> PermissionProvider:
     if _permission_provider is None:
-        from agent.runtime import guard
-        return guard
+        # 原指向 agent.runtime.guard，但该模块已删除（B10 契约漂移），
+        # 工具调用会抛 ImportError。默认改用 manifest 级权限 provider。
+        from app.services.permission_provider import provider
+        return provider
     return _permission_provider
