@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import contextvars
 import json
+import uuid
 from typing import Any
 
 from app.core.logging import get_logger
@@ -72,8 +73,11 @@ def remember(
     if len(text) > 2000:
         text = text[:2000]
 
+    # MemoryEntry.id 要求 min_length=1；模型调用 memory_write 时 id 是可选的，
+    # 未传时生成稳定唯一 id，否则落库会被 pydantic 拒绝（prompt 里模型往往不传 id）。
+    entry_id = str(id or "").strip() or f"mem-{uuid.uuid4().hex[:12]}"
     entry = {
-        "id": str(id or "").strip(),
+        "id": entry_id,
         "layer": layer,
         "text": text,
         "tags": [str(t) for t in (tags or [])][:8],
