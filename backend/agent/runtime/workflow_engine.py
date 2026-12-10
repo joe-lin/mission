@@ -72,7 +72,7 @@ class WorkflowEngine:
         state = WorkflowRunState(
             run_id=run_id, workflow_id=workflow_id, event_id=event_id,
             session_id=session_id, workflow_version=definition.version,
-            mode=mode, trace_id=request_id,
+            mode=mode, trace_id=request_id, inputs=dict(inputs or {}),
             node_states=[{"node_id": n.id, "status": "pending"} for n in definition.nodes],
             events=[{"at": _now(), "event": "run_started", "run_id": run_id}],
             history=[{
@@ -143,7 +143,11 @@ class WorkflowEngine:
         if state.status == "failed":
             state.transition("running", reason="rerun", actor_ref=actor_ref, request_id=request_id)
             state.events.append({"at": _now(), "event": "run_rerun", "trace_id": state.trace_id})
-        inputs = dict(inputs or {})
+        # 初始 inputs（symbol/日期等）持久化在 state 上，worker 分次推进时复用；
+        # 调用方显式传入的同名键优先（审批续跑/重跑可覆盖）。
+        merged_inputs = dict(getattr(state, "inputs", {}) or {})
+        merged_inputs.update(dict(inputs or {}))
+        inputs = merged_inputs
         status_by_id = {s.node_id: s.status for s in state.node_states}
         outputs = {s.node_id: s.output for s in state.node_states if s.output}
         # 人工闸门/失败后恢复时，已完成节点的输出已落库但不会再次执行，
@@ -458,7 +462,12 @@ async def _real_agent_handler(inputs: dict, meta: dict) -> tuple[str, str]:
     event_id = str(ctx.get("event_id") or "")
     live = mode == "live"
     if live and not event_id:
-        return "", "live 模式必须指定 event_id"
+        # 聊天/CLI 启动的工作流没有事件来源；用 run_id 派生稳定 event_id，
+        # 让 agent 节点能在 live 模式运行（runner 用它做幂等与审计关联）。
+        run_id = str(ctx.get("run_id") or "")
+        if not run_id:
+            return "", "live 模式必须指定 event_id 或 run_id"
+        event_id = f"wf-{run_id}"[:64]
 
     agent_id = str(meta.get("agent_id") or meta.get("ref") or "")
     persona = ""

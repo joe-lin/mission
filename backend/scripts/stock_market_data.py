@@ -88,6 +88,13 @@ def main() -> None:
     except json.JSONDecodeError:
         payload = {}
     symbol = str(payload.get("symbol") or payload.get("input") or payload.get("ticker") or "").strip()
+    if not symbol:
+        # 兜底：从需求文本里提取 A 股代码（老 run 无 inputs 快照 / 工具未传 symbol 时）。
+        import re
+        text = str(payload.get("request") or payload.get("input") or "")
+        m = re.search(r"\b(\d{6})\b", text)
+        if m:
+            symbol = m.group(1)
     aspect = str(payload.get("aspect") or "market").strip().lower()
     end = str(payload.get("end_date") or "").strip()
     start = str(payload.get("start_date") or "").strip()

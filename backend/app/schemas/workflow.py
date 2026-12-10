@@ -175,6 +175,8 @@ class WorkflowRunState(BaseModel):
     approval_ref: str = ""
     execution_approval_ref: str = ""
     trace_id: str = ""  # 阶段 3：request_id/trace 贯通到 run 快照
+    # 启动参数快照：worker 分次推进 / 审批续跑时复用，避免 symbol 等初始输入丢失。
+    inputs: dict[str, Any] = Field(default_factory=dict)
     node_states: list[WorkflowNodeState] = Field(default_factory=list)
     events: list[dict[str, Any]] = Field(default_factory=list)
     approved: list[str] = Field(default_factory=list)

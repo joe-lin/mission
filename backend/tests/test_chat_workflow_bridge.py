@@ -85,3 +85,66 @@ async def test_dispatch_workflow_advance_terminal_posts_card(db_session):
     rows = await audit_repo.list_group_chat_history(db_session, "g-term")
     cards = [audit_repo.chat_message_payload(r).get("workflow_card") for r in rows]
     assert any(c and c["run_id"] == run_id and c["status"] == "succeeded" for c in cards)
+
+
+@pytest.mark.asyncio
+async def test_live_agent_node_without_event_id_uses_run_id(db_session, monkeypatch):
+    from agent.runtime import workflow_engine
+
+    captured = {}
+
+    async def fake_run(self, session, spec):
+        captured["event_id"] = spec.event_id
+        from agent.runtime.contracts import RunOutcome, RunStatus
+        return RunOutcome(
+            run_id=spec.run_id, event_id=spec.event_id, mode=spec.mode.value,
+            status=RunStatus.COMPLETED.value, agent_name=spec.agent_name,
+            model="test-model", answer="ok",
+        )
+
+    from agent.runtime.runner import runner as runner_instance
+    monkeypatch.setattr(type(runner_instance), "run", fake_run)
+    out, error = await workflow_engine._real_agent_handler(
+        {"input": "hi"},
+        {"_ctx": {
+            "session": db_session, "mode": "live", "run_id": "run-from-chat",
+            "event_id": "", "actor_ref": "tester", "request_id": "req-1",
+        }},
+    )
+    assert error == ""
+    assert out == "ok"
+    assert captured["event_id"] == "wf-run-from-chat"
+
+
+@pytest.mark.asyncio
+async def test_run_reuses_persisted_inputs(db_session, monkeypatch):
+    """worker 分次推进时 symbol 等初始参数不能丢（截图反馈的回归）。"""
+    from app.api.v1.workflow import _resolve_definition
+    from agent.runtime import workflow_engine
+
+    definition = await _resolve_definition(db_session, "stock-investment")
+    state = await workflow_engine.engine.start(
+        db_session, definition, "stock-investment",
+        inputs={"request": "分析洋河", "symbol": "002304"}, mode="dry_run",
+    )
+    assert state.inputs["symbol"] == "002304"
+
+    seen = {}
+
+    async def fake_handler(inputs, meta):
+        seen.update(inputs)
+        return "ok", ""
+
+    monkeypatch.setitem(workflow_engine.engine._handlers, "script", fake_handler)
+    await workflow_engine.engine.run(
+        db_session, definition, state, workflow_id="stock-investment",
+        inputs={"request": "分析洋河"},  # worker advance 传的 input 不含 symbol
+    )
+    assert seen.get("symbol") == "002304"
+
+
+def test_symbol_fallback_from_agent_reply():
+    from app.services.agent_chat_service import _extract_symbol_fallback
+    assert _extract_symbol_fallback("我把洋河股份 002304 交给分析流程") == "002304"
+    assert _extract_symbol_fallback("洋河股份值得投资吗") == ""
+    assert _extract_symbol_fallback("代码 600519.SH") == "600519"

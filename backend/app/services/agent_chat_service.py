@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import re
 import time
 
 from agent.runtime import chat_agent
@@ -21,6 +22,12 @@ _STOCK_DATA_TTL_S = 45
 def _now() -> str:
     from datetime import datetime, timezone
     return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _extract_symbol_fallback(text: str) -> str:
+    """从 Agent 回复里提取 6 位 A 股代码，补工具漏填的 symbol。"""
+    m = re.search(r"\b(\d{6})\b", str(text or ""))
+    return m.group(1) if m else ""
 
 
 def _window(body: AgentChatIn) -> list[dict]:
@@ -177,13 +184,16 @@ async def chat(
     workflow_starts = usage.get("workflow_starts") or []
     if workflow_starts and str(body.mode or "") == "live":
         from app.services import workflow_chat_service
+        # 兜底：LLM 常在回复里写出股票代码却漏填工具的 symbol 参数；
+        # 从 Agent 回复中提取一次 6 位 A 股代码补齐（仅当工具未填时）。
+        symbol_fallback = _extract_symbol_fallback(reply)
         for raw in workflow_starts:
             try:
                 await workflow_chat_service.launch(
                     session,
                     workflow_id=str(raw.get("workflow_id") or ""),
                     request=str(raw.get("request") or ""),
-                    symbol=str(raw.get("symbol") or ""),
+                    symbol=str(raw.get("symbol") or "") or symbol_fallback,
                     group_id=str(raw.get("group_id") or body.group_id or ""),
                     actor_ref=actor_ref, request_id=request_id,
                 )
