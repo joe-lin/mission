@@ -1,0 +1,142 @@
+"""股票投资工作流 · 行情/基本面数据 script 节点。
+
+由 workflow_engine 以 `sys.executable <script_path>` 执行，stdin 为 inputs JSON：
+  {"symbol": "600519", "start_date": "2026-09-01", "end_date": "2026-12-01", "aspect": "market"}
+stdout 为节点输出（下游 agent 作为材料消费）。
+
+aspect:
+  - market        : OHLCV 行情（末 30 根 + 区间统计）
+  - fundamentals  : 个股基本面（市值/PE/PB + 财务摘要）
+  - news          : 个股新闻 + 关键词情感（stock_news_em）
+  - all           : 三者拼接
+
+安全：akshare 未安装或取数失败时输出明确提示文本，不抛异常（不阻断工作流）。
+"""
+from __future__ import annotations
+
+import json
+import sys
+from datetime import date, timedelta
+from pathlib import Path
+
+# 允许 script 直接执行时 import agent.tools（backend 根在 sys.path）
+_BACKEND = Path(__file__).resolve().parents[1]
+if str(_BACKEND) not in sys.path:
+    sys.path.insert(0, str(_BACKEND))
+if str(_BACKEND / "agent") not in sys.path:
+    sys.path.insert(0, str(_BACKEND / "agent"))
+
+
+def _default_dates() -> tuple[str, str]:
+    end = date.today()
+    start = end - timedelta(days=120)
+    return start.isoformat(), end.isoformat()
+
+
+def _fmt_market(df, symbol: str, start: str, end: str) -> str:
+    try:
+        tail = df.tail(30)
+        lines = [f"【行情 {symbol} · {start}~{end} · 前复权 · 最近{len(tail)}根日线】"]
+        lines.append("日期        开盘    最高    最低    收盘    成交量")
+        for idx, row in tail.iterrows():
+            lines.append(
+                f"{str(idx)[:10]}  {row.get('open', 0):>7.2f} {row.get('high', 0):>7.2f} "
+                f"{row.get('low', 0):>7.2f} {row.get('close', 0):>7.2f} {int(row.get('volume', 0)):>12,}"
+            )
+        close = df["close"]
+        if len(close) >= 2:
+            first, last = float(close.iloc[0]), float(close.iloc[-1])
+            change = (last - first) / first * 100 if first else 0.0
+            lines.append(
+                f"区间统计：起 {first:.2f} → 末 {last:.2f}，涨跌 {change:+.2f}%；"
+                f"最高 {float(close.max()):.2f}，最低 {float(close.min()):.2f}"
+            )
+        return "\n".join(lines)
+    except Exception as exc:  # noqa: BLE001
+        return f"【行情 {symbol}】格式化失败：{type(exc).__name__}: {exc}"
+
+
+def _fmt_fundamentals(info: dict[str, str], symbol: str) -> str:
+    if not info:
+        return f"【基本面 {symbol}】AKShare 未返回数据（可能未安装或非 A 股代码）。"
+    lines = [f"【基本面 {symbol} · AKShare】"]
+    for key, val in list(info.items())[:20]:
+        lines.append(f"- {key}: {val}")
+    return "\n".join(lines)
+
+
+_SENTIMENT_LABEL = {"positive": "利好", "negative": "利空", "neutral": "中性"}
+
+
+def _fmt_news(news: list[dict[str, str]], symbol: str) -> str:
+    """把新闻列表渲染成带情感标注的文本，供多空辩论 agent 消费。"""
+    lines = [f"【新闻舆情 {symbol} · AKShare stock_news_em】"]
+    for item in news[:20]:
+        label = _SENTIMENT_LABEL.get(item.get("sentiment", "neutral"), "中性")
+        t = item.get("time", "")
+        lines.append(f"[{label}] {item.get('title', '')}" + (f"（{t}）" if t else ""))
+    pos = sum(1 for n in news if n.get("sentiment") == "positive")
+    neg = sum(1 for n in news if n.get("sentiment") == "negative")
+    neu = len(news) - pos - neg
+    lines.append(f"情感统计：利好 {pos} / 利空 {neg} / 中性 {neu}（基于标题关键词推断，仅供参考）")
+    return "\n".join(lines)
+
+
+def main() -> None:
+    try:
+        payload = json.loads(sys.stdin.read() or "{}")
+    except json.JSONDecodeError:
+        payload = {}
+    symbol = str(payload.get("symbol") or payload.get("input") or payload.get("ticker") or "").strip()
+    aspect = str(payload.get("aspect") or "market").strip().lower()
+    end = str(payload.get("end_date") or "").strip()
+    start = str(payload.get("start_date") or "").strip()
+    if not end or not start:
+        d0, d1 = _default_dates()
+        start = start or d0
+        end = end or d1
+
+    if not symbol:
+        print("【股票数据】缺少 symbol 参数：请在运行参数中填写股票代码（如 600519 / 00700.HK / AAPL.US）。")
+        return
+
+    try:
+        # 用文件路径显式加载：script 节点以独立进程运行，sys.path 注入属于运行时行为，
+        # 显式 spec 加载避免静态解析告警，也不依赖 agent/ 是否在 sys.path。
+        import importlib.util
+
+        _spec = importlib.util.spec_from_file_location(
+            "akshare_loader", _BACKEND / "agent" / "tools" / "akshare_loader.py"
+        )
+        _mod = importlib.util.module_from_spec(_spec)
+        _spec.loader.exec_module(_mod)
+        stock_loader, is_available = _mod.stock_loader, _mod.is_available
+
+        if not is_available():
+            _kind = {"news": "新闻舆情", "fundamentals": "基本面", "market": "行情"}.get(aspect, "股票数据")
+            print(
+                f"【{_kind} {symbol}】AKShare 未安装，无法抓取数据。"
+                "请在生产镜像安装 akshare 后重试；本节点不阻断工作流。"
+            )
+            return
+
+        parts: list[str] = []
+        if aspect in ("market", "all"):
+            data = stock_loader.fetch([symbol], start, end)
+            if symbol in data:
+                parts.append(_fmt_market(data[symbol], symbol, start, end))
+            else:
+                parts.append(f"【行情 {symbol}】AKShare 未返回数据（代码或日期区间可能有误）。")
+        if aspect in ("fundamentals", "all"):
+            parts.append(_fmt_fundamentals(stock_loader.fetch_fundamentals(symbol), symbol))
+        if aspect in ("news", "all"):
+            limit = int(payload.get("news_limit", 5) or 5)
+            parts.append(_fmt_news(stock_loader.fetch_news(symbol, limit=limit), symbol))
+
+        print("\n\n".join(parts) if parts else f"【股票数据 {symbol}】aspect={aspect} 无匹配输出。")
+    except Exception as exc:  # noqa: BLE001 - 永不阻断工作流
+        print(f"【股票数据 {symbol}】抓取异常：{type(exc).__name__}: {exc}")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,108 @@
+"""AKShare 数据源融合测试：loader 归一化 / 脚本降级 / 工作流节点定义。"""
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+BACKEND = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(BACKEND))
+sys.path.insert(0, str(BACKEND / "agent"))
+
+
+def test_normalize_cn_columns():
+    import pandas as pd
+    from tools.akshare_loader import AKShareLoader
+
+    df = pd.DataFrame({
+        "日期": ["2026-12-01", "2026-12-02"],
+        "开盘": ["10", "11"], "最高": ["12", "13"], "最低": ["9", "10"],
+        "收盘": ["11", "12"], "成交量": ["100", "200"], "成交额": ["1100", "2400"],
+    })
+    out = AKShareLoader._normalize(df)
+    assert list(out.columns) == ["open", "high", "low", "close", "volume", "amount"]
+    assert out.index.name == "date_id"
+    assert out.iloc[0]["close"] == 11.0
+    assert out.iloc[1]["volume"] == 200.0
+
+
+def test_symbol_classification():
+    from tools.akshare_loader import _is_a_share, _is_hk, _is_us
+
+    assert _is_a_share("600519") and _is_a_share("sz000572.SH")
+    assert _is_hk("00700.HK")
+    assert _is_us("AAPL.US")
+
+
+def _run_script(script: str, payload: dict) -> str:
+    proc = subprocess.run(
+        [sys.executable, str(BACKEND / "scripts" / script)],
+        input=json.dumps(payload, ensure_ascii=False), text=True,
+        capture_output=True, timeout=30,
+    )
+    assert proc.returncode == 0, proc.stderr
+    return proc.stdout
+
+
+def test_market_script_missing_symbol():
+    out = _run_script("stock_market.py", {})
+    assert "缺少 symbol" in out
+
+
+def test_market_script_degrades_without_akshare():
+    # 当前测试环境未装 akshare：应输出提示而非崩溃
+    out = _run_script("stock_market.py", {"symbol": "600519"})
+    assert "600519" in out
+    assert ("AKShare 未安装" in out) or ("行情" in out) or ("格式化" in out)
+
+
+def test_fundamentals_script_runs():
+    out = _run_script("stock_fundamentals.py", {"symbol": "600519"})
+    assert "600519" in out
+
+
+def test_workflow_definition_has_akshare_nodes():
+    from app.workflows.stock_investment.workflow import stock_investment_workflow
+
+    wf = stock_investment_workflow()
+    nodes = {n.id: n for n in wf.nodes}
+    assert nodes["market-data"].script_path == "scripts/stock_market.py"
+    assert nodes["fundamentals-data"].script_path == "scripts/stock_fundamentals.py"
+    assert nodes["news-data"].script_path == "scripts/stock_news.py"
+    assert nodes["run-params"].meta["form_fields"][0]["key"] == "symbol"
+    assert nodes["bull"].depends_on == ["market-data", "social-data", "news-data", "fundamentals-data"]
+    # 校验定义合法性（depends_on/边端点）
+    assert len(wf.edges) >= len(wf.nodes)
+
+
+def test_sentiment_inference():
+    """uniStock test.py 的关键词情感推断已移植。"""
+    from tools.akshare_loader import infer_sentiment
+
+    assert infer_sentiment("公司业绩超预期，股价大涨创新高") == "positive"
+    assert infer_sentiment("监管处罚，业绩亏损面临退市风险") == "negative"
+    assert infer_sentiment("公司发布季度报告") == "neutral"
+
+
+def test_news_script_runs():
+    out = _run_script("stock_news.py", {"symbol": "600519"})
+    assert "600519" in out
+    assert ("新闻" in out) or ("AKShare" in out)
+
+
+def test_fetch_news_degrades_without_akshare(monkeypatch):
+    from tools import akshare_loader
+
+    monkeypatch.setattr(akshare_loader, "is_available", lambda: False)
+    result = akshare_loader.stock_loader.fetch_news("600519")
+    assert len(result) == 1
+    assert result[0]["sentiment"] == "neutral"
+    assert "暂无最新新闻" in result[0]["title"]
+
+
+def test_workflow_script_path_validation():
+    from app.schemas.workflow import WorkflowNode
+
+    with pytest.raises(ValueError):
+        WorkflowNode(id="x", kind="script", script_path="../evil.py")

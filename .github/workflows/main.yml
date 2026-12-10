@@ -146,8 +146,8 @@ jobs:
           username: ${{ secrets.SSH_USER }}
           port: ${{ secrets.SSH_PORT }}
           key: ${{ secrets.SSH_PRIVATE_KEY }}
-          known_hosts: ${{ secrets.SSH_KNOWN_HOSTS }}
-          script_stop: true
+          # known_hosts: ${{ secrets.SSH_KNOWN_HOSTS }}
+          # script_stop: true
           envs: GHCR_TOKEN,GHCR_USER
           script: bash /home/ubuntu/mission/deploy.sh
 

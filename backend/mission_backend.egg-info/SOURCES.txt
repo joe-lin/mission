@@ -4,3 +4,13 @@ mission_backend.egg-info/SOURCES.txt
 mission_backend.egg-info/dependency_links.txt
 mission_backend.egg-info/requires.txt
 mission_backend.egg-info/top_level.txt
+tests/test_auth_bff.py
+tests/test_db_config.py
+tests/test_event_centric.py
+tests/test_log_monitor_approval.py
+tests/test_log_monitor_e2e.py
+tests/test_log_monitor_p0.py
+tests/test_log_monitor_p2.py
+tests/test_logwatch.py
+tests/test_schema.py
+tests/test_zz_autoloop_kernel.py

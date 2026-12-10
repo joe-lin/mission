@@ -57,6 +57,13 @@ rag = [
   "streamlit==1.57.0",
   "requests==2.34.2",
 ]
+# ── 股票行情数据源（stock-investment 工作流 script 节点用，可选重依赖）──
+# AKShare 免费无 token，覆盖 A股/港股/美股行情与基本面；迭代快，用下限约束。
+# 未安装时 akshare_loader 优雅降级（lazy import），不阻断工作流。
+market = [
+  "akshare>=1.14,<2",
+  "pandas>=2.0,<3",
+]
 
 # 9.5 ② 精确版本：23 项依赖已全部与 agentenv 实测对齐（唯一事实源），按 v2 / rag 两组拆分。
 #   - requires-python 由 >=3.10 收紧到 >=3.12（agentenv 实测 3.12.7）。
