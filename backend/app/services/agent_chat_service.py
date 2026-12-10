@@ -243,6 +243,31 @@ async def chat(
     )
 
 
+async def get_history(session, group_id: str, *, limit: int = 500):
+    """从 audit_log 读回主聊天/群聊历史（零新增表，事实源=写入侧审计行）。"""
+    from app.repositories import audit_repo
+    from app.schemas.agent_catalog import AgentChatHistoryOut, AgentChatMessageOut
+
+    gid = str(group_id or "ungrouped")
+    size = max(1, min(int(limit or 500), 1000))
+    rows = await audit_repo.list_group_chat_history(session, gid, limit=size)
+    messages: list[AgentChatMessageOut] = []
+    for row in rows:
+        raw = audit_repo.chat_message_payload(row)
+        role = str(raw.get("role") or "user")
+        is_user = role == "user"
+        messages.append(AgentChatMessageOut(
+            role="user" if is_user else "assistant",
+            text=str(raw.get("text") or ""),
+            at=str(raw.get("at") or row.occurred_at or ""),
+            agent_id="" if is_user else str(raw.get("agent_id") or ""),
+            agent_name="" if is_user else str(raw.get("agent_name") or role),
+            image=str(raw.get("image") or "") if is_user else None,
+            file=raw.get("file") if is_user else None,
+        ))
+    return AgentChatHistoryOut(group_id=gid, messages=messages, total=len(messages))
+
+
 async def agent_catalog_prompt(session, agent_id: str) -> tuple[str, str]:
     """复用目录 service 的解析（延迟导入避免循环依赖）。"""
     from app.services.agent_catalog_service import resolve_agent_prompt

@@ -125,3 +125,20 @@ class AgentChatOut(BaseModel):
     agent_id: str = ""
     agent_name: str = ""
     token_usage: dict = Field(default_factory=dict)
+
+
+class AgentChatMessageOut(BaseModel):
+    """审计行还原出的单条聊天消息；role 归一便于前端复用渲染。"""
+    role: Literal["user", "assistant"]
+    text: str = ""
+    at: str = ""
+    agent_id: str = ""
+    agent_name: str = ""        # assistant 侧显示名（user 侧为空）
+    image: Optional[str] = None
+    file: Optional[dict] = None
+
+
+class AgentChatHistoryOut(BaseModel):
+    group_id: str
+    messages: list[AgentChatMessageOut] = Field(default_factory=list)
+    total: int = 0

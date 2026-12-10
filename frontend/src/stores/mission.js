@@ -290,7 +290,34 @@ export const useMissionStore = defineStore('mission', {
       try { this.groupSessions = await MissionRepository.listGroupSessions() }
       catch (e) { this.groupSpeakingName = '' }
     },
-    async switchGroup(id) { this.currentGroupId = id },
+    async loadChatHistory(groupId = 'ungrouped') {
+      const gid = groupId || 'ungrouped'
+      try {
+        const out = await MissionRepository.getAgentChatHistory(gid)
+        const messages = Array.isArray(out?.messages) ? out.messages : []
+        const normalized = messages.map(m => ({
+          role: m.role === 'user' ? 'user' : 'assistant',
+          text: m.text || '',
+          at: m.at || '',
+          agent_id: m.agent_id || '',
+          agent_name: m.agent_name || '',
+          name: m.agent_name || '',
+          ...(m.image ? { image: m.image } : {}),
+          ...(m.file ? { file: m.file } : {}),
+        }))
+        const g = this.groupSessions.find(x => x.id === gid)
+        if (g) g.messages = normalized
+        else this.chatMessages = normalized
+        return normalized
+      } catch (e) {
+        this.chatError = e.message || '加载聊天历史失败'
+        return []
+      }
+    },
+    async switchGroup(id) {
+      this.currentGroupId = id
+      await this.loadChatHistory(id)
+    },
     async addGroupMembers(members) {
       const g = this.currentGroup
       if (g) g.members = [...(g.members || []), ...members]

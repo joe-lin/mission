@@ -5,7 +5,7 @@
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agent.runtime import tool_registry
@@ -119,6 +119,17 @@ async def delete_team(
 
 
 # ── 群聊 @agent 问答 ────────────────────────────────────────────────────────
+
+@router.get("/chat/history")
+async def agent_chat_history(
+    group_id: str = "ungrouped",
+    limit: int = Query(500, ge=1, le=1000),
+    session: AsyncSession = Depends(get_session),
+):
+    """读回主聊天/群聊历史（事实源=audit_log 的 group_chat_turn）。"""
+    out = await agent_chat_service.get_history(session, group_id, limit=limit)
+    return success(out.model_dump())
+
 
 @router.post("/chat")
 async def agent_chat(

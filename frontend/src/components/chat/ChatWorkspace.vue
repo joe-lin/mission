@@ -35,6 +35,7 @@ const currentSessionName = computed(() => (
 
 onMounted(() => {
   if (!store.aiSessions.length) store.loadChatSessions()
+  store.loadChatHistory('ungrouped')
 })
 
 function focusInput() {
