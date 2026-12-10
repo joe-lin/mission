@@ -25,7 +25,8 @@ describe('工作流画布', () => {
     })
     await flushPromises()
 
-    expect(w.find('.wf-viewport').attributes('style')).toContain('translate(20px, 84px)')
+    // fit 顶部预留 90px（工具栏+运行条），避免首排节点被浮层遮挡
+    expect(w.find('.wf-viewport').attributes('style')).toContain('translate(20px, 90px)')
     w.unmount()
   })
 
@@ -506,7 +507,7 @@ describe('工作流实例节点审批', () => {
     await flushPromises()
 
     expect(rerun).toHaveBeenCalledWith(
-      'default-five-step', 'run-1', 'n1', { only_node: true }
+      'default-five-step', 'run-1', 'n1', { only_node: true, background: true }
     )
     w.unmount()
   })
