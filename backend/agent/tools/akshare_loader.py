@@ -12,12 +12,21 @@
 from __future__ import annotations
 
 import logging
+import re
 import threading
 from typing import Any
 
 logger = logging.getLogger(__name__)
 
 _FINANCE_TIMEOUT_S = 15.0  # 新浪财务摘要常读超时；超过即用已有数据降级，避免拖垮整个 workflow 节点
+
+# 常见中文名→代码兜底：AKShare 代码名称接口偶发超时/列名变化时仍能解析。
+_NAME_ALIAS = {
+    "洋河股份": "002304", "贵州茅台": "600519", "五粮液": "000858",
+    "泸州老窖": "000568", "山西汾酒": "600809", "宁德时代": "300750",
+    "比亚迪": "002594", "招商银行": "600036", "中国平安": "601318",
+    "万科A": "000002", "美的集团": "000333", "格力电器": "000651",
+}
 
 
 def _call_with_timeout(fn, timeout_s: float, label: str, code: str):
@@ -63,11 +72,12 @@ def _is_us(code: str) -> bool:
 
 
 def is_available() -> bool:
-    """akshare 是否已安装（不触发网络）。"""
+    """akshare 是否已安装（不触发网络）；导入失败时打印根因便于定位镜像缺依赖。"""
     try:
         import akshare  # noqa: F401
         return True
-    except ImportError:
+    except Exception as exc:  # noqa: BLE001 - 传递依赖缺失/版本冲突都算不可用
+        logger.warning("akshare 不可用：%s: %s", type(exc).__name__, exc)
         return False
 
 
@@ -102,6 +112,7 @@ class AKShareLoader:
         return result
 
     def _fetch_one(self, ak: Any, code: str, start_date: str, end_date: str, interval: str) -> Any:
+        code = self._resolve_symbol(ak, code)
         if _is_a_share(code):
             return self._fetch_a_share(ak, code, start_date, end_date)
         if _is_hk(code):
@@ -110,6 +121,38 @@ class AKShareLoader:
             return self._fetch_us(ak, code, start_date, end_date)
         # 无后缀默认按 A 股裸代码处理（如 600519 / 000572）
         return self._fetch_a_share(ak, code, start_date, end_date)
+
+    @staticmethod
+    def _resolve_symbol(ak: Any, code: str) -> str:
+        """把中文股票名解析为代码（如 洋河股份→002304）；已是代码则原样返回。"""
+        code = str(code or "").strip()
+        if not code or re.fullmatch(r"\d{6}(?:\.(?:SH|SZ|BJ))?", code, re.I) \
+                or _is_hk(code) or _is_us(code) or "." in code \
+                or code[:2].lower() in ("sh", "sz", "bj"):
+            return code
+        # 本地别名优先（接口慢/失败时仍可解析常见标的）
+        alias = _NAME_ALIAS.get(code)
+        if alias:
+            return alias
+        try:
+            df = ak.stock_info_a_code_name()
+            if df is None or df.empty:
+                return code
+            name_col = next((c for c in df.columns if "name" in str(c).lower() or "名称" in str(c)), None)
+            code_col = next((c for c in df.columns if "code" in str(c).lower() or "代码" in str(c)), None)
+            if not name_col or not code_col:
+                return code
+            # to_dict 保留原始列名（含中文），itertuples 对中文列名会改名导致匹配失败。
+            for row in df.to_dict("records"):
+                if str(row.get(name_col, "")).strip() == code:
+                    resolved = str(row.get(code_col, "")).strip()
+                    if resolved:
+                        logger.info("股票名 %s 解析为代码 %s", code, resolved)
+                        return resolved
+                    break
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("股票名解析失败 %s: %s", code, exc)
+        return code
 
     @staticmethod
     def _date_slice(df: Any, start_date: str, end_date: str) -> Any:
@@ -179,7 +222,7 @@ class AKShareLoader:
             return {}
         import akshare as ak
 
-        symbol = str(code or "").strip().split(".")[0]
+        symbol = self._resolve_symbol(ak, str(code or "").strip()).split(".")[0]
         out: dict[str, str] = {}
         # 东财个股信息（公司名/行业/市值/PE/PB 等）
         info = _call_with_timeout(
@@ -215,7 +258,7 @@ class AKShareLoader:
             return fallback
         import akshare as ak
 
-        symbol = str(code or "").strip().split(".")[0]
+        symbol = self._resolve_symbol(ak, str(code or "").strip()).split(".")[0]
         try:
             try:
                 import pandas as pd

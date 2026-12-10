@@ -108,6 +108,43 @@ def test_workflow_script_path_validation():
         WorkflowNode(id="x", kind="script", script_path="../evil.py")
 
 
+def test_resolve_chinese_stock_name():
+    """不依赖 pandas：用轻量假对象覆盖真名解析，防止 re/列名等低级 bug 漏测。"""
+    from tools.akshare_loader import AKShareLoader
+
+    class _FakeDf:
+        columns = ("code", "name")
+
+        def __init__(self):
+            self.empty = False
+
+        def to_dict(self, orient):
+            return [
+                {"code": "002304", "name": "某测试股票"},
+                {"code": "600519", "name": "其他股票"},
+            ]
+
+    class _FakeAk:
+        @staticmethod
+        def stock_info_a_code_name():
+            return _FakeDf()
+
+    # 别名表命中（不依赖 AKShare 接口）
+    assert AKShareLoader._resolve_symbol(_FakeAk, "洋河股份") == "002304"
+    # 接口映射（用不在别名表里的名字）
+    assert AKShareLoader._resolve_symbol(_FakeAk, "某测试股票") == "002304"
+    assert AKShareLoader._resolve_symbol(_FakeAk, "600519") == "600519"
+    assert AKShareLoader._resolve_symbol(_FakeAk, "00700.HK") == "00700.HK"
+    assert AKShareLoader._resolve_symbol(_FakeAk, "") == ""
+
+
+def test_dockerfile_installs_market_extras():
+    """镜像必须装 market，否则工作流产出无效的「AKShare 未安装」结果。"""
+    dockerfile = (Path(__file__).resolve().parents[2] / "Dockerfile").read_text(encoding="utf-8")
+    assert ".[v2,rag,market]" in dockerfile
+    assert "|| echo" not in dockerfile
+
+
 def test_call_with_timeout_degrades():
     import time
     from tools.akshare_loader import _call_with_timeout

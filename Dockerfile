@@ -24,14 +24,12 @@ WORKDIR /app
 # （后者会被当成文件名报 Invalid requirement），故放到 /app/deps/ 下以目录安装。
 COPY backend/pyproject.toml /app/deps/pyproject.toml
 
-# 2) 装依赖：v2 = FastAPI + PG 驱动；rag = LLM 后端（praison/langchain/litellm）；
-# market = AKShare + pandas（stock-investment 工作流抓真实行情）。
-# v2/rag 必装（缺 rag 会在 LLMService._load_invoker 抛 AgentRunError）；
-# market 用 || true 兜底：AKShare 偶发源站问题不该阻断整镜像构建，未装时数据源优雅降级。
+# 2) 装依赖：v2 = FastAPI + PG 驱动；rag = LLM 后端；market = AKShare + pandas。
+# 三组一次性安装，避免二次 pip 的依赖回退把已装的 pandas/akshare 卸掉；
+# market 必装：降级提示对用户无价值（工作流会产出"AKShare 未安装"的无效结果）。
 RUN pip install --no-cache-dir --upgrade pip \
     && cd /app/deps \
-    && pip install --no-cache-dir ".[v2,rag]" \
-    && (pip install --no-cache-dir ".[market]" || echo "WARN: market extras 安装失败，行情节点将降级为提示文本")
+    && pip install --no-cache-dir --retries 5 ".[v2,rag,market]"
 
 # 3) 再拷源码，放最后保证前面层的缓存不被频繁击穿
 COPY --chown=appuser:appgroup backend /app/backend
