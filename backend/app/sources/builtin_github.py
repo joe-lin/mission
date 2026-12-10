@@ -27,10 +27,13 @@ from app.sources.base import EventSource, NormalizedEvent
 _SAFE_SUBJECT = re.compile(r"^[A-Za-z0-9#._:/@ -]*$")
 _SAFE_TYPE = re.compile(r"^[a-z][a-z0-9_.-]*$")
 _SAFE_LINK = re.compile(r"^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/(issues|pull)/\d+(#[a-z0-9-]+)?$")
-_ACCEPTED_KINDS = {"issues", "pull_request"}
-# 只接「打开 / 关闭 / 重新打开」三类生命周期事件；
+_ACCEPTED_KINDS = {"issues", "pull_request", "issue_comment"}
+# 生命周期事件 + comment 触发。
 # 过滤 status_changed（GitHub 每次状态变更都会附带，噪音大）与 labeled 等中间态。
-_ACCEPTED_ACTIONS = {"opened", "closed", "reopened"}
+_ACCEPTED_ACTIONS = {"opened", "closed", "reopened", "created"}
+# comment 触发前缀：仅 /mission <指令> 才建事件；普通评论忽略。
+_MISSION_COMMAND = re.compile(r"^\s*/mission\s+(.{1,200})$", re.IGNORECASE | re.DOTALL)
+_SAFE_COMMAND = re.compile(r"^[A-Za-z0-9\u4e00-\u9fff\s.,:;!?/_\-—]+$")
 
 
 class UnmappedRepoError(ValueError):
@@ -70,12 +73,32 @@ class GithubSource:
         action = str(body.get("action") or "").lower()
         if action not in _ACCEPTED_ACTIONS:
             return []  # status_changed / labeled / edited 等中间态一律忽略
+
+        # issue_comment：只有 /mission <指令> 才触发，普通评论一律忽略。
+        mission_command = ""
+        if kind == "issue_comment":
+            comment_body = str((body.get("comment") or {}).get("body") or "")
+            m = _MISSION_COMMAND.match(comment_body)
+            if not m:
+                return []
+            command = m.group(1).strip()
+            if not _SAFE_COMMAND.match(command):
+                command = re.sub(r"[^\w\u4e00-\u9fff\s.,:;!?/_\-—]", "", command)[:200]
+            mission_command = command
+
         event_type = f"{kind}.{action}" if action else kind
+        if mission_command:
+            event_type = "issue_comment.mission"
         if not _SAFE_TYPE.match(event_type):
             event_type = re.sub(r"[^a-z0-9_.-]", "-", event_type.lower())
 
         repo = str((body.get("repository") or {}).get("full_name") or "")
-        obj = body.get("issue") if kind == "issues" else body.get("pull_request")
+        if kind == "issue_comment":
+            obj = body.get("issue")
+        elif kind == "issues":
+            obj = body.get("issue")
+        else:
+            obj = body.get("pull_request")
         obj = obj if isinstance(obj, dict) else {}
         number = obj.get("number")
 
@@ -95,6 +118,8 @@ class GithubSource:
             subject = re.sub(r"[^A-Za-z0-9#._:/@ -]", "-", subject)[:120]
 
         raw_link = str(obj.get("html_url") or "")
+        if kind == "issue_comment":
+            raw_link = str((body.get("comment") or {}).get("html_url") or raw_link)
         link = raw_link if _SAFE_LINK.match(raw_link) else ""
 
         # ---- 幂等键：delivery id 优先，回退稳定组合 ----
@@ -138,6 +163,8 @@ class GithubSource:
                 "action": action,
                 "link": link,
                 "closes_issue": closes_issue,  # PR→issue 关联（结构化，非正文）
+                "mission_command": mission_command,  # /mission 指令（结构化，供路由）
+                "is_pr": bool((obj.get("pull_request")) or kind == "pull_request"),
                 "context": context,  # 资料数据，不进 prompt
             },
         )]

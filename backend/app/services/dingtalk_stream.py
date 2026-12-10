@@ -25,8 +25,8 @@ from models import AsyncSessionFactory
 
 logger = logging.getLogger("mission.dingtalk_stream")
 
-# [mission:123] token：审批类消息带上议题号，用户回 allow/deny 即可决策。
-_MISSION_TOKEN = re.compile(r"\[mission:(\d+)\]")
+# [mission:xxx] token：完成通知带上事件号，用户回追问/allow/deny 即可接续。
+_MISSION_TOKEN = re.compile(r"\[mission:([A-Za-z0-9_.:-]+)\]")
 # 去 token 后按整词匹配（兼容中英文，不依赖 \b 对中文的判定）。
 def _decision_of(text: str) -> str:
     clean = _MISSION_TOKEN.sub("", str(text or "")).strip().lower()
@@ -36,6 +36,16 @@ def _decision_of(text: str) -> str:
     if any(w in ("deny", "reject", "拒绝", "否决") for w in words):
         return "rejected"
     return ""
+
+
+# 追问：[mission:N]+追问 <文本>（也兼容 "追问：" / "followup:"）。
+_FOLLOWUP_PREFIX = re.compile(r"^\s*(?:\+|)?(?:追问|followup|follow-up)\s*[:：]?\s*", re.IGNORECASE)
+
+
+def _followup_of(text: str) -> str:
+    """从带 [mission:N] 的入站文本里提取追问正文；非追问返回空串。"""
+    clean = _MISSION_TOKEN.sub("", str(text or "")).strip()
+    return _FOLLOWUP_PREFIX.sub("", clean).strip() if _FOLLOWUP_PREFIX.match(clean) else ""
 
 
 @dataclass
@@ -286,8 +296,11 @@ class DingtalkStreamClient:
         if ask_match:
             return await self._answer_ask(ask_match.group(1), event.text, request_id)
         token = _MISSION_TOKEN.search(event.text)
+        followup = _followup_of(event.text)
+        if token and followup:
+            return await self._followup(token.group(1), followup, event, request_id)
         if token and _decision_of(event.text):
-            return await self._decide_gate(int(token.group(1)), event.text, request_id)
+            return await self._decide_gate(token.group(1), event.text, request_id)
         if str(getattr(settings, "dingtalk_stream_mode", "chat")) == "inbox":
             return await self._route_inbox(event, request_id)
         return await self._route_chat(event, request_id)
@@ -345,19 +358,75 @@ class DingtalkStreamClient:
             )
         return "收到，已按你的补充要求继续处理。"
 
-    async def _decide_gate(self, event_id: int, text: str, request_id: str) -> str:
+    async def _followup(
+        self, event_no: str, question: str, event: InboundEvent, request_id: str,
+    ) -> str:
+        """完成通知后的追问：写入事件聊天并让 Agent 基于事件上下文回答。"""
+        from app.repositories import event_repo
+        from app.schemas.chat import ChatTurnIn
+        from app.services import chat_service
+
+        actor_ref = "dingtalk-stream"
+        event_id = str(event_no or "")
+        async with AsyncSessionFactory() as session:
+            row = await event_repo.get_event(session, event_id)
+            # [mission:N] 的 N 可能是裸数字，事件键常带前缀；按包含关系兜底定位。
+            if row is None and event_id.isdigit():
+                from sqlalchemy import select
+                from models import Event
+                candidates = (await session.execute(
+                    select(Event).where(Event.event_id.contains(event_id))
+                    .order_by(Event.id.desc()).limit(1)
+                )).scalars().first()
+                row = candidates
+                if row is not None:
+                    event_id = str(row.event_id)
+            if row is None:
+                return f"未找到议题 {event_no}，无法追问。"
+
+            body = ChatTurnIn(
+                text=question, event_id=event_id,
+                session_id=f"dingtalk:{event.chat_id}",
+                mode="live" if settings.agent_live_enabled else "dry_run",
+                actor_ref=actor_ref, request_id=request_id,
+            )
+            out = await chat_service.chat(session, event_id, body)
+            await session.commit()
+        return out.reply or "已记录追问，但 Agent 未返回内容。"
+
+    async def _decide_gate(self, event_id: str, text: str, request_id: str) -> str:
         """钉钉 allow/deny → Gate 决策（服务端签发 actor_ref）。"""
-        from app.core.actor_ref import server_actor_ref
-        from app.services import audit_service
+        from app.repositories import event_action_repo, event_repo
 
         decision = _decision_of(text) or "rejected"
         import hashlib
         actor_ref = "anon-" + hashlib.sha256(request_id.encode()).hexdigest()[:12]
         async with AsyncSessionFactory() as session:
-            await audit_service.decide_gate(
-                session, event_id, decision, actor_ref=actor_ref,
-                reason=f"钉钉指令：{text.strip()}",
+            key = str(event_id)
+            row = await event_repo.get_event(session, key)
+            if row is None:
+                from sqlalchemy import select
+                from models import Event
+                row = (await session.execute(
+                    select(Event).where(Event.event_id.contains(key))
+                    .order_by(Event.id.desc()).limit(1)
+                )).scalars().first()
+            if row is None:
+                return f"未找到议题 {event_id}，无法决策。"
+            key = str(row.event_id)
+            if decision == "approved" and row.status == "waiting":
+                await event_repo.set_status(session, key, "pending", blocked_reason="")
+                from app.services import event_worker
+                event_worker.notify()
+            await event_action_repo.record(
+                session, event_id=key, action="approval_decision",
+                actor_type="human", actor_ref=actor_ref, status="succeeded",
+                detail={
+                    "action_type": "gate", "decision": decision,
+                    "reason": f"钉钉指令：{text.strip()[:300]}",
+                }, request_id=request_id,
             )
+            await session.commit()
         return f"已处理议题 {event_id}：{'批准' if decision == 'approved' else '拒绝'}"
 
     async def _route_chat(self, event: InboundEvent, request_id: str) -> str:

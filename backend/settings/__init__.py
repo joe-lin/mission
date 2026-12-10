@@ -254,6 +254,10 @@ def _event_sources() -> dict:
 event_sources = _event_sources()
 
 
+# GitHub 回写评论用 PAT（repo 权限）；未配置时回写静默跳过，不阻断主流程。
+github_token = _get("GITHUB_TOKEN", "")
+
+
 def _event_routes() -> dict:
     """事件→Agent 分派规则。
 

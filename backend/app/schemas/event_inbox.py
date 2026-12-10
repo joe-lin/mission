@@ -78,6 +78,14 @@ class ApprovalIn(BaseModel):
     reason: str = ""
 
 
+class DiffReviewIn(BaseModel):
+    decision: str = Field(pattern="^(adopt|discard)$")
+    seq: int | None = None       # 指定时间线里的 agent_diff 步骤；缺省取最近一条
+    patch: str = ""              # 不传则从该步骤 detail.diff 读取
+    approver_ref: str = ""
+    reason: str = ""
+
+
 class RuleIn(BaseModel):
     source: str
     types: list[str] = Field(default_factory=list)

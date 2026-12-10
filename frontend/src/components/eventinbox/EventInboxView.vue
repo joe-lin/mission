@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { useMissionStore } from '../../stores/mission'
+import MissionRepository from '../../services/repository'
 import { toUtcIso, formatGeneratedAt } from '../../domain/format.js'
 import StatusBadge from '../common/StatusBadge.vue'
 import AppButton from '../common/AppButton.vue'
@@ -46,6 +47,7 @@ const statusOptions = [
 const actionLabels = {
   ingest: '事件入账', route: '命中分流规则', dispatch: '分派 Agent',
   agent_run: 'Agent 执行', ask: '需澄清', ask_answered: '已回答',
+  agent_diff: '隔离改动 diff', diff_review: 'diff 审查',
   notify: '通知发出', approval_request: '发起审批', approval_decision: '审批决策',
   gate_waiting: '人工门等待', deploy: '上线', verify: '核对',
   status_change: '状态变更', resolve: 'Issue 解决', overdue: '超时提醒',
@@ -126,6 +128,21 @@ async function decide(decision) {
   })
 }
 
+const diffOpen = ref({})
+function toggleDiff(seq) { diffOpen.value = { ...diffOpen.value, [seq]: !diffOpen.value[seq] } }
+function diffStep(step) {
+  const detail = step?.detail || {}
+  return step?.action === 'agent_diff' && String(detail.diff || '')
+}
+async function reviewDiff(step, decision) {
+  const reason = window.prompt('审查备注（可选）：') || ''
+  await MissionRepository.reviewDiff(expandedKey.value, {
+    decision, seq: step.seq, approver_ref: 'user', reason,
+  })
+  store.showToast(decision === 'adopt' ? '已采纳 diff' : '已丢弃 diff', 'info')
+  await store.fetchTimeline(expandedKey.value)
+}
+
 onMounted(() => {
   store.fetchEvents()
   store.fetchCases()
@@ -201,6 +218,17 @@ onMounted(() => {
                   <span class="step-action">{{ actionLabel(step.action) }}</span>
                   <StatusBadge :kind="step.status === 'succeeded' ? 'ok' : step.status === 'failed' ? 'bad' : 'info'" :label="step.status" />
                   <span class="step-detail">{{ stepSummary(step) }}</span>
+                  <div v-if="diffStep(step)" class="diff-block">
+                    <button type="button" class="diff-toggle" @click="toggleDiff(step.seq)">
+                      {{ diffOpen[step.seq] ? '收起 diff' : '查看完整 diff' }}
+                      <small>（{{ (step.detail.diff_stat || '').slice(0, 120) || `${(step.detail.files || []).length} 个文件` }}）</small>
+                    </button>
+                    <pre v-if="diffOpen[step.seq]" class="diff-code">{{ step.detail.diff }}</pre>
+                    <div class="diff-actions">
+                      <button type="button" class="diff-adopt" @click="reviewDiff(step, 'adopt')">采纳到源仓库</button>
+                      <button type="button" class="diff-discard" @click="reviewDiff(step, 'discard')">丢弃</button>
+                    </div>
+                  </div>
                 </li>
               </ol>
               <div class="case-actions">
@@ -332,6 +360,21 @@ onMounted(() => {
 .step-at { flex: 0 0 150px; color: var(--muted); font-size: var(--fs-11); }
 .step-action { flex: 0 0 100px; font-weight: var(--fw-600); }
 .step-detail { flex: 1 1 auto; min-width: 0; color: var(--muted); white-space: pre-wrap; word-break: break-word; }
+.diff-block { width: 100%; margin-top: 6px; }
+.diff-toggle, .diff-adopt, .diff-discard {
+  border: 1px solid var(--chat-line, #e6eaf0); background: #fff; border-radius: 5px;
+  padding: 3px 8px; font-size: 11px; cursor: pointer; color: var(--ink, #1f2937);
+}
+.diff-toggle small { color: var(--muted, #6b7280); margin-left: 4px; }
+.diff-code {
+  max-height: 320px; overflow: auto; margin: 6px 0; padding: 8px;
+  background: #0d1117; color: #c9d1d9; border-radius: 6px;
+  font-family: var(--mono, monospace); font-size: 11px; line-height: 1.5;
+  white-space: pre; word-break: normal;
+}
+.diff-actions { display: flex; gap: 6px; }
+.diff-adopt { color: #15803d; border-color: #86efac; }
+.diff-discard { color: #c53030; border-color: #f2b8b8; }
 .approval-list { list-style: none; margin: 0; padding: 0; }
 .approval-item { display: flex; gap: var(--s2); padding: var(--s2) 0; font-size: var(--fs-12); }
 .approval-actions { display: flex; gap: var(--s2); margin-top: var(--s2); align-items: center; }

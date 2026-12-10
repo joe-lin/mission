@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.responses import success
-from app.schemas.event_inbox import ApprovalIn, CaseMarkIn, RuleIn, StatusChangeIn
+from app.schemas.event_inbox import ApprovalIn, CaseMarkIn, DiffReviewIn, RuleIn, StatusChangeIn
 from dependencies import get_session
 from app.repositories import event_approval_repo, event_route_rule_repo
 from app.services import event_inbox_service
@@ -158,6 +158,32 @@ async def decide_approval(
     )
     await session.commit()
     return success({"id": row.id, "decision": body.decision})
+
+
+@router.post("/{event_key}/diff-review")
+async def review_diff(
+    event_key: str, body: DiffReviewIn,
+    session: AsyncSession = Depends(get_session),
+):
+    """审查 worktree diff：采纳应用到源仓库，或丢弃；结果写入时间线。"""
+    from app.repositories import event_action_repo
+    from app.services import diff_review_service
+
+    patch, source_cwd = body.patch, ""
+    steps = await event_action_repo.timeline(session, event_key, limit=500)
+    diffs = [s for s in steps if s.get("action") == "agent_diff"]
+    if body.seq is not None:
+        diffs = [s for s in diffs if s.get("seq") == body.seq]
+    if diffs and not patch:
+        detail = diffs[-1].get("detail") or {}
+        patch = str(detail.get("diff") or "")
+        source_cwd = str(detail.get("source_cwd") or "")
+    out = await diff_review_service.review(
+        session, event_id=event_key, decision=body.decision, patch=patch,
+        source_cwd=source_cwd, actor_ref=body.approver_ref or "user",
+        reason=body.reason,
+    )
+    return success(out)
 
 
 @router.post("/{event_key}/status")

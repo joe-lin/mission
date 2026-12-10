@@ -29,10 +29,10 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
 from app.api.v1 import (
-    auth, memory, agents, workflow, runtime_ops, timers, sources, agent_adapters, event_inbox, chat,
+    auth, memory, agents, workflow, runtime_ops, timers, sources, agent_adapters, event_inbox, chat, cli,
 )
 from agent.runtime.contracts import AgentRateLimitError, AgentRunError
-from dependencies import get_current_user
+from dependencies import get_current_user, require_agent_token
 from settings import AUTH_ENABLED
 from app.core.errors import AppError
 from app.core.logging import RequestIDMiddleware, build_log_config, get_logger
@@ -123,6 +123,8 @@ app.include_router(timers.router, prefix="/api/v1", dependencies=_auth_deps)
 app.include_router(sources.router, prefix="/api/v1")
 app.include_router(agent_adapters.router, prefix="/api/v1", dependencies=_auth_deps)
 app.include_router(event_inbox.router, prefix="/api/v1", dependencies=_auth_deps)
+# CLI/脚本：只用 X-Agent-Token 鉴权（配置时），不要求浏览器 BFF 会话。
+app.include_router(cli.router, prefix="/api/v1", dependencies=[Depends(require_agent_token)])
 
 
 @app.get("/health")

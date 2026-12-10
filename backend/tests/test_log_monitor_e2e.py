@@ -67,6 +67,15 @@ async def test_log_error_ingest_to_worker_to_outbox(app_client, monkeypatch):
     assert "ingest" in actions and "route" in actions
     assert "dispatch" in actions and "agent_run" in actions
 
+    # 5b. 完成通知：终态后 outbox 入队 notify_delivery（供钉钉/站内推送消费）
+    from app.services import outbox_service
+    async with AsyncSessionFactory() as session:
+        tasks = await outbox_service.list_tasks(session, status="pending")
+    notices = [t for t in tasks if t.get("topic") == "notify_delivery"
+               and t.get("payload", {}).get("event_id") == event_id]
+    assert notices, "事件完成后应入队完成通知"
+    assert notices[0]["payload"]["status"] == "done"
+
     # 6. 清理终态：不占用其它测试的 claim 配额
     async with AsyncSessionFactory() as session:
         await event_repo.set_status(session, event_id, "dropped")
