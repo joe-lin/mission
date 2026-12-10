@@ -30,7 +30,7 @@ _STATUS_TEXT = {
 
 
 def _now() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
 
 
 def _dicts(items) -> list[dict]:
@@ -89,7 +89,8 @@ def build_card(state: WorkflowRunState, *, title: str = "") -> dict:
 
 async def post_card(
     session: AsyncSession, state: WorkflowRunState, *, group_id: str = "",
-    actor_ref: str = "", request_id: str = "", title: str = "", text: str = "",
+    chat_session_id: str = "", actor_ref: str = "", request_id: str = "",
+    title: str = "", text: str = "",
 ) -> dict:
     """把一条工作流卡片写进聊天（复用 group_chat_turn 写入约定）。"""
     gid = str(group_id or state.session_id or "ungrouped")
@@ -97,6 +98,7 @@ async def post_card(
     at = _now()
     after = {
         "at": at, "group_id": gid, "agent_id": "", "agent_name": "Mission",
+        "session_id": str(chat_session_id or ""),
         "role": "assistant", "text": text or card["summary"],
         "workflow_card": card,
     }
@@ -117,8 +119,8 @@ async def post_card(
 
 async def launch(
     session: AsyncSession, *, workflow_id: str, request: str, symbol: str = "",
-    group_id: str = "", actor_ref: str = "", request_id: str = "",
-    mode: str = "live",
+    group_id: str = "", chat_session_id: str = "", actor_ref: str = "",
+    request_id: str = "", mode: str = "live",
 ) -> dict:
     """从聊天启动工作流：登记 run + outbox，写启动卡片，唤醒 worker。"""
     from app.api.v1.workflow import _resolve_definition
@@ -126,7 +128,10 @@ async def launch(
 
     definition = await _resolve_definition(session, workflow_id, prefer_builtin=True)
     run_id = uuid.uuid4().hex[:16]
-    payload_data = {"request": str(request or "")}
+    payload_data = {
+        "request": str(request or ""),
+        "chat_session_id": str(chat_session_id or ""),
+    }
     if str(symbol or "").strip():
         payload_data["symbol"] = str(symbol).strip()
     state = await engine.start(
@@ -139,13 +144,14 @@ async def launch(
         payload_data={
             "workflow_id": workflow_id, "run_id": run_id, "mode": mode,
             "input": payload_data, "group_id": group_id,
+            "chat_session_id": str(chat_session_id or ""),
         },
         idempotency_key=f"run:{run_id}",
         actor_ref=actor_ref, request_id=request_id,
     )
     await post_card(
-        session, state, group_id=group_id, actor_ref=actor_ref,
-        request_id=request_id, title=definition.name,
+        session, state, group_id=group_id, chat_session_id=chat_session_id,
+        actor_ref=actor_ref, request_id=request_id, title=definition.name,
         text=f"已启动工作流「{definition.name}」，正在执行…",
     )
     event_worker.notify()
@@ -165,6 +171,7 @@ async def advance(
     run_id = str(payload.get("run_id") or "")
     workflow_id = str(payload.get("workflow_id") or "")
     group_id = str(payload.get("group_id") or "")
+    chat_session_id = str(payload.get("chat_session_id") or "")
     if not run_id or not workflow_id:
         return {"skipped": "missing run_id/workflow_id"}
     state = await get_run_state(session, run_id)
@@ -172,6 +179,7 @@ async def advance(
         return {"skipped": "run not found"}
     if state.status in TERMINAL_STATUSES or state.status == "waiting":
         await post_card(session, state, group_id=group_id,
+                        chat_session_id=chat_session_id,
                         actor_ref=actor_ref, request_id=request_id)
         return {"status": state.status, "advanced": False}
     definition = await _resolve_definition(session, workflow_id, prefer_builtin=True)
@@ -180,7 +188,7 @@ async def advance(
         inputs=payload.get("input") or {}, actor_ref=actor_ref, request_id=request_id,
     )
     await post_card(
-        session, state, group_id=group_id, actor_ref=actor_ref,
-        request_id=request_id, title=definition.name,
+        session, state, group_id=group_id, chat_session_id=chat_session_id,
+        actor_ref=actor_ref, request_id=request_id, title=definition.name,
     )
     return {"status": state.status, "advanced": True}

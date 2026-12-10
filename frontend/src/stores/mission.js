@@ -21,6 +21,8 @@ export const useMissionStore = defineStore('mission', {
     error: null,
     // ===== 顶层视图（兼容模块）=====
     topView: 'event-inbox',
+    // 聊天卡片跳工作流实例：{ workflow_id, run_id }，由 WorkflowView 消费后清空
+    workflowDeepLink: null,
     toast: null,
     // ===== Logto 登录态（BFF Cookie 会话）=====
     authUser: null, authReady: false,
@@ -88,6 +90,11 @@ export const useMissionStore = defineStore('mission', {
     setTopView(view) {
       this.topView = view
       if (view === 'event-inbox') this.fetchEvents()
+    },
+    openWorkflowRun(workflowId, runId) {
+      if (!workflowId || !runId) return
+      this.workflowDeepLink = { workflow_id: workflowId, run_id: runId }
+      this.topView = 'workflow'
     },
 
     // ===== 事件主链路 =====
@@ -199,6 +206,8 @@ export const useMissionStore = defineStore('mission', {
       this.currentChatSessionId = id
       const s = this.aiSessions.find(x => x.id === id) || this.chatSessions.find(x => x.id === id)
       this.chatMessages = s ? (s.messages || []) : []
+      // 从审计读回该 session 自己的历史（含其工作流卡片），避免跨 session 串台。
+      if (id) await this.loadChatHistory('ungrouped', id)
     },
     async startAgentChat(agent) {
       const isObj = typeof agent === 'object' && agent !== null
@@ -237,6 +246,7 @@ export const useMissionStore = defineStore('mission', {
       try {
         const out = await MissionRepository.agentChat({
           message: text, agent_id: agentId, window, mode: 'live',
+          session_id: this.currentChatSessionId || '',
           image: image || null, file: file || null, skill: skill || '',
         })
         const reply = out?.reply || ''
@@ -250,7 +260,9 @@ export const useMissionStore = defineStore('mission', {
           session.updatedAt = Date.now()
         }
         if (Array.isArray(out?.workflow_starts) && out.workflow_starts.length) {
-          await this.loadChatHistory(this.currentGroupId || 'ungrouped')
+          await this.loadChatHistory(
+            this.currentGroupId || 'ungrouped', this.currentChatSessionId || ''
+          )
         }
         return { ...(out || {}), reply, agent_id: out?.agent_id || agentId }
       } catch (e) {
@@ -293,10 +305,11 @@ export const useMissionStore = defineStore('mission', {
       try { this.groupSessions = await MissionRepository.listGroupSessions() }
       catch (e) { this.groupSpeakingName = '' }
     },
-    async loadChatHistory(groupId = 'ungrouped') {
+    async loadChatHistory(groupId = 'ungrouped', sessionId = '') {
       const gid = groupId || 'ungrouped'
       try {
-        const out = await MissionRepository.getAgentChatHistory(gid)
+        // 单聊传 sessionId 隔离；群聊不传（按 group 隔离）。
+        const out = await MissionRepository.getAgentChatHistory(gid, 500, sessionId)
         const messages = Array.isArray(out?.messages) ? out.messages : []
         const normalized = messages.map(m => ({
           role: m.role === 'user' ? 'user' : 'assistant',

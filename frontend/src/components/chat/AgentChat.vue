@@ -41,11 +41,20 @@
               <div class="bubble left-bubble" :class="{ 'has-card': !!m.workflow_card }">
                 <div v-if="m.workflow_card" class="wf-card">
                   <div class="wf-card-head">
-                    <strong class="wf-card-title">{{ m.workflow_card.title }}</strong>
+                    <button type="button" class="wf-card-title wf-card-link"
+                            :disabled="!m.workflow_card.workflow_id || !m.workflow_card.run_id"
+                            title="打开工作流实例"
+                            @click="store.openWorkflowRun(m.workflow_card.workflow_id, m.workflow_card.run_id)">
+                      {{ m.workflow_card.title }}
+                    </button>
                     <span class="wf-card-status" :class="'is-' + m.workflow_card.status">{{ cardStatus(m.workflow_card.status) }}</span>
                   </div>
                   <div class="wf-card-summary">{{ m.workflow_card.summary }}</div>
-                  <div v-if="m.workflow_card.run_id" class="wf-card-run mono">{{ m.workflow_card.run_id }}</div>
+                  <button v-if="m.workflow_card.run_id" type="button" class="wf-card-run mono wf-card-link"
+                          title="打开工作流实例"
+                          @click="store.openWorkflowRun(m.workflow_card.workflow_id, m.workflow_card.run_id)">
+                    {{ m.workflow_card.run_id }}
+                  </button>
                   <div v-if="m.workflow_card.status === 'waiting' && m.workflow_card.node_id" class="wf-card-actions">
                     <button type="button" class="wf-card-btn is-approve" :disabled="cardBusy === i" @click="decideCard(i, 'approve')">通过</button>
                     <button type="button" class="wf-card-btn is-reject" :disabled="cardBusy === i" @click="decideCard(i, 'reject')">驳回</button>
@@ -349,12 +358,12 @@ function formatTime(ts) {
   // 后端 _now() 写的是 UTC 无时区字符串（YYYY-MM-DD HH:mm:ss），
   // 直接 new Date 会按浏览器本地时区解析，显示比真实时间差一个时区。
   const raw = String(ts)
-  const iso = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(raw)
+  const iso = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d{1,6})?$/.test(raw)
     ? `${raw.replace(' ', 'T')}Z` : raw
   const d = new Date(iso)
   const p = (n) => String(n).padStart(2, '0')
   if (Number.isNaN(d.getTime())) return raw.slice(0, 16) || ''
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
 }
 
 function formatSize(n) {
@@ -519,7 +528,13 @@ onUnmounted(() => {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
   padding: 9px 12px; background: #f6f8fa; border-bottom: 1px solid var(--chat-line, #e6eaf0);
 }
-.wf-card-title { font-size: 13px; color: var(--ink, #1f2937); }
+.wf-card-title {
+  font-size: 13px; color: var(--ink, #1f2937); font-weight: 700;
+  border: none; background: transparent; padding: 0; text-align: left;
+}
+.wf-card-link { cursor: pointer; }
+.wf-card-link:hover:not(:disabled) { color: var(--chat-brand-strong, #2563eb); text-decoration: underline; }
+.wf-card-link:disabled { cursor: default; opacity: 1; }
 .wf-card-status {
   font-size: 11px; padding: 2px 7px; border-radius: 10px; white-space: nowrap;
   background: #eef2f6; color: #5b6675;
@@ -530,7 +545,8 @@ onUnmounted(() => {
 .wf-card-status.is-failed, .wf-card-status.is-rejected { background: #fdecec; color: #c53030; }
 .wf-card-summary { padding: 10px 12px; font-size: 12px; color: #374151; line-height: 1.5; }
 .wf-card-run {
-  padding: 0 12px 8px; font-size: 10px; color: #9aa4b2;
+  display: block; width: 100%; border: none; background: transparent;
+  text-align: left; padding: 0 12px 8px; font-size: 10px; color: #9aa4b2;
   font-family: var(--mono, monospace); word-break: break-all;
 }
 .wf-card-actions {

@@ -111,6 +111,7 @@ class AgentChatIn(BaseModel):
     window: list[dict] = Field(default_factory=list)   # [{role,text}]，最多后端截断 12 条
     mode: Literal["live", "dry_run"] = "live"
     group_id: str = ""              # 群聊标记；写审计时带上供前端隔离
+    session_id: str = ""            # 单聊会话隔离：不同 ai_session 的消息互不串台
     # 多人同题评判：同一句用户消息 @ 多位角色时置 True，要求各角色按自身职责视角给出差异化判断。
     roundtable: bool = False
     # 附件（data URL 存审计载荷，零新增表/列）；LLM 侧只看到"已附图/已附文件"标记。

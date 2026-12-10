@@ -304,7 +304,7 @@ function formatTime(at) {
   if (!at) return ''
   // 消息 at 是 UTC 字符串（YYYY-MM-DD HH:mm:ss）或 ISO 串，先补时区再转本地。
   const raw = String(at)
-  const iso = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(raw)
+  const iso = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d{1,6})?$/.test(raw)
     ? `${raw.replace(' ', 'T')}Z` : raw
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return ''

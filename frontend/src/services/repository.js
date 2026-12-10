@@ -58,9 +58,10 @@ export const MissionRepository = {
 
   // 单聊 / 群聊统一走 /agents/chat（无状态单轮 + window）
   listChatSessions: async () => [],
-  getChat: (groupId, limit) => MissionRepository.getAgentChatHistory(groupId, limit),
-  getAgentChatHistory: (groupId = 'ungrouped', limit = 500) =>
-    list(`/agents/chat/history?group_id=${encodeURIComponent(groupId)}&limit=${limit}`),
+  getChat: (groupId, limit, sessionId) => MissionRepository.getAgentChatHistory(groupId, limit, sessionId),
+  getAgentChatHistory: (groupId = 'ungrouped', limit = 500, sessionId = '') =>
+    list(`/agents/chat/history?group_id=${encodeURIComponent(groupId)}&limit=${limit}`
+      + (sessionId ? `&chat_session_id=${encodeURIComponent(sessionId)}` : '')),
   agentChat: (body) => post('/agents/chat', body),
   postChat: (eventId, body) => post('/agents/chat', body),
 

@@ -570,6 +570,12 @@ async function removeWorkflow(id) {
 }
 
 async function load(version = null) {
+  const link = store.workflowDeepLink
+  if (link?.workflow_id && link?.run_id) {
+    workflowId.value = link.workflow_id
+    store.workflowDeepLink = null
+    page.value = 'instances'
+  }
   await Promise.all([
     store.loadWorkflow(workflowId.value, version),
     store.loadWorkflowVersions(workflowId.value),
@@ -578,8 +584,13 @@ async function load(version = null) {
   if (store.workflow?.definition) {
     definition.value = JSON.parse(JSON.stringify(store.workflow.definition))
   }
-  if (sortedRuns.value.length) selectRun(sortedRuns.value[0].run_id)
-  else closeStream()
+  if (link?.run_id) {
+    selectRun(link.run_id)   // 定位到聊天卡片指定的 run
+  } else if (sortedRuns.value.length) {
+    selectRun(sortedRuns.value[0].run_id)
+  } else {
+    closeStream()
+  }
 }
 async function changeWorkflow() {
   selectedVersion.value = null
@@ -851,7 +862,12 @@ async function rerunNodeAt({ nodeId, includeDownstream = true }) {
   operating.value = true
   try {
     const out = await store.rerunWorkflowNode(
-      workflowId.value, runId.value, nodeId, { only_node: !includeDownstream }
+      workflowId.value, runId.value, nodeId, {
+        only_node: !includeDownstream,
+        // 后台推进：HTTP 立即返回「节点已重置为 pending」的快照，
+        // 画布上已跑过的绿线随即变回默认色，再由 SSE 逐步推进。
+        background: true,
+      }
     )
     if (!out) {
       store.showToast(`节点重跑失败：${store.workflowError || '未知错误'}`, 'error')

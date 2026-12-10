@@ -145,6 +145,62 @@ async def test_run_reuses_persisted_inputs(db_session, monkeypatch):
     assert seen.get("symbol") == "002304"
 
 
+@pytest.mark.asyncio
+async def test_history_isolated_by_chat_session(app_client, db_session):
+    """不同单聊 session 的消息与工作流卡片互不串台。"""
+    from app.schemas.agent_catalog import AgentChatIn
+    from app.services import agent_chat_service
+
+    async def fake_run(prompt, mode, **kwargs):
+        return ("reply", None, {})
+
+    from app.services import agent_chat_service as svc
+    original = svc.chat_agent.run
+    svc.chat_agent.run = fake_run
+    try:
+        for sid, msg in (("session-A", "A 的消息"), ("session-B", "B 的消息")):
+            await svc.chat(
+                db_session,
+                AgentChatIn(message=msg, mode="dry_run", session_id=sid),
+            )
+    finally:
+        svc.chat_agent.run = original
+
+    r = await app_client.get("/api/v1/agents/chat/history", params={
+        "chat_session_id": "session-A",
+    })
+    assert r.status_code == 200
+    texts = [m["text"] for m in r.json()["data"]["messages"]]
+    assert "A 的消息" in texts and "B 的消息" not in texts
+
+
+@pytest.mark.asyncio
+async def test_history_keeps_latest_card_per_run(db_session):
+    """同一 run 多次状态卡片只保留最新一张，避免残留过期待审批。"""
+    from app.services import agent_chat_service, workflow_chat_service
+    from app.schemas.workflow import WorkflowRunState
+
+    out = await workflow_chat_service.launch(
+        db_session, workflow_id="stock-investment", request="分析洋河",
+        symbol="002304", group_id="g-dedup",
+    )
+    rid = out["run_id"]
+    # 追加两张后续状态卡片（waiting→succeeded）
+    for status in ("waiting", "succeeded"):
+        state = WorkflowRunState(
+            run_id=rid, workflow_id="stock-investment", status=status,
+            session_id="g-dedup",
+        )
+        await workflow_chat_service.post_card(
+            db_session, state, group_id="g-dedup", text=f"状态 {status}"
+        )
+
+    history = await agent_chat_service.get_history(db_session, "g-dedup")
+    cards = [m for m in history.messages if m.workflow_card]
+    assert len(cards) == 1
+    assert cards[0].workflow_card["status"] == "succeeded"
+
+
 def test_symbol_fallback_from_agent_reply():
     from app.services.agent_chat_service import _extract_symbol_fallback
     assert _extract_symbol_fallback("我把洋河股份 002304 交给分析流程") == "002304"
@@ -172,6 +228,62 @@ async def test_launch_prefers_builtin_definition(db_session, monkeypatch):
     state = await workflow_chat_service.get_run_state(db_session, out["run_id"])
     assert state.definition_snapshot.get("name") == "股票投资（双辩论 · AKShare）"
     assert any(n["id"] == "market-data" for n in state.definition_snapshot["nodes"])
+
+
+@pytest.mark.asyncio
+async def test_chat_history_order_user_agent_card(db_session, monkeypatch):
+    """用户消息 → Agent 回复 → 工作流卡片，顺序不能颠倒。"""
+    from app.schemas.agent_catalog import AgentChatIn
+    from app.services import agent_chat_service
+
+    async def fake_run(prompt, mode, **kwargs):
+        return (
+            "我把洋河股份 002304 交给分析流程",
+            None,
+            {"workflow_starts": [{
+                "workflow_id": "stock-investment",
+                "request": "分析洋河", "symbol": "002304", "group_id": "g-order",
+            }]},
+        )
+
+    monkeypatch.setattr(agent_chat_service.chat_agent, "run", fake_run)
+    out = await agent_chat_service.chat(
+        db_session,
+        AgentChatIn(message="分析洋河股份", mode="live", group_id="g-order"),
+    )
+    assert out.workflow_starts
+
+    out2 = await agent_chat_service.get_history(db_session, "g-order")
+    roles = [m.role for m in out2.messages]
+    cards = [m.workflow_card for m in out2.messages if m.workflow_card]
+    assert len(cards) == 1
+    # 卡片必须是最后一条（assistant 角色），user/agent 在其之前
+    assert roles[0] == "user"
+    assert roles[1] == "assistant"
+    assert out2.messages[-1].workflow_card is not None
+    assert cards[0]["status"] == "running"
+
+
+def test_chat_time_millisecond_precision():
+    from app.services.agent_chat_service import _now
+    from app.services.workflow_chat_service import _now as wf_now
+    import re
+    assert re.match(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}$", _now())
+    assert re.match(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}$", wf_now())
+
+
+def test_script_stderr_does_not_fail_node(tmp_path):
+    """stderr 有内容（如 tqdm 进度条）但退出码 0 时，不应被当成节点错误。"""
+    from agent.runtime.workflow_engine import _execute_script_sync
+
+    out, err = _execute_script_sync(
+        language="python",
+        script="import sys; sys.stderr.write('0%| 1/18 [00:00<00:02]\\n'); print('OK')",
+        script_path=None, cwd=tmp_path, timeout_s=10,
+        env=dict(__import__("os").environ), inputs={},
+    )
+    assert "OK" in out
+    assert err == ""
 
 
 def test_fundamentals_script_warning_not_stderr():

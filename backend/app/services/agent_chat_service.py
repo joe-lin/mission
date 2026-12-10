@@ -20,8 +20,9 @@ _STOCK_DATA_TTL_S = 45
 
 
 def _now() -> str:
+    # 毫秒精度：同一秒内的多条消息（user/agent/工作流卡片）需要稳定排序。
     from datetime import datetime, timezone
-    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
 
 
 def _extract_symbol_fallback(text: str) -> str:
@@ -180,33 +181,14 @@ async def chat(
                     "memory_write persist failed: %s: %s", type(exc).__name__, exc
                 )
 
-    # 工作流启动意图：同步工具只捕获，这里用 AsyncSession 真正创建 run 并回推卡片。
+    # 工作流启动意图：工具只捕获；实际创建 run 延后到 user/agent 审计写入之后，
+    # 保证聊天历史顺序为「用户 → 回复 → 工作流卡片」。
     workflow_starts = usage.get("workflow_starts") or []
-    if workflow_starts and str(body.mode or "") == "live":
-        from app.services import workflow_chat_service
-        # 兜底：LLM 常在回复里写出股票代码却漏填工具的 symbol 参数；
-        # 从 Agent 回复中提取一次 6 位 A 股代码补齐（仅当工具未填时）。
-        symbol_fallback = _extract_symbol_fallback(reply)
-        for raw in workflow_starts:
-            try:
-                await workflow_chat_service.launch(
-                    session,
-                    workflow_id=str(raw.get("workflow_id") or ""),
-                    request=str(raw.get("request") or ""),
-                    symbol=str(raw.get("symbol") or "") or symbol_fallback,
-                    group_id=str(raw.get("group_id") or body.group_id or ""),
-                    actor_ref=actor_ref, request_id=request_id,
-                )
-            except Exception as exc:  # noqa: BLE001 - 启动失败不影响主对话
-                from app.core.logging import get_logger
-                get_logger().warning(
-                    "start_workflow launch failed: %s: %s", type(exc).__name__, exc
-                )
 
     at = _now()
     base = {
         "at": at, "group_id": body.group_id, "agent_id": body.agent_id,
-        "agent_name": agent_name,
+        "agent_name": agent_name, "session_id": str(body.session_id or ""),
     }
     attachments = {
         "image": body.image,
@@ -233,6 +215,30 @@ async def chat(
             "actor_ref": actor_ref,
             "request_id": request_id,
         })
+
+    # 对话已落账：此时再启动工作流并回推卡片，历史顺序才是 user → agent → card。
+    if workflow_starts and str(body.mode or "") == "live":
+        from app.services import workflow_chat_service
+        # 兜底：LLM 常在回复里写出股票代码却漏填工具的 symbol 参数；
+        # 从 Agent 回复中提取 6 位 A 股代码补齐（仅当工具未填时）。
+        symbol_fallback = _extract_symbol_fallback(reply)
+        for raw in workflow_starts:
+            try:
+                await workflow_chat_service.launch(
+                    session,
+                    workflow_id=str(raw.get("workflow_id") or ""),
+                    request=str(raw.get("request") or ""),
+                    symbol=str(raw.get("symbol") or "") or symbol_fallback,
+                    group_id=str(raw.get("group_id") or body.group_id or ""),
+                    chat_session_id=str(body.session_id or ""),
+                    actor_ref=actor_ref, request_id=request_id,
+                )
+            except Exception as exc:  # noqa: BLE001 - 启动失败不影响主对话
+                from app.core.logging import get_logger
+                get_logger().warning(
+                    "start_workflow launch failed: %s: %s", type(exc).__name__, exc
+                )
+
     from agent.runtime import tool_registry
     from app.repositories import chat_repo
     for call in usage.get("tool_calls") or []:
@@ -274,8 +280,14 @@ async def chat(
     )
 
 
-async def get_history(session, group_id: str, *, limit: int = 500):
-    """从 audit_log 读回主聊天/群聊历史（零新增表，事实源=写入侧审计行）。"""
+async def get_history(
+    session, group_id: str, *, chat_session_id: str = "", limit: int = 500,
+):
+    """从 audit_log 读回主聊天/群聊历史（零新增表，事实源=写入侧审计行）。
+
+    chat_session_id 非空时只返回该单聊会话的消息（含其触发的工作流卡片），
+    防止多个 ai_session 共用 ungrouped 桶时串台。
+    """
     from app.repositories import audit_repo
     from app.schemas.agent_catalog import AgentChatHistoryOut, AgentChatMessageOut
 
@@ -283,11 +295,18 @@ async def get_history(session, group_id: str, *, limit: int = 500):
     size = max(1, min(int(limit or 500), 1000))
     rows = await audit_repo.list_group_chat_history(session, gid, limit=size)
     messages: list[AgentChatMessageOut] = []
+    # 同一 run 的卡片会随状态推进多次 append（待审批→进行中→完成）；
+    # 读回时只保留每个 run 最新的一张，避免历史里残留过期的"待审批"。
+    card_index_by_run: dict[str, int] = {}
     for row in rows:
         raw = audit_repo.chat_message_payload(row)
+        if chat_session_id and str(raw.get("session_id") or "") != chat_session_id:
+            continue  # 单聊会话隔离：不展示其它 session 的消息/卡片
         role = str(raw.get("role") or "user")
         is_user = role == "user"
-        messages.append(AgentChatMessageOut(
+        card = raw.get("workflow_card")
+        card = card if isinstance(card, dict) else None
+        msg = AgentChatMessageOut(
             role="user" if is_user else "assistant",
             text=str(raw.get("text") or ""),
             at=str(raw.get("at") or row.occurred_at or ""),
@@ -295,11 +314,15 @@ async def get_history(session, group_id: str, *, limit: int = 500):
             agent_name="" if is_user else str(raw.get("agent_name") or role),
             image=str(raw.get("image") or "") if is_user else None,
             file=raw.get("file") if is_user else None,
-            workflow_card=(
-                raw.get("workflow_card")
-                if isinstance(raw.get("workflow_card"), dict) else None
-            ),
-        ))
+            workflow_card=card,
+        )
+        run_id = str((card or {}).get("run_id") or "")
+        if run_id and run_id in card_index_by_run:
+            messages[card_index_by_run[run_id]] = msg  # 原位替换为最新状态
+            continue
+        if run_id:
+            card_index_by_run[run_id] = len(messages)
+        messages.append(msg)
     return AgentChatHistoryOut(group_id=gid, messages=messages, total=len(messages))
 
 

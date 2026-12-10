@@ -123,11 +123,18 @@ async def delete_team(
 @router.get("/chat/history")
 async def agent_chat_history(
     group_id: str = "ungrouped",
+    chat_session_id: str = "",
     limit: int = Query(500, ge=1, le=1000),
     session: AsyncSession = Depends(get_session),
 ):
-    """读回主聊天/群聊历史（事实源=audit_log 的 group_chat_turn）。"""
-    out = await agent_chat_service.get_history(session, group_id, limit=limit)
+    """读回主聊天/群聊历史（事实源=audit_log 的 group_chat_turn）。
+
+    传 chat_session_id 时只返回该单聊会话的消息（含其触发的工作流卡片），
+    避免不同 ai_session 串台。
+    """
+    out = await agent_chat_service.get_history(
+        session, group_id, chat_session_id=chat_session_id, limit=limit
+    )
     return success(out.model_dump())
 
 
