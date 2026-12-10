@@ -89,10 +89,17 @@ def _definition_from_row(row) -> WorkflowDefinition | None:
 
 
 async def _resolve_definition(
-    session: AsyncSession, workflow_id: str, version: int | None = None
+    session: AsyncSession, workflow_id: str, version: int | None = None,
+    *, prefer_builtin: bool = False,
 ) -> WorkflowDefinition:
-    """按指定版本（或最新版）读取定义；默认工作流无快照时回落内置定义。"""
+    """按指定版本（或最新版）读取定义；默认工作流无快照时回落内置定义。
+
+    prefer_builtin=True：聊天/CLI 工具触发时用内置定义，避免 DB 里同 id 的
+    历史脏快照（如 stock-investment 下存了别的工作流）覆盖内置流程。
+    """
     builtin = _builtin(workflow_id)
+    if prefer_builtin and builtin is not None:
+        return builtin
     if version is not None:
         item = await chat_repo.get_workflow_version(session, workflow_id, version)
         if item is not None:

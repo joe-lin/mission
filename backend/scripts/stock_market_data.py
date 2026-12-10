@@ -15,9 +15,14 @@ aspect:
 from __future__ import annotations
 
 import json
+import logging
 import sys
 from datetime import date, timedelta
 from pathlib import Path
+
+# 本脚本以独立进程运行，stderr 非空会被 workflow_engine 判为节点失败。
+# AKShare 上游超时/降级是预期情况（已在 stdout 输出提示文本），不应污染 stderr。
+logging.getLogger().setLevel(logging.ERROR)
 
 # 允许 script 直接执行时 import agent.tools（backend 根在 sys.path）
 _BACKEND = Path(__file__).resolve().parents[1]

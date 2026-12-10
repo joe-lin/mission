@@ -436,6 +436,12 @@ function runStartedText(run) {
   return at ? formatUpdatedAt(at) : ''
 }
 function versionConfigOf(run) {
+  // 优先用 run 自身保存的定义快照：它才是本次实际运行的配置，
+  // 不受后续画布改动或 DB 同 id 脏快照漂移影响。
+  const snap = run?.definition_snapshot
+  if (snap && Array.isArray(snap.nodes) && snap.nodes.length) {
+    return { ...snap, name: snap.name || '', version: snap.version || 1, fallback: false }
+  }
   const version = run?.workflow_version
   const item = version == null
     ? null

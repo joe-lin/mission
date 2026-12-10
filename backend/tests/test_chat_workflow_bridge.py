@@ -1,4 +1,6 @@
 """聊天 ↔ 工作流桥接：工具捕获 / 卡片回推 / 历史透传 / worker 消费。"""
+from pathlib import Path
+
 import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker
@@ -148,3 +150,31 @@ def test_symbol_fallback_from_agent_reply():
     assert _extract_symbol_fallback("我把洋河股份 002304 交给分析流程") == "002304"
     assert _extract_symbol_fallback("洋河股份值得投资吗") == ""
     assert _extract_symbol_fallback("代码 600519.SH") == "600519"
+
+
+@pytest.mark.asyncio
+async def test_launch_prefers_builtin_definition(db_session, monkeypatch):
+    """DB 里 stock-investment 存了别的工作流快照时，聊天启动仍用内置定义。"""
+    from app.repositories import chat_repo
+    from app.workflows import stock_investment_workflow
+
+    # 写入一个同 id 的错定义快照
+    wrong = stock_investment_workflow().model_dump(mode="json")
+    wrong["name"] = "S1-S2-research 专家论证（默认）"
+    await chat_repo.insert_workflow(db_session, "stock-investment", wrong)
+    await db_session.commit()
+
+    out = await workflow_chat_service.launch(
+        db_session, workflow_id="stock-investment", request="分析洋河", symbol="002304",
+    )
+    assert out["title"] == "股票投资（双辩论 · AKShare）"
+
+    state = await workflow_chat_service.get_run_state(db_session, out["run_id"])
+    assert state.definition_snapshot.get("name") == "股票投资（双辩论 · AKShare）"
+    assert any(n["id"] == "market-data" for n in state.definition_snapshot["nodes"])
+
+
+def test_fundamentals_script_warning_not_stderr():
+    """AKShare 降级 warning 不应写 stderr，否则被 workflow 判节点失败。"""
+    src = (Path(__file__).resolve().parents[1] / "scripts" / "stock_market_data.py").read_text(encoding="utf-8")
+    assert "logging.getLogger().setLevel(logging.ERROR)" in src

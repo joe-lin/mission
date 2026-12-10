@@ -124,7 +124,7 @@ async def launch(
     from app.api.v1.workflow import _resolve_definition
     from app.services import event_worker, outbox_service
 
-    definition = await _resolve_definition(session, workflow_id)
+    definition = await _resolve_definition(session, workflow_id, prefer_builtin=True)
     run_id = uuid.uuid4().hex[:16]
     payload_data = {"request": str(request or "")}
     if str(symbol or "").strip():
@@ -174,7 +174,7 @@ async def advance(
         await post_card(session, state, group_id=group_id,
                         actor_ref=actor_ref, request_id=request_id)
         return {"status": state.status, "advanced": False}
-    definition = await _resolve_definition(session, workflow_id)
+    definition = await _resolve_definition(session, workflow_id, prefer_builtin=True)
     state = await engine.run(
         session, definition, state, workflow_id=workflow_id,
         inputs=payload.get("input") or {}, actor_ref=actor_ref, request_id=request_id,

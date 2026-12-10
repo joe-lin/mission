@@ -73,6 +73,7 @@ class WorkflowEngine:
             run_id=run_id, workflow_id=workflow_id, event_id=event_id,
             session_id=session_id, workflow_version=definition.version,
             mode=mode, trace_id=request_id, inputs=dict(inputs or {}),
+            definition_snapshot=definition.model_dump(mode="json"),
             node_states=[{"node_id": n.id, "status": "pending"} for n in definition.nodes],
             events=[{"at": _now(), "event": "run_started", "run_id": run_id}],
             history=[{
