@@ -106,3 +106,38 @@ def test_workflow_script_path_validation():
 
     with pytest.raises(ValueError):
         WorkflowNode(id="x", kind="script", script_path="../evil.py")
+
+
+def test_call_with_timeout_degrades():
+    import time
+    from tools.akshare_loader import _call_with_timeout
+
+    assert _call_with_timeout(lambda: 42, 1.0, "fast", "x") == 42
+    start = time.monotonic()
+    assert _call_with_timeout(lambda: time.sleep(5), 0.2, "slow", "x") is None
+    assert time.monotonic() - start < 1.0  # 未卡住调用方
+
+
+def test_fundamentals_timeout_returns_degraded_hint(monkeypatch):
+    import time
+    from tools import akshare_loader
+
+    class _FakeAk:
+        @staticmethod
+        def stock_individual_info_em(symbol):
+            time.sleep(5)
+
+        @staticmethod
+        def stock_financial_abstract(symbol):
+            time.sleep(5)
+
+    import sys
+    fake = type(sys)("akshare")
+    fake.stock_individual_info_em = _FakeAk.stock_individual_info_em
+    fake.stock_financial_abstract = _FakeAk.stock_financial_abstract
+    monkeypatch.setattr(akshare_loader, "is_available", lambda: True)
+    monkeypatch.setitem(sys.modules, "akshare", fake)
+    monkeypatch.setattr(akshare_loader, "_FINANCE_TIMEOUT_S", 0.15)
+
+    out = akshare_loader.stock_loader.fetch_fundamentals("002304")
+    assert "提示" in out and "降级" in out["提示"]

@@ -12,9 +12,36 @@
 from __future__ import annotations
 
 import logging
+import threading
 from typing import Any
 
 logger = logging.getLogger(__name__)
+
+_FINANCE_TIMEOUT_S = 15.0  # 新浪财务摘要常读超时；超过即用已有数据降级，避免拖垮整个 workflow 节点
+
+
+def _call_with_timeout(fn, timeout_s: float, label: str, code: str):
+    """在 daemon 线程里调用 fn，超时返回 None（不阻断进程退出）。"""
+    box: dict[str, Any] = {"done": False, "value": None, "error": None}
+
+    def _run():
+        try:
+            box["value"] = fn()
+        except Exception as exc:  # noqa: BLE001
+            box["error"] = exc
+        finally:
+            box["done"] = True
+
+    t = threading.Thread(target=_run, daemon=True, name=f"akshare-{label}")
+    t.start()
+    t.join(timeout_s)
+    if not box["done"]:
+        logger.warning("akshare %s 超时（%.0fs）%s：已降级", label, timeout_s, code)
+        return None
+    if box["error"] is not None:
+        logger.warning("akshare %s失败 %s: %s", label, code, box["error"])
+        return None
+    return box["value"]
 
 _INTERVAL_MAP = {"1D": "daily", "1W": "weekly", "1M": "monthly"}
 
@@ -66,12 +93,12 @@ class AKShareLoader:
 
         result: dict[str, Any] = {}
         for code in codes:
-            try:
-                df = self._fetch_one(ak, str(code).strip(), start_date, end_date, interval)
-                if df is not None and not df.empty:
-                    result[code] = df
-            except Exception as exc:  # noqa: BLE001 - 单只失败不影响其余
-                logger.warning("akshare 取数失败 %s: %s", code, exc)
+            df = _call_with_timeout(
+                lambda: self._fetch_one(ak, str(code).strip(), start_date, end_date, interval),
+                _FINANCE_TIMEOUT_S, "行情", code,
+            )
+            if df is not None and not df.empty:
+                result[code] = df
         return result
 
     def _fetch_one(self, ak: Any, code: str, start_date: str, end_date: str, interval: str) -> Any:
@@ -155,24 +182,26 @@ class AKShareLoader:
         symbol = str(code or "").strip().split(".")[0]
         out: dict[str, str] = {}
         # 东财个股信息（公司名/行业/市值/PE/PB 等）
-        try:
-            info = ak.stock_individual_info_em(symbol=symbol)
-            if info is not None and not info.empty:
-                for _, row in info.iterrows():
-                    key, val = row.get("item"), row.get("value")
-                    if key and val is not None:
-                        out[str(key)] = str(val)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("akshare 个股信息失败 %s: %s", code, exc)
-        # 新浪财务摘要（最近几期关键指标）
-        try:
-            fin = ak.stock_financial_abstract(symbol=symbol)
-            if fin is not None and not fin.empty:
-                cols = [c for c in fin.columns if "报告期" in str(c) or "202" in str(c)]
-                for c in cols[:4]:
-                    out[f"财务摘要-{c}"] = str(fin[c].dropna().tolist()[:4])
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("akshare 财务摘要失败 %s: %s", code, exc)
+        info = _call_with_timeout(
+            lambda: ak.stock_individual_info_em(symbol=symbol),
+            _FINANCE_TIMEOUT_S, "个股信息", code,
+        )
+        if info is not None and not info.empty:
+            for _, row in info.iterrows():
+                key, val = row.get("item"), row.get("value")
+                if key and val is not None:
+                    out[str(key)] = str(val)
+        # 新浪财务摘要（最近几期关键指标）；超时/失败时保留已取到的东财数据
+        fin = _call_with_timeout(
+            lambda: ak.stock_financial_abstract(symbol=symbol),
+            _FINANCE_TIMEOUT_S, "财务摘要", code,
+        )
+        if fin is not None and not fin.empty:
+            cols = [c for c in fin.columns if "报告期" in str(c) or "202" in str(c)]
+            for c in cols[:4]:
+                out[f"财务摘要-{c}"] = str(fin[c].dropna().tolist()[:4])
+        if not out:
+            out["提示"] = f"AKShare 基本面数据暂不可用（{code}）：上游接口超时或失败，已降级。"
         return out
 
     def fetch_news(self, code: str, limit: int = 5) -> list[dict[str, str]]:
@@ -193,7 +222,10 @@ class AKShareLoader:
                 pd.set_option("string_storage", "python")  # 规避 pyarrow backend 下的 str 异常
             except Exception:  # noqa: BLE001
                 pass
-            df = ak.stock_news_em(symbol=symbol)
+            df = _call_with_timeout(
+                lambda: ak.stock_news_em(symbol=symbol),
+                _FINANCE_TIMEOUT_S, "新闻", code,
+            )
             if df is None or df.empty:
                 return fallback
             news: list[dict[str, str]] = []
