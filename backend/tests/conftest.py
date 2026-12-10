@@ -45,6 +45,16 @@ def _isolate_runtime(monkeypatch):
     monkeypatch.setattr(settings, "agent_live_enabled", False)
     monkeypatch.setattr(settings, "agent_run_token", "")
     monkeypatch.setattr(settings, "event_worker_enabled", False)
+    # CI 无 backend/.env：显式注入 github 源配置，使 webhook HMAC 测试可运行。
+    # 测试签名与服务端验签都读同一 settings 对象，secret 值本身不重要。
+    monkeypatch.setattr(settings, "event_sources", {
+        "webhook": {"enabled": True},
+        "github": {
+            "enabled": True,
+            "secret": "test-github-secret",
+            "repos": {"joe-lin/agentic-rag": 26, "acme/mission": 7},
+        },
+    })
 
 
 @pytest.fixture
