@@ -173,6 +173,26 @@ async def chat(
                     "memory_write persist failed: %s: %s", type(exc).__name__, exc
                 )
 
+    # 工作流启动意图：同步工具只捕获，这里用 AsyncSession 真正创建 run 并回推卡片。
+    workflow_starts = usage.get("workflow_starts") or []
+    if workflow_starts and str(body.mode or "") == "live":
+        from app.services import workflow_chat_service
+        for raw in workflow_starts:
+            try:
+                await workflow_chat_service.launch(
+                    session,
+                    workflow_id=str(raw.get("workflow_id") or ""),
+                    request=str(raw.get("request") or ""),
+                    symbol=str(raw.get("symbol") or ""),
+                    group_id=str(raw.get("group_id") or body.group_id or ""),
+                    actor_ref=actor_ref, request_id=request_id,
+                )
+            except Exception as exc:  # noqa: BLE001 - 启动失败不影响主对话
+                from app.core.logging import get_logger
+                get_logger().warning(
+                    "start_workflow launch failed: %s: %s", type(exc).__name__, exc
+                )
+
     at = _now()
     base = {
         "at": at, "group_id": body.group_id, "agent_id": body.agent_id,
@@ -240,6 +260,7 @@ async def chat(
     await session.commit()
     return AgentChatOut(
         reply=reply, agent_id=body.agent_id, agent_name=agent_name, token_usage=usage,
+        workflow_starts=workflow_starts,
     )
 
 
@@ -264,6 +285,10 @@ async def get_history(session, group_id: str, *, limit: int = 500):
             agent_name="" if is_user else str(raw.get("agent_name") or role),
             image=str(raw.get("image") or "") if is_user else None,
             file=raw.get("file") if is_user else None,
+            workflow_card=(
+                raw.get("workflow_card")
+                if isinstance(raw.get("workflow_card"), dict) else None
+            ),
         ))
     return AgentChatHistoryOut(group_id=gid, messages=messages, total=len(messages))
 

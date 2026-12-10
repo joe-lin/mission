@@ -439,6 +439,11 @@ async def continue_run(
         session, definition, state, workflow_id=workflow_id,
         actor_ref=actor_ref, request_id=request_id,
     )
+    from app.services import workflow_chat_service
+    await workflow_chat_service.post_card(
+        session, state, actor_ref=actor_ref, request_id=request_id,
+        title=definition.name,
+    )
     result = state.model_dump()
     await chat_repo.save_idempotency(
         session, idem_scope, idem_key, result, actor_ref=actor_ref, request_id=request_id
@@ -555,6 +560,11 @@ async def decide_gate(
     await chat_repo.insert_workflow_decision_receipt(
         session, run_id, workflow_id, receipt,
         event_id=state.event_id, actor_ref=actor_ref, request_id=request_id,
+    )
+    from app.services import workflow_chat_service
+    await workflow_chat_service.post_card(
+        session, state, actor_ref=actor_ref, request_id=request_id,
+        text=f"已记录审批：{body.node_id} → {body.decision}",
     )
     result = {"state": state.model_dump(), "receipt": receipt}
     await chat_repo.save_idempotency(

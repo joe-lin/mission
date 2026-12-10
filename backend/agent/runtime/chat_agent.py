@@ -282,6 +282,11 @@ async def run(
         from tools.memory_tool import MEMORY_WRITE_TOOL, drain_capture, start_capture
         from tools.stock_data_tool import STOCK_DATA_TOOL
         from tools.web_search_tool import WEB_SEARCH_TOOL
+        from tools.workflow_tool import (
+            WORKFLOW_TOOL,
+            drain_capture as drain_workflow_capture,
+            start_capture as start_workflow_capture,
+        )
 
         declared = list(declared_tools) if declared_tools is not None else [
             m.name for m in tool_registry.iter_manifests("tool") if m.enabled
@@ -290,6 +295,7 @@ async def run(
             "web_search": WEB_SEARCH_TOOL,
             "stock_data_search": STOCK_DATA_TOOL,
             "memory_write": MEMORY_WRITE_TOOL,
+            "start_workflow": WORKFLOW_TOOL,
         }
         func_to_manifest = {
             WEB_SEARCH_TOOL.__name__: tool_registry.get_manifest("web_search", "tool"),
@@ -298,6 +304,8 @@ async def run(
             "stock_data_search": tool_registry.get_manifest("stock_data_search", "tool"),
             MEMORY_WRITE_TOOL.__name__: tool_registry.get_manifest("memory_write", "tool"),
             "memory_write": tool_registry.get_manifest("memory_write", "tool"),
+            WORKFLOW_TOOL.__name__: tool_registry.get_manifest("start_workflow", "tool"),
+            "start_workflow": tool_registry.get_manifest("start_workflow", "tool"),
         }
         tool_callables = [callable_by_name[n] for n in declared if n in callable_by_name]
 
@@ -308,6 +316,8 @@ async def run(
                 "remember", "write_memory", "memory_write_tool"
             ):
                 manifest = tool_registry.get_manifest("memory_write", "tool")
+            if manifest is None and str(function_name) in ("launch_workflow", "run_workflow"):
+                manifest = tool_registry.get_manifest("start_workflow", "tool")
             from app.contracts import get_permission_provider
             verdict = get_permission_provider().check_capability(manifest, declared, mode=mode)
             if not verdict.allowed:
@@ -315,6 +325,7 @@ async def run(
             return dispatch_chat_tool(function_name, arguments or {}, **kwargs)
 
         capture_token = start_capture()
+        workflow_token = start_workflow_capture()
         try:
             if tool_callables:
                 tool_hint = "\n\n" + tool_registry.capability_prompt(declared, [])
@@ -322,6 +333,9 @@ async def run(
                     "\n调用工具后请回答并说明信息来源；纯常识、闲聊与纯逻辑问题无需联网。"
                     "\n当用户纠正你的说法、透露稳定偏好或确认重要决策时，调用 memory_write 写回记忆；"
                     "一次对话最多写 1-2 条，不要把临时闲聊写入记忆。"
+                    "\n当用户明确要求启动工作流或执行复杂任务（如「分析某股票是否买入」「跑一遍代码交付」）时，"
+                    "调用 start_workflow 填好 workflow_id 与 request；股票分析还要填 symbol（股票代码或名称）；"
+                    "不要用纯文字承诺代替实际启动；进度和结论会在聊天里以卡片呈现。"
                 )
                 text, usage, tool_calls = llm_service.invoke_with_tools(
                     prompt + tool_hint, RunMode(mode), tool_callables, guarded_dispatch,
@@ -336,6 +350,10 @@ async def run(
             if pending:
                 usage = dict(usage or {})
                 usage["memory_writes"] = pending
+            workflow_pending = drain_workflow_capture(workflow_token)
+            if workflow_pending:
+                usage = dict(usage or {})
+                usage["workflow_starts"] = workflow_pending
     else:
         text, usage = llm_service.invoke_with_usage(prompt, RunMode(mode))
     if not allow_brief:

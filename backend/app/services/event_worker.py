@@ -13,6 +13,7 @@ import json
 import logging
 import os
 import tempfile
+import uuid
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -123,6 +124,16 @@ async def run_once(session: AsyncSession, *, limit: int = 5) -> int:
                 held = await _handle_approval_request(result_session, ctx, result, allowed=allowed)
                 if not held:
                     await _finish(result_session, ctx, result)
+                    # GitHub 触发的事件：回写结果评论（终态动作，失败不影响计数）
+                    try:
+                        if str(row.source or "") == "github":
+                            from app.services import github_reply_service
+                            excerpt = str(result.get("reply") or "").strip().replace("\n", " ")[:160]
+                            await github_reply_service.reply_to_event(
+                                result_session, event_id, f"Mission 处理完成：\n\n{excerpt}"
+                            )
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning("event %s github reply failed: %s", event_id, exc)
                 await result_session.commit()
             processed += 1
         except Exception as exc:
@@ -257,8 +268,13 @@ async def _prepare(session: AsyncSession, row, ext: dict, defaults: dict) -> dic
 
     adapter_id, adapter_config = await agent_adapter_service.resolve(session, agent_id)
     adapter_config = dict(adapter_config or {})
-    if cwd:
-        adapter_config["cwd"] = cwd
+
+    # 副作用隔离：规则声明 isolate=true 时，在独立 worktree 执行 CLI Agent。
+    from app.services import worktree_service
+    worktree = worktree_service.create(cwd, isolate=bool(route.get("isolate")))
+    exec_cwd = str(worktree.get("cwd") or cwd)
+    if exec_cwd:
+        adapter_config["cwd"] = exec_cwd
     # 审批通过后：按批准时记录的 access 提升本次执行权限（per-run override，不改全局配置）。
     payload = _load_payload(row)
     approved_access = str(payload.get("approved_access") or "")
@@ -270,15 +286,16 @@ async def _prepare(session: AsyncSession, row, ext: dict, defaults: dict) -> dic
         actor_type="agent", actor_ref=agent_id, status="started",
         detail={
             "agent_id": agent_id, "session_id": row.session_id or "", "subject": row.subject,
-            "rules_version": rules_version, "adapter": adapter_id, "cwd": cwd,
-            "data_file": data_file,
+            "rules_version": rules_version, "adapter": adapter_id, "cwd": exec_cwd,
+            "isolated": bool(worktree.get("enabled")), "data_file": data_file,
         },
     )
     return {
         "event_id": row.event_id, "agent_id": agent_id, "agent_name": agent_name,
         "prompt": prompt, "mode": mode, "adapter_id": adapter_id,
         "adapter_config": adapter_config, "session_id": row.session_id or "",
-        "cwd": cwd, "rules_version": rules_version, "data_file": data_file,
+        "cwd": exec_cwd, "rules_version": rules_version, "data_file": data_file,
+        "worktree": worktree,
     }
 
 
@@ -339,11 +356,15 @@ async def _handle_approval_request(
             "reason": reason, "reply_excerpt": result["reply"][:500],
         },
     )
-    # 清理资料文件（本轮不再写 done，等审批后重跑会重新生成）
+    # 清理资料文件与隔离 worktree（本轮不再写 done，等审批后重跑会重新生成）
     try:
         os.unlink(ctx["data_file"])
     except OSError:
         pass
+    worktree = ctx.get("worktree") or {}
+    if worktree.get("enabled"):
+        from app.services import worktree_service
+        worktree_service.cleanup(worktree)
     return True
 
 
@@ -360,6 +381,53 @@ async def _finish(session: AsyncSession, ctx: dict, result: dict) -> None:
         },
     )
     await event_repo.set_status(session, ctx["event_id"], "done")
+
+    # 副作用隔离：收集 worktree 的 diff 写入时间线，供人审查；随后清理临时目录。
+    worktree = ctx.get("worktree") or {}
+    if worktree.get("enabled"):
+        from app.services import worktree_service
+        snapshot = worktree_service.collect(worktree)
+        await event_action_repo.record(
+            session, event_id=ctx["event_id"], action="agent_diff",
+            actor_type="agent", actor_ref=ctx["agent_id"], status="succeeded",
+            detail={
+                "isolated": True, "path": str(worktree.get("path") or ""),
+                "source_cwd": str(worktree.get("source_cwd") or ctx.get("cwd") or ""),
+                "diff": snapshot.get("diff", ""), "diff_stat": snapshot.get("diff_stat", ""),
+                "status": snapshot.get("status", ""), "files": snapshot.get("files", []),
+            },
+        )
+        worktree_service.cleanup(worktree)
+
+    # 完成通知：走 outbox → notify_delivery，由配置的通道（钉钉/站内/webhook）投递。
+    # 事件 ID 与回复摘要随通知带出，人可在移动端看到结果并回 Mission 继续追问。
+    try:
+        from app.services import outbox_service
+        event_id = str(ctx["event_id"])
+        excerpt = str(result.get("reply") or "").strip().replace("\n", " ")[:160]
+        await outbox_service.enqueue(
+            session,
+            topic="notify_delivery",
+            task_id=f"event-done-{event_id}-{ctx.get('agent_id', '')}",
+            event_id=event_id,
+            run_id=event_id,
+            idempotency_key=f"event-done:{event_id}",
+            payload_data={
+                "text": (
+                    f"[mission:{event_id}] 事件处理完成：{excerpt or 'Agent 已返回结果'}\n"
+                    "如需追问，回复：[mission:{}]+追问 <你的问题>".format(event_id)
+                ),
+                "title": f"Mission · {ctx.get('agent_name') or 'Agent'} 已完成",
+                "event_id": event_id,
+                "status": "done",
+                "session_id": str(ctx.get("session_id") or ""),
+                "channel": "",
+            },
+            actor_ref=str(ctx.get("agent_id") or ""),
+        )
+    except Exception as exc:  # noqa: BLE001 - 通知失败不影响事件终态
+        logger.warning("event %s completion notify enqueue failed: %s", ctx["event_id"], exc)
+
     try:
         os.unlink(ctx["data_file"])
     except OSError:
@@ -371,12 +439,18 @@ async def dispatch(
 ) -> dict:
     """outbox topic 分派：只实现已落地的 handler，未知 topic 由调用方 dead-letter。
 
-    日志监控的回推走 notify_delivery；其它 topic（workflow_advance/timer_fired/
-    event_dispatch/event_inbox/memory_dreaming）在本内核重构后未再实现，显式
-    ValueError 比静默成功或 AttributeError 更安全——outbox 会按永久错误 dead-letter。
+    日志监控的回推走 notify_delivery；聊天启动的工作流走 workflow_advance
+    （推进并把状态回推到聊天卡片）。其余 topic（timer_fired/event_dispatch/
+    event_inbox/memory_dreaming）未实现，显式 ValueError 让 outbox dead-letter。
     """
     topic = str(task.get("topic") or "")
     payload = task.get("payload") if isinstance(task.get("payload"), dict) else {}
+
+    if topic == "workflow_advance":
+        from app.services import workflow_chat_service
+        return await workflow_chat_service.advance(
+            session, task, actor_ref=actor_ref, request_id=request_id,
+        )
 
     if topic == "notify_delivery":
         from app.channels import registry as channel_registry
@@ -397,6 +471,26 @@ async def dispatch(
         return {"topic": topic, "deliveries": [r.as_dict() for r in results]}
 
     raise ValueError(f"unsupported outbox topic: {topic}")
+
+
+async def _drain_outbox_once(session: AsyncSession, *, limit: int = 4) -> int:
+    """后台循环每轮 drain 一次 outbox：claim → dispatch → complete/fail。"""
+    from app.services import outbox_service
+
+    worker_id = f"loop-{uuid.uuid4().hex[:8]}"
+    tasks = await outbox_service.claim(session, worker_id=worker_id, limit=limit)
+    processed = 0
+    for task in tasks:
+        task_id = str(task.get("task_id") or "")
+        try:
+            result = await dispatch(session, task)
+            await outbox_service.complete(session, task_id, result)
+            processed += 1
+        except Exception as exc:  # noqa: BLE001 - 单条失败不影响其它任务
+            await outbox_service.fail(
+                session, task_id, f"{type(exc).__name__}: {exc}"
+            )
+    return processed
 
 
 async def scan_pending_events_once(session: AsyncSession, *, limit: int = 8) -> dict:
@@ -468,6 +562,7 @@ async def loop(interval_s: float = 2.0) -> None:
                     pass
                 async with AsyncSessionFactory() as session:
                     await run_once(session)
+                    await _drain_outbox_once(session)
             except asyncio.CancelledError:
                 raise
             except Exception:

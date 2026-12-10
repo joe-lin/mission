@@ -42,6 +42,7 @@ export const MissionRepository = {
     post(`/event-inbox/${encodeURIComponent(key)}/status`, { status, reason }),
   listApprovals: (key) => list(`/event-inbox/${encodeURIComponent(key)}/approvals`),
   decideApproval: (key, body) => post(`/event-inbox/${encodeURIComponent(key)}/approvals`, body),
+  reviewDiff: (key, body) => post(`/event-inbox/${encodeURIComponent(key)}/diff-review`, body),
   listRules: (enabledOnly = false) => list(`/event-inbox/rules?enabled_only=${enabledOnly}`),
   upsertRule: (rule) => put('/event-inbox/rules', rule),
   // 案例库

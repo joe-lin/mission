@@ -125,6 +125,7 @@ class AgentChatOut(BaseModel):
     agent_id: str = ""
     agent_name: str = ""
     token_usage: dict = Field(default_factory=dict)
+    workflow_starts: list[dict] = Field(default_factory=list)
 
 
 class AgentChatMessageOut(BaseModel):
@@ -136,6 +137,7 @@ class AgentChatMessageOut(BaseModel):
     agent_name: str = ""        # assistant 侧显示名（user 侧为空）
     image: Optional[str] = None
     file: Optional[dict] = None
+    workflow_card: Optional[dict] = None   # 工作流进度/终态/审批卡片
 
 
 class AgentChatHistoryOut(BaseModel):

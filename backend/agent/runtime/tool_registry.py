@@ -41,6 +41,13 @@ MANIFESTS: dict[str, CapabilityManifest] = {
             timeout_s=5, retry=0,
         ),
         CapabilityManifest(
+            name="start_workflow", kind="tool", version="1.0",
+            description="启动工作流处理复杂任务（股票投资分析/代码交付）；进度与结论会回推到聊天，等待审批时可直接决策",
+            permissions=["workflow_write"], enabled=True,
+            executor_binding="tools.chat_tools.dispatch_chat_tool",
+            timeout_s=5, retry=0,
+        ),
+        CapabilityManifest(
             name="grill-me", kind="skill", version="1.0",
             description="按设计树逐轮追问，直到边界条件全部明确",
             permissions=[], enabled=True,

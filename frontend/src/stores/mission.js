@@ -249,6 +249,9 @@ export const useMissionStore = defineStore('mission', {
           session.preview = String(reply || text).slice(0, 80)
           session.updatedAt = Date.now()
         }
+        if (Array.isArray(out?.workflow_starts) && out.workflow_starts.length) {
+          await this.loadChatHistory(this.currentGroupId || 'ungrouped')
+        }
         return { ...(out || {}), reply, agent_id: out?.agent_id || agentId }
       } catch (e) {
         this.chatError = e.message || '发送失败'
@@ -304,6 +307,7 @@ export const useMissionStore = defineStore('mission', {
           name: m.agent_name || '',
           ...(m.image ? { image: m.image } : {}),
           ...(m.file ? { file: m.file } : {}),
+          ...(m.workflow_card ? { workflow_card: m.workflow_card } : {}),
         }))
         const g = this.groupSessions.find(x => x.id === gid)
         if (g) g.messages = normalized
@@ -312,6 +316,52 @@ export const useMissionStore = defineStore('mission', {
       } catch (e) {
         this.chatError = e.message || '加载聊天历史失败'
         return []
+      }
+    },
+    async refreshWorkflowCard(index) {
+      const card = this.chatMessages[index]?.workflow_card
+      if (!card?.workflow_id || !card?.run_id) return null
+      try {
+        const out = await MissionRepository.getWorkflowRun(card.workflow_id, card.run_id)
+        const st = out?.state || out || {}
+        const current = this.chatMessages[index]
+        if (!current?.workflow_card || current.workflow_card.run_id !== card.run_id) return null
+        const status = String(st.status || card.status || '')
+        const waiting = (Array.isArray(st.node_states) ? st.node_states : [])
+          .find(n => n?.status === 'waiting')
+        const summary = status === 'waiting'
+          ? `等待人工审批（节点 ${waiting?.node_id || ''}）`
+          : status === 'succeeded' ? '工作流已完成'
+          : status === 'failed' ? '工作流执行失败'
+          : status === 'running' ? '工作流执行中'
+          : card.summary || status
+        this.chatMessages[index] = {
+          ...current,
+          workflow_card: {
+            ...card, status,
+            node_id: waiting?.node_id || '',
+            summary,
+          },
+        }
+        return this.chatMessages[index].workflow_card
+      } catch (e) {
+        return null
+      }
+    },
+    async decideWorkflowCard(index, decision) {
+      const card = this.chatMessages[index]?.workflow_card
+      if (!card?.workflow_id || !card?.run_id || !card?.node_id) return false
+      try {
+        await MissionRepository.decideWorkflowGate(
+          card.workflow_id, card.run_id, card.node_id, decision
+        )
+        await MissionRepository.continueWorkflowRun(card.workflow_id, card.run_id)
+        await this.refreshWorkflowCard(index)
+        this.showToast(decision === 'approve' ? '已通过' : '已驳回', 'info')
+        return true
+      } catch (e) {
+        this.showToast(e.message || '审批失败', 'error')
+        return false
       }
     },
     async switchGroup(id) {
