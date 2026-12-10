@@ -21,6 +21,31 @@ class CapabilityVerdict:
 
 
 class ToolPermissionProvider:
+    async def check(self, session, spec) -> CapabilityVerdict:
+        """RunSpec 级副作用门禁（runner.run 调用）。
+
+        dry_run 直接放行；live 要求逐项显式授权里含 LLM scope（真实调用外部模型）。
+        actor_ref/approval_ref 由 RunSpec 构造与审批链路保证，这里不重复校验。
+        """
+        is_live = getattr(spec, "is_live", None)
+        if callable(is_live):
+            live = bool(is_live())
+        else:
+            # is_live 是 property（bool），mode 为 RunMode 枚举需取 .value
+            mode = getattr(spec, "mode", "")
+            live = bool(is_live) if isinstance(is_live, bool) else str(getattr(mode, "value", mode)) == "live"
+        if not live:
+            return CapabilityVerdict(True, "")
+        auth = getattr(spec, "authorization", None)
+        if auth is None:
+            return CapabilityVerdict(False, "live 运行缺少显式授权")
+        scopes = {
+            str(getattr(s, "value", s)) for s in (getattr(auth, "scopes", None) or set())
+        }
+        if "llm" not in scopes:
+            return CapabilityVerdict(False, "live 运行未授予 llm 副作用权限")
+        return CapabilityVerdict(True, "")
+
     def check_capability(self, manifest, declared_names: list[str], *, mode: str = "live") -> CapabilityVerdict:
         if manifest is None:
             return CapabilityVerdict(False, "工具未登记（manifest 不存在）")

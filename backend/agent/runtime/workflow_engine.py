@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import os
 import re
 import signal
@@ -23,6 +24,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from agent.runtime import metrics
 from app.repositories import chat_repo
+
+logger = logging.getLogger(__name__)
 from app.schemas.workflow import (
     WorkflowDefinition, WorkflowNode, WorkflowRunState,
 )
@@ -387,7 +390,11 @@ def _execute_script_sync(
         raise RuntimeError(f"脚本执行超时（{timeout_s}s）") from None
     if proc.returncode != 0:
         raise RuntimeError(f"脚本退出码 {proc.returncode}: {(err or out)[-500:]}")
-    return out[-_SCRIPT_OUTPUT_MAX:], err[-_SCRIPT_OUTPUT_MAX:]
+    # stderr 只是诊断流（AKShare tqdm 进度条、第三方库 warning 都写这里），
+    # 不是节点错误信号；stdout 才是节点输出契约。非零退出码已在上面判失败。
+    if err and err.strip():
+        logger.debug("script stderr (ignored): %s", err[-500:])
+    return out[-_SCRIPT_OUTPUT_MAX:], ""
 
 
 async def _script_handler(inputs: dict, meta: dict) -> tuple[str, str]:

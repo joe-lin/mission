@@ -243,7 +243,7 @@ const currentNodes = computed(() => runNodes.value.filter(
 const stage = ref(null)
 const scale = ref(1)
 const tx = ref(40)
-const ty = ref(30)
+const ty = ref(90)  // 初始偏移预留工具栏+运行条高度，避免首排节点被覆盖
 const panning = ref(false)
 const selected = ref('')
 const propsOpen = ref(false)
@@ -437,9 +437,9 @@ function fit() {
   const minY = Math.min(...nodes.map(n => n.position.y))
   const maxX = Math.max(...nodes.map(n => n.position.x)) + 128
   const maxY = Math.max(...nodes.map(n => n.position.y)) + 60
-  // 预留浮层空间：顶部工具栏/运行条约 84px，右下缩略图约 110px，
-  // 右侧配置面板约 160px；否则适配后首排节点会被工具栏盖住。
-  const inset = { left: 20, top: 84, right: 160, bottom: 110 }
+  // 预留浮层空间：顶部工具栏约 44px + 运行条约 38px = 90px，
+  // 右下缩略图约 110px，右侧配置面板约 160px；否则首排节点会被浮层盖住。
+  const inset = { left: 20, top: 90, right: 160, bottom: 110 }
   const w = Math.max(120, stage.value.clientWidth - inset.left - inset.right)
   const h = Math.max(120, stage.value.clientHeight - inset.top - inset.bottom)
   scale.value = Math.min(2, Math.max(0.3, Math.min(w / Math.max(1, maxX - minX), h / Math.max(1, maxY - minY))))
@@ -730,7 +730,8 @@ watch(() => props.definition, async () => {
 .wf-zoom { font-size: 10px; color: var(--muted); min-width: 34px; text-align: center; }
 .wf-sep { width: 1px; height: 16px; background: var(--line); margin: 0 3px; }
 .wf-run-strip {
-  position: absolute; top: 42px; left: 10px; right: 10px; z-index: 9;
+  /* 工具栏实际高度约 34px（含 padding/边框），留 20px 安全间距避免重叠 */
+  position: absolute; top: 54px; left: 10px; right: 10px; z-index: 9;
   display: flex; align-items: center; gap: 8px; min-height: 28px; padding: 4px 10px;
   border: 1px solid var(--line); border-radius: 8px; background: rgba(255,255,255,.94);
   font-size: 10px; color: var(--muted); box-shadow: var(--sh-sm);
