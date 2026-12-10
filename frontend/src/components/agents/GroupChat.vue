@@ -301,7 +301,12 @@ function formatSize(n) {
   return size < 1024 ? `${size} B` : size < 1024 * 1024 ? `${(size / 1024).toFixed(1)} KB` : `${(size / 1024 / 1024).toFixed(1)} MB`
 }
 function formatTime(at) {
-  const d = new Date(Number(at) || 0)
+  if (!at) return ''
+  // 消息 at 是 UTC 字符串（YYYY-MM-DD HH:mm:ss）或 ISO 串，先补时区再转本地。
+  const raw = String(at)
+  const iso = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(raw)
+    ? `${raw.replace(' ', 'T')}Z` : raw
+  const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return ''
   const p = (n) => String(n).padStart(2, '0')
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`

@@ -38,40 +38,54 @@
                 <span>{{ m.role === 'user' ? '我' : (m.agentName || agentName || 'Mission') }}</span>
                 <time v-if="m.at" class="msg-time">{{ formatTime(m.at) }}</time>
               </div>
-              <div class="bubble left-bubble">
-                <img v-if="m.image" :src="m.image" class="msg-image" alt="AI 返回图片" @click="previewSrc = m.image" />
-                <a v-if="m.file" :href="m.file.url" :download="m.file.name" class="msg-file">📎 {{ m.file.name }} <small v-if="m.file.size">{{ formatSize(m.file.size) }}</small></a>
-                <div v-if="m.text" class="md-content">
-                  <template v-for="(b, bi) in view(m).blocks" :key="bi">
-                    <h4 v-if="b.type === 'h'" class="md-h">
-                      <span v-for="(seg, si) in b.segments" :key="si" :class="{ 'is-bold': seg.bold }">{{ seg.text }}</span>
-                    </h4>
-                    <p v-else-if="b.type === 'p'" class="md-p">
-                      <span v-for="(seg, si) in b.segments" :key="si" :class="{ 'is-bold': seg.bold }">{{ seg.text }}</span>
-                    </p>
-                    <hr v-else-if="b.type === 'hr'" class="md-hr" />
-                    <ul v-else-if="b.type === 'ul'" class="md-list">
-                      <li v-for="(segItem, ii) in b.itemSegments" :key="ii">
-                        <span v-for="(seg, si) in segItem" :key="si" :class="{ 'is-bold': seg.bold }">{{ seg.text }}</span>
-                      </li>
-                    </ul>
-                    <ol v-else-if="b.type === 'ol'" class="md-list">
-                      <li v-for="(segItem, ii) in b.itemSegments" :key="ii">
-                        <span v-for="(seg, si) in segItem" :key="si" :class="{ 'is-bold': seg.bold }">{{ seg.text }}</span>
-                      </li>
-                    </ol>
-                    <p v-else class="md-p">{{ b.text }}</p>
-                  </template>
-                  <p v-if="!view(m).blocks.length" class="md-p">{{ m.text }}</p>
-                  <table v-for="(tb, ti) in view(m).tables" :key="'t' + ti" class="md-table">
-                    <thead><tr><th v-for="(h, hi) in tb.header" :key="hi">{{ h }}</th></tr></thead>
-                    <tbody>
-                      <tr v-for="(row, ri) in tb.rows" :key="ri">
-                        <td v-for="(cell, ci) in row" :key="ci">{{ cell }}</td>
-                      </tr>
-                    </tbody>
-                  </table>
+              <div class="bubble left-bubble" :class="{ 'has-card': !!m.workflow_card }">
+                <div v-if="m.workflow_card" class="wf-card">
+                  <div class="wf-card-head">
+                    <strong class="wf-card-title">{{ m.workflow_card.title }}</strong>
+                    <span class="wf-card-status" :class="'is-' + m.workflow_card.status">{{ cardStatus(m.workflow_card.status) }}</span>
+                  </div>
+                  <div class="wf-card-summary">{{ m.workflow_card.summary }}</div>
+                  <div v-if="m.workflow_card.run_id" class="wf-card-run mono">{{ m.workflow_card.run_id }}</div>
+                  <div v-if="m.workflow_card.status === 'waiting' && m.workflow_card.node_id" class="wf-card-actions">
+                    <button type="button" class="wf-card-btn is-approve" :disabled="cardBusy === i" @click="decideCard(i, 'approve')">通过</button>
+                    <button type="button" class="wf-card-btn is-reject" :disabled="cardBusy === i" @click="decideCard(i, 'reject')">驳回</button>
+                  </div>
                 </div>
+                <template v-if="!m.workflow_card">
+                  <img v-if="m.image" :src="m.image" class="msg-image" alt="AI 返回图片" @click="previewSrc = m.image" />
+                  <a v-if="m.file" :href="m.file.url" :download="m.file.name" class="msg-file">📎 {{ m.file.name }} <small v-if="m.file.size">{{ formatSize(m.file.size) }}</small></a>
+                  <div v-if="m.text" class="md-content">
+                    <template v-for="(b, bi) in view(m).blocks" :key="bi">
+                      <h4 v-if="b.type === 'h'" class="md-h">
+                        <span v-for="(seg, si) in b.segments" :key="si" :class="{ 'is-bold': seg.bold }">{{ seg.text }}</span>
+                      </h4>
+                      <p v-else-if="b.type === 'p'" class="md-p">
+                        <span v-for="(seg, si) in b.segments" :key="si" :class="{ 'is-bold': seg.bold }">{{ seg.text }}</span>
+                      </p>
+                      <hr v-else-if="b.type === 'hr'" class="md-hr" />
+                      <ul v-else-if="b.type === 'ul'" class="md-list">
+                        <li v-for="(segItem, ii) in b.itemSegments" :key="ii">
+                          <span v-for="(seg, si) in segItem" :key="si" :class="{ 'is-bold': seg.bold }">{{ seg.text }}</span>
+                        </li>
+                      </ul>
+                      <ol v-else-if="b.type === 'ol'" class="md-list">
+                        <li v-for="(segItem, ii) in b.itemSegments" :key="ii">
+                          <span v-for="(seg, si) in segItem" :key="si" :class="{ 'is-bold': seg.bold }">{{ seg.text }}</span>
+                        </li>
+                      </ol>
+                      <p v-else class="md-p">{{ b.text }}</p>
+                    </template>
+                    <p v-if="!view(m).blocks.length" class="md-p">{{ m.text }}</p>
+                    <table v-for="(tb, ti) in view(m).tables" :key="'t' + ti" class="md-table">
+                      <thead><tr><th v-for="(h, hi) in tb.header" :key="hi">{{ h }}</th></tr></thead>
+                      <tbody>
+                        <tr v-for="(row, ri) in tb.rows" :key="ri">
+                          <td v-for="(cell, ci) in row" :key="ci">{{ cell }}</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </template>
               </div>
             </div>
           </div>
@@ -220,7 +234,7 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { answerView } from '@/domain/flowArtifact.js'
 import { useMissionStore } from '@/stores/mission.js'
 
@@ -238,6 +252,32 @@ const pendingFile = ref(null)
 const imageInputRef = ref(null)
 const fileInputRef = ref(null)
 const previewSrc = ref('')
+const cardBusy = ref(-1)
+let cardTimer = null
+const TERMINAL_CARD_STATUSES = ['succeeded', 'failed', 'cancelled', 'rejected']
+
+function cardStatus(status) {
+  return ({
+    running: '进行中', waiting: '待审批', succeeded: '已完成',
+    failed: '失败', cancelled: '已取消', rejected: '已驳回',
+  })[status] || status || ''
+}
+
+async function decideCard(index, decision) {
+  cardBusy.value = index
+  try { await store.decideWorkflowCard(index, decision) }
+  finally { cardBusy.value = -1 }
+}
+
+function refreshWorkflowCards() {
+  store.chatMessages.forEach((m, i) => {
+    const card = m?.workflow_card
+    if (card?.workflow_id && card?.run_id && !TERMINAL_CARD_STATUSES.includes(card.status)) {
+      store.refreshWorkflowCard(i)
+    }
+  })
+}
+
 // 用户消息由 store.sendChat 统一入列并随会话保存，不再用本地 pending 副本，
 // 避免「首条重复」和「请求返回后用户消息消失」两类问题。
 const visibleMessages = computed(() => store.chatMessages)
@@ -306,9 +346,15 @@ function isUser(msg) {
 
 function formatTime(ts) {
   if (!ts) return ''
-  const d = new Date(ts)
-  if (Number.isNaN(d.getTime())) return String(ts).slice(11, 16) || ''
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+  // 后端 _now() 写的是 UTC 无时区字符串（YYYY-MM-DD HH:mm:ss），
+  // 直接 new Date 会按浏览器本地时区解析，显示比真实时间差一个时区。
+  const raw = String(ts)
+  const iso = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(raw)
+    ? `${raw.replace(' ', 'T')}Z` : raw
+  const d = new Date(iso)
+  const p = (n) => String(n).padStart(2, '0')
+  if (Number.isNaN(d.getTime())) return raw.slice(0, 16) || ''
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
 }
 
 function formatSize(n) {
@@ -455,10 +501,50 @@ watch(
 
 onMounted(() => {
   nextTick(scrollToBottom)
+  refreshWorkflowCards()
+  cardTimer = setInterval(refreshWorkflowCards, 5000)
+})
+onUnmounted(() => {
+  if (cardTimer) { clearInterval(cardTimer); cardTimer = null }
 })
 </script>
 
 <style scoped>
+.bubble.has-card { padding: 0; overflow: hidden; border: none; background: transparent; }
+.wf-card {
+  min-width: 260px; max-width: 100%; border: 1px solid var(--chat-line, #e6eaf0);
+  border-radius: 10px; background: #fff; overflow: hidden;
+}
+.wf-card-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 9px 12px; background: #f6f8fa; border-bottom: 1px solid var(--chat-line, #e6eaf0);
+}
+.wf-card-title { font-size: 13px; color: var(--ink, #1f2937); }
+.wf-card-status {
+  font-size: 11px; padding: 2px 7px; border-radius: 10px; white-space: nowrap;
+  background: #eef2f6; color: #5b6675;
+}
+.wf-card-status.is-running { background: #e8f1ff; color: #2563eb; }
+.wf-card-status.is-waiting { background: #fff3e0; color: #b45309; }
+.wf-card-status.is-succeeded { background: #e7f6ed; color: #15803d; }
+.wf-card-status.is-failed, .wf-card-status.is-rejected { background: #fdecec; color: #c53030; }
+.wf-card-summary { padding: 10px 12px; font-size: 12px; color: #374151; line-height: 1.5; }
+.wf-card-run {
+  padding: 0 12px 8px; font-size: 10px; color: #9aa4b2;
+  font-family: var(--mono, monospace); word-break: break-all;
+}
+.wf-card-actions {
+  display: flex; gap: 8px; padding: 10px 12px;
+  border-top: 1px solid var(--chat-line, #e6eaf0);
+}
+.wf-card-btn {
+  flex: 1; padding: 6px 10px; border-radius: 6px; border: 1px solid transparent;
+  font-size: 12px; cursor: pointer;
+}
+.wf-card-btn.is-approve { background: #2f855a; color: #fff; }
+.wf-card-btn.is-reject { background: #fff; color: #c53030; border-color: #f2b8b8; }
+.wf-card-btn:disabled { opacity: .5; cursor: not-allowed; }
+
 .agent-chat {
   display: flex;
   flex-direction: column;
