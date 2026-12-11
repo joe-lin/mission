@@ -24,6 +24,28 @@ describe('API 请求超时兜底', () => {
     await expect(p).rejects.toThrow(/请求超时/)
   })
 
+  it('聊天请求用长超时，不被写请求默认 15s 掐断', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('fetch', vi.fn((_url, options) => new Promise((_resolve, reject) => {
+      options.signal.addEventListener('abort', () => {
+        const err = new Error('aborted')
+        err.name = 'AbortError'
+        reject(err)
+      })
+    })))
+
+    const p = MissionRepository.agentChat({ message: 'hi', mode: 'live' })
+    // 15s 时仍不应超时（CLI 可能执行很久）
+    vi.advanceTimersByTime(15000)
+    let aborted = false
+    p.catch(() => { aborted = true })
+    await Promise.resolve()
+    expect(aborted).toBe(false)
+    // 600s 才超时
+    vi.advanceTimersByTime(585000)
+    await expect(p).rejects.toThrow(/请求超时/)
+  })
+
   it('正常响应不受影响', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => ({
       ok: true, status: 200,

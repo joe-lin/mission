@@ -35,7 +35,9 @@ async function request(path, options = {}) {
 }
 
 const list = (path) => request(path).then(r => r.data)
-const post = (path, body) => request(path, { method: 'POST', body: JSON.stringify(body || {}) }).then(r => r.data)
+const post = (path, body, timeoutMs) => request(path, {
+  method: 'POST', body: JSON.stringify(body || {}), ...(timeoutMs != null ? { timeoutMs } : {}),
+}).then(r => r.data)
 const put = (path, body) => request(path, { method: 'PUT', body: JSON.stringify(body || {}) }).then(r => r.data)
 const del = (path) => request(path, { method: 'DELETE' }).then(r => r.data)
 
@@ -77,7 +79,8 @@ export const MissionRepository = {
   getAgentChatHistory: (groupId = 'ungrouped', limit = 500, sessionId = '') =>
     list(`/agents/chat/history?group_id=${encodeURIComponent(groupId)}&limit=${limit}`
       + (sessionId ? `&chat_session_id=${encodeURIComponent(sessionId)}` : '')),
-  agentChat: (body) => post('/agents/chat', body),
+  // 聊天可能走 codebuddy CLI（后端 adapter 超时上限 600s），须用长超时，不能被写请求默认 15s 掐断
+  agentChat: (body) => post('/agents/chat', body, 600000),
   postChat: (eventId, body) => post('/agents/chat', body),
 
   // 群聊会话列表（本地状态）
