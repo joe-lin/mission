@@ -139,10 +139,14 @@ def test_resolve_chinese_stock_name():
 
 
 def test_dockerfile_installs_market_extras():
-    """镜像必须装 market，否则工作流产出无效的「AKShare 未安装」结果。"""
+    """镜像必须装 market/dingtalk，否则产出无效的降级结果或 Stream 被禁用。"""
     dockerfile = (Path(__file__).resolve().parents[2] / "Dockerfile").read_text(encoding="utf-8")
-    assert ".[v2,rag,market]" in dockerfile
+    assert ".[v2,rag,market,dingtalk]" in dockerfile
     assert "|| echo" not in dockerfile
+
+    pyproject = (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(encoding="utf-8")
+    assert 'dingtalk-stream' in pyproject
+    assert '^dingtalk = [' in pyproject or '\ndingtalk = [' in pyproject
 
 
 def test_call_with_timeout_degrades():

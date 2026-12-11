@@ -99,17 +99,17 @@
       <div class="modal-box config-box" role="dialog" aria-modal="true" :aria-label="`配置 ${configAgent?.name || '智能体'}`">
         <div class="modal-title">配置智能体 · {{ configAgent?.name }}</div>
         <p class="field-note">已自动填入当前生效提示词（{{ configAgent?.configured ? '用户覆盖配置' : '角色默认配置' }}），可直接修改；内置角色的修改会保存为覆盖配置，群聊和工作流真实调用都会按这里的人设与能力执行。</p>
-        <label class="field"><span>人设 / 系统提示词</span><textarea v-model="configForm.prompt" rows="8" maxlength="4000" placeholder="描述它的身份、职责与回答风格…" /></label>
+        <label class="field"><span>人设 / 系统提示词</span><textarea v-model="configForm.prompt" rows="8" maxlength="4000" placeholder="描述它的身份、职责与回答风格…" @input="configTouched = true" /></label>
         <label class="field"><span>工具（可多选）</span></label>
         <div class="option-grid">
           <label v-for="tool in toolOptions" :key="tool" class="option-item">
-            <input v-model="configForm.tools" type="checkbox" :value="tool" /> {{ tool }}
+            <input v-model="configForm.tools" type="checkbox" :value="tool" @change="configTouched = true" /> {{ tool }}
           </label>
         </div>
         <label class="field"><span>技能（可多选）</span></label>
         <div class="option-grid">
           <label v-for="skill in skillOptions" :key="skill" class="option-item">
-            <input v-model="configForm.skills" type="checkbox" :value="skill" /> {{ skill }}
+            <input v-model="configForm.skills" type="checkbox" :value="skill" @change="configTouched = true" /> {{ skill }}
           </label>
         </div>
         <div class="backend-section">
@@ -177,6 +177,7 @@ const skillOptions = computed(() => {
 const configOpen = ref(false)
 const configAgent = ref(null)
 const configForm = reactive({ prompt: '', tools: [], skills: [] })
+const configTouched = ref(false) // 用户在弹窗内是否已修改；防止异步加载的旧配置回填覆盖勾选
 const savingConfig = ref(false)
 const configError = ref('')
 
@@ -299,6 +300,7 @@ async function openConfig(item) {
   configForm.prompt = item.prompt || ''
   configForm.tools = [...(item.tools || [])]
   configForm.skills = [...(item.skills || [])]
+  configTouched.value = false
   configError.value = ''
   configOpen.value = true
   await store.loadAgentAdapters()
@@ -309,7 +311,7 @@ async function openConfig(item) {
   previewResult.value = ''
   try {
     const fresh = await store.loadAgentConfig(item.id)
-    if (fresh && configOpen.value && configAgent.value?.id === item.id) {
+    if (fresh && !configTouched.value && configOpen.value && configAgent.value?.id === item.id) {
       configForm.prompt = fresh.prompt || ''
       configForm.tools = [...(fresh.tools || [])]
       configForm.skills = [...(fresh.skills || [])]
@@ -341,6 +343,10 @@ async function submitConfig() {
       await store.bindAgentAdapter(configAgent.value.id, backendChoice.value)
       originalBinding.value = backendChoice.value
     }
+    configAgent.value.tools = configForm.tools.slice()
+    configAgent.value.skills = configForm.skills.slice()
+    configAgent.value.prompt = configForm.prompt.trim()
+    configAgent.value.configured = true
     configOpen.value = false
     store.showToast(`智能体「${configAgent.value.name}」配置已保存`)
   } catch (err) {

@@ -3,11 +3,26 @@ const API_BASE = import.meta.env.VITE_API_BASE || '/api/v1'
 
 async function request(path, options = {}) {
   const headers = { 'Content-Type': 'application/json' }
+  // 超时兜底：裸 fetch 无默认超时，服务端卡住时 UI 会永久 loading（如保存按钮一直转圈）。
+  const method = (options.method || 'GET').toUpperCase()
+  const timeoutMs = options.timeoutMs ?? (method === 'GET' ? 30000 : 15000)
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
   // Logto BFF：凭证是后端签发的 HttpOnly Cookie，前端不接触 token。
-  const r = await fetch(`${API_BASE}${path}`, {
-    ...options, credentials: 'include',
-    headers: { ...headers, ...(options.headers || {}) },
-  })
+  let r
+  try {
+    r = await fetch(`${API_BASE}${path}`, {
+      ...options, credentials: 'include', signal: controller.signal,
+      headers: { ...headers, ...(options.headers || {}) },
+    })
+  } catch (err) {
+    if (err?.name === 'AbortError') {
+      throw new Error(`请求超时（${timeoutMs / 1000}s）：${path}`)
+    }
+    throw err
+  } finally {
+    clearTimeout(timer)
+  }
   const data = await r.json().catch(() => ({}))
   if (r.status === 401 && path !== '/auth/me') {
     const err = new Error(data.message || '未登录或会话已过期')

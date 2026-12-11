@@ -24,12 +24,13 @@ WORKDIR /app
 # （后者会被当成文件名报 Invalid requirement），故放到 /app/deps/ 下以目录安装。
 COPY backend/pyproject.toml /app/deps/pyproject.toml
 
-# 2) 装依赖：v2 = FastAPI + PG 驱动；rag = LLM 后端；market = AKShare + pandas。
-# 三组一次性安装，避免二次 pip 的依赖回退把已装的 pandas/akshare 卸掉；
-# market 必装：降级提示对用户无价值（工作流会产出"AKShare 未安装"的无效结果）。
+# 2) 装依赖：v2 = FastAPI + PG 驱动；rag = LLM 后端；market = AKShare + pandas；
+# dingtalk = 钉钉 Stream SDK（缺它日志会报 "dingtalk-stream SDK not installed"）。
+# 一次性安装，避免二次 pip 的依赖回退把已装的 pandas/akshare 卸掉；
+# market/dingtalk 必装：降级/禁用对用户无价值。
 RUN pip install --no-cache-dir --upgrade pip \
     && cd /app/deps \
-    && pip install --no-cache-dir --retries 5 ".[v2,rag,market]"
+    && pip install --no-cache-dir --retries 5 ".[v2,rag,market,dingtalk]"
 
 # 3) 再拷源码，放最后保证前面层的缓存不被频繁击穿
 COPY --chown=appuser:appgroup backend /app/backend

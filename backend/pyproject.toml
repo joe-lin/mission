@@ -67,6 +67,11 @@ market = [
   "akshare>=1.14,<2",
   "pandas>=2.0,<3",
 ]
+# ── 钉钉 Stream（主动推送/接收指令；凭据与开关在 settings 里）──
+# 代码用 Credential / DingTalkStreamClient / ChatbotHandler 这套 API，0.17+ 稳定。
+dingtalk = [
+  "dingtalk-stream>=0.17,<1",
+]
 
 # 9.5 ② 精确版本：23 项依赖已全部与 agentenv 实测对齐（唯一事实源），按 v2 / rag 两组拆分。
 #   - requires-python 由 >=3.10 收紧到 >=3.12（agentenv 实测 3.12.7）。
