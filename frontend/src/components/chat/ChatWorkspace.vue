@@ -35,6 +35,11 @@ const currentSessionName = computed(() => (
 
 onMounted(() => {
   if (!store.aiSessions.length) store.loadChatSessions()
+  // 重挂载时先用内存会话历史兜底：后端历史查询偶发超时，避免切回来瞬间闪空
+  const cur = store.aiSessions.find(s => s.id === store.currentChatSessionId)
+  if (cur?.messages?.length && !store.chatMessages.length) {
+    store.chatMessages = cur.messages.slice()
+  }
   store.loadChatHistory('ungrouped', store.currentChatSessionId || '')
 })
 

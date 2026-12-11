@@ -16,6 +16,8 @@ class AuditLog(Base):
     __tablename__ = "audit_log"
     __table_args__ = (
         Index("ix_audit_log_event_occurred", "event_id", "occurred_at"),
+        # 聊天历史读回：按 action + target_type + target_id 过滤、id 倒序取最近 N 条
+        Index("ix_audit_log_chat_history", "action", "target_type", "target_id", "id"),
         CheckConstraint("version >= 1", name="ck_audit_log_version"),
     )
 
