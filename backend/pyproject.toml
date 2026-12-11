@@ -40,6 +40,9 @@ v2 = [
   "logto==0.2.1",  # Logto BFF Web SDK（AUTH_ENABLED=true 时使用；agentenv 实测）
 ]
 # ── agentic-rag 旧工程：由 backend/requirements.txt 并入，逐项与 agentenv 实测一致 ──
+# 注：streamlit 及其 UI 链（pydeck/altair/pyarrow）已拆到独立 ui extra（见下）。
+# 生产入口 uvicorn app.main:app 不 import streamlit；只有旧独立 UI app_rag.py 需要，
+# 生产镜像不安装 ui，避免为一次性 UI 携带约 237MB 依赖。RAG 向量检索链保留在本组。
 rag = [
   # [llm] extra 才拉 litellm；agent/llm/factory.py 构造 LLM() 时 praison 强制 import litellm。
   # 裸装 praisonaiagents 会在生产报 "LiteLLM is required but not installed"。
@@ -57,8 +60,11 @@ rag = [
   # transformers>=5 因 torchvision 不可用而失败（沿用原 requirements.txt 说明）。
   "transformers==4.57.6",
   "tavily-python==0.8.5",
-  "streamlit==1.57.0",
   "requests==2.34.2",
+]
+# ── 旧独立 Streamlit UI（app_rag.py）：仅本地开发使用，生产镜像不安装 ──
+ui = [
+  "streamlit==1.57.0",
 ]
 # ── 股票行情数据源（stock-investment 工作流 script 节点用，可选重依赖）──
 # AKShare 免费无 token，覆盖 A股/港股/美股行情与基本面；迭代快，用下限约束。

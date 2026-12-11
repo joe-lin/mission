@@ -19,7 +19,9 @@ WORKDIR /build
 COPY backend/pyproject.toml /build/deps/pyproject.toml
 RUN pip install --no-cache-dir --upgrade pip \
     && cd /build/deps \
-    && pip install --no-cache-dir --retries 5 ".[v2,rag,market,dingtalk]"
+    && pip install --no-cache-dir --retries 5 ".[v2,rag,market,dingtalk]" \
+    && find /opt/venv -type d -name __pycache__ -prune -exec rm -rf {} + \
+    && find /opt/venv -type f -name '*.pyc' -delete
 
 # ============ Stage 2: runtime —— 只保留运行所需 ============
 FROM python:3.12-slim
