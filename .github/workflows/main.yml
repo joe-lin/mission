@@ -151,6 +151,9 @@ jobs:
       # https://github.com/sigstore/cosign
       - name: Sign the published Docker image
         if: ${{ github.event_name != 'pull_request' }}
+        # sigstore/Rekor 偶发不可达（POST rekor.sigstore.dev 4 次重试失败），
+        # 签名失败不应阻塞已成功推送的镜像进入部署环节。
+        continue-on-error: true
         env:
           TAGS: ${{ steps.meta.outputs.tags }}
           DIGEST: ${{ steps.build-and-push.outputs.digest }}
