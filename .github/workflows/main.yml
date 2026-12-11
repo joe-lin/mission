@@ -179,9 +179,8 @@ jobs:
           port: ${{ secrets.SSH_PORT }}
           key: ${{ secrets.SSH_PRIVATE_KEY }}
           # known_hosts: ${{ secrets.SSH_KNOWN_HOSTS }}
-          # 多阶段构建后镜像层 ID 全变，生产端首次需全量拉取，拉速慢时超过默认 10m 会被强杀
-          command_timeout: 30m
-          script_stop: true
+          # 多阶段构建后镜像层 ID 全变，生产端首次需全量拉取；留足超时，且失效层一次预热后转增量
+          command_timeout: 60m
           envs: GHCR_TOKEN,GHCR_USER
           script: bash /home/ubuntu/mission/deploy.sh
 

@@ -35,8 +35,8 @@ else
 fi
 [[ -e "$NPM_GLOBAL/bin/codebuddy" ]] || { echo "未找到 codebuddy: $NPM_GLOBAL/bin/codebuddy" >&2; exit 1; }
 
-echo "==> 拉取镜像"
-docker compose --env-file .env pull
+echo "==> 拉取镜像（仅 mission，避免 logto/postgres 重复拉取阻塞部署）"
+docker compose --env-file .env pull mission
 
 echo "==> 数据库迁移"
 # 必须在 backend/ 目录执行；生产用 settings.DB_URI (PostgreSQL)。
