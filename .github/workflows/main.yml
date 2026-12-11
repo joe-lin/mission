@@ -61,17 +61,15 @@ jobs:
 
       - name: Install backend deps
         working-directory: backend
+        # 与生产镜像 install extras 保持一致，让 CI 真正覆盖 rag/dingtalk 依赖链
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[v2,market]"
+          pip install -e ".[v2,rag,market,dingtalk]"
 
       - name: Backend tests
         working-directory: backend
         # 临时 SQLite 由 tests/conftest.py 在导入期固定，测试不会连生产库。
         run: python -m pytest -q
-
-      - name: Install litellm for deploy smoke
-        run: pip install litellm
 
       - name: Deploy smoke (prompts / litellm / alembic / DB_URI)
         working-directory: backend
