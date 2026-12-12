@@ -1,13 +1,14 @@
 <template>
-  <section class="discover-view" role="region" :aria-label="mode === 'teams' ? 'AI 团队' : '智能体'">
+  <section class="discover-view" role="region" :aria-label="isTeams ? 'AI 团队' : isSkills ? '技能库' : '智能体'">
     <header class="discover-head">
       <div class="view-tabs" role="tablist" aria-label="目录类型">
-        <button type="button" class="view-tab" :class="{ active: !isTeams }" :aria-selected="!isTeams" @click="switchMode('agents')">智能体</button>
+        <button type="button" class="view-tab" :class="{ active: !isTeams && !isSkills }" :aria-selected="!isTeams && !isSkills" @click="switchMode('agents')">智能体</button>
         <button type="button" class="view-tab" :class="{ active: isTeams }" :aria-selected="isTeams" @click="switchMode('teams')">AI 团队</button>
+        <button type="button" class="view-tab" :class="{ active: isSkills }" :aria-selected="isSkills" @click="switchMode('skills')">技能库</button>
       </div>
       <div class="discover-actions">
-        <input v-model="query" class="discover-search" type="search" :placeholder="mode === 'teams' ? '搜索 AI 团队...' : '搜索智能体...'" />
-        <AppButton variant="accent" size="sm" @click="openCreate">＋ {{ mode === 'teams' ? '创建我的 AI 团队' : '创建我的智能体' }}</AppButton>
+        <input v-model="query" class="discover-search" type="search" :placeholder="isTeams ? '搜索 AI 团队...' : isSkills ? '搜索技能...' : '搜索智能体...'" />
+        <AppButton v-if="!isSkills" variant="accent" size="sm" @click="openCreate">＋ {{ isTeams ? '创建我的 AI 团队' : '创建我的智能体' }}</AppButton>
       </div>
     </header>
 
@@ -15,43 +16,69 @@
     <p v-else-if="store.catalogLoading && !total" class="discover-empty">正在加载目录…</p>
 
     <template v-else>
-      <div class="cat-bar" role="group" aria-label="分类筛选">
-        <button type="button" class="cat-pill" :class="{ active: category === 'all' }" @click="category = 'all'">全部</button>
-        <button
-          v-for="c in categories" :key="c.key" type="button" class="cat-pill"
-          :class="{ active: category === c.key }" @click="category = c.key"
-        >{{ c.label }} <span class="cat-count">{{ c.count }}</span></button>
-      </div>
+      <!-- 技能库：来自后端 capability manifest（kind=skill），内置常量即事实源 -->
+      <template v-if="isSkills">
+        <div v-if="!filteredSkills.length" class="discover-empty">没有匹配项，换个关键词试试。</div>
+        <div v-else class="card-grid">
+          <article v-for="s in filteredSkills" :key="s.name" class="agent-card skill-card">
+            <span class="card-avatar" aria-hidden="true">🧩</span>
+            <div class="card-main">
+              <div class="card-title-row">
+                <h4 class="card-name">{{ s.name }}</h4>
+                <span class="card-badge">{{ s.enabled === false ? '已停用' : '已启用' }}</span>
+                <span v-if="s.version" class="card-badge is-backend">v{{ s.version }}</span>
+              </div>
+              <p class="card-desc">{{ s.description || '暂无描述' }}</p>
+              <div class="card-tags" v-if="s.permissions?.length">
+                <span v-for="p in s.permissions" :key="p" class="tag">{{ p }}</span>
+              </div>
+            </div>
+            <div class="card-foot">
+              <span class="skill-binding">{{ s.executor_binding || 'prompt_only' }}</span>
+            </div>
+          </article>
+        </div>
+      </template>
 
-      <div v-if="!filtered.length" class="discover-empty">没有匹配项，换个关键词或分类试试。</div>
-      <div v-else class="card-grid">
-        <article v-for="item in filtered" :key="item.id" class="agent-card">
-          <span class="card-avatar" aria-hidden="true">{{ item.avatar || (mode === 'teams' ? '👥' : '🤖') }}</span>
-          <div class="card-main">
-            <div class="card-title-row">
-              <h4 class="card-name">{{ item.name }}</h4>
-              <span class="card-badge" :class="{ 'is-custom': !item.builtin }">{{ item.builtin ? '内置' : '自定义' }}</span>
-              <span v-if="bindingLabel(item)" class="card-badge is-backend" :title="`运行后端：${bindingLabel(item)}`">{{ bindingLabel(item) }}</span>
+      <template v-else>
+        <div class="cat-bar" role="group" aria-label="分类筛选">
+          <button type="button" class="cat-pill" :class="{ active: category === 'all' }" @click="category = 'all'">全部</button>
+          <button
+            v-for="c in categories" :key="c.key" type="button" class="cat-pill"
+            :class="{ active: category === c.key }" @click="category = c.key"
+          >{{ c.label }} <span class="cat-count">{{ c.count }}</span></button>
+        </div>
+
+        <div v-if="!filtered.length" class="discover-empty">没有匹配项，换个关键词或分类试试。</div>
+        <div v-else class="card-grid">
+          <article v-for="item in filtered" :key="item.id" class="agent-card">
+            <span class="card-avatar" aria-hidden="true">{{ item.avatar || (isTeams ? '👥' : '🤖') }}</span>
+            <div class="card-main">
+              <div class="card-title-row">
+                <h4 class="card-name">{{ item.name }}</h4>
+                <span class="card-badge" :class="{ 'is-custom': !item.builtin }">{{ item.builtin ? '内置' : '自定义' }}</span>
+                <span v-if="bindingLabel(item)" class="card-badge is-backend" :title="`运行后端：${bindingLabel(item)}`">{{ bindingLabel(item) }}</span>
+              </div>
+              <p class="card-desc">{{ item.description || '暂无描述' }}</p>
+              <div v-if="isTeams" class="member-row">
+                <span v-for="m in (item.members || []).slice(0, 6)" :key="m.agent_id" class="member-chip" :title="m.name">{{ m.avatar || '🤖' }}</span>
+                <span v-if="(item.members || []).length > 6" class="member-more">+{{ item.members.length - 6 }}</span>
+                <span class="member-count">{{ (item.members || []).length }} 成员</span>
+              </div>
+              <div class="card-tags" v-if="item.tags?.length">
+                <span v-for="t in item.tags" :key="t" class="tag">{{ t }}</span>
+              </div>
             </div>
-            <p class="card-desc">{{ item.description || '暂无描述' }}</p>
-            <div v-if="mode === 'teams'" class="member-row">
-              <span v-for="m in (item.members || []).slice(0, 6)" :key="m.agent_id" class="member-chip" :title="m.name">{{ m.avatar || '🤖' }}</span>
-              <span v-if="(item.members || []).length > 6" class="member-more">+{{ item.members.length - 6 }}</span>
-              <span class="member-count">{{ (item.members || []).length }} 成员</span>
+            <div class="card-foot">
+              <AppButton variant="primary" size="sm" @click="onPrimary(item)">
+                {{ isTeams ? '创建' : '聊天' }}
+              </AppButton>
+              <button v-if="!isTeams" type="button" class="card-config" title="配置提示词、工具、技能" @click="openConfig(item)">配置</button>
+              <button v-if="!item.builtin" type="button" class="card-del" title="删除" @click="onDelete(item)">删除</button>
             </div>
-            <div class="card-tags" v-if="item.tags?.length">
-              <span v-for="t in item.tags" :key="t" class="tag">{{ t }}</span>
-            </div>
-          </div>
-          <div class="card-foot">
-            <AppButton variant="primary" size="sm" @click="onPrimary(item)">
-              {{ mode === 'teams' ? '创建' : '聊天' }}
-            </AppButton>
-            <button v-if="!isTeams" type="button" class="card-config" title="配置提示词、工具、技能" @click="openConfig(item)">配置</button>
-            <button v-if="!item.builtin" type="button" class="card-del" title="删除" @click="onDelete(item)">删除</button>
-          </div>
-        </article>
-      </div>
+          </article>
+        </div>
+      </template>
     </template>
 
     <!-- 自定义创建弹窗 -->
@@ -249,10 +276,20 @@ function onBackendChoice() {
 onMounted(() => { store.loadAgentAdapters() })
 
 const isTeams = computed(() => props.mode === 'teams')
+const isSkills = computed(() => props.mode === 'skills')
 const catalog = computed(() => isTeams.value ? store.teamCatalog : store.agentCatalog)
 const items = computed(() => isTeams.value ? (store.teamCatalog.teams || []) : (store.agentCatalog.agents || []))
 const categories = computed(() => catalog.value.categories || [{ key: 'all', label: '全部' }])
 const total = computed(() => items.value.length)
+
+// 技能库：后端 capability manifest（kind=skill）即事实源；前端已随目录一并加载
+const skills = computed(() => (store.capabilityManifests?.skills || []).filter((m) => m.kind !== 'tool'))
+const filteredSkills = computed(() => {
+  const q = query.value.trim().toLowerCase()
+  return skills.value.filter((s) =>
+    !q || `${s.name} ${s.description || ''} ${(s.permissions || []).join(' ')}`.toLowerCase().includes(q)
+  )
+})
 
 const filtered = computed(() => {
   const q = query.value.trim().toLowerCase()
@@ -495,4 +532,8 @@ async function onDelete(item) {
 .preview-out { margin: 0; padding: 8px 10px; border-radius: 6px; background: var(--paper-2, #F3EFE9); color: var(--ink); font-size: var(--fs-11); white-space: pre-wrap; word-break: break-all; }
 .form-error { font-size: var(--fs-11); color: var(--bad); margin-bottom: var(--s2); }
 .modal-actions { display: flex; justify-content: flex-end; gap: var(--s2); }
+/* 技能库卡片 */
+.skill-card .card-name { font-family: var(--mono, monospace); }
+.skill-card .card-badge { color: var(--chat-brand-strong, #6F9C82); border-color: var(--chat-brand, #8DB89E); }
+.skill-binding { font-family: var(--mono, monospace); font-size: var(--fs-10); color: var(--muted); }
 </style>

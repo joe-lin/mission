@@ -76,3 +76,52 @@ describe('AgentDiscover 运行后端展示名', () => {
     w.unmount()
   })
 })
+
+describe('AgentDiscover 技能库 tab', () => {
+  beforeEach(() => setActivePinia(createPinia()))
+
+  async function mountSkills() {
+    const store = useMissionStore()
+    store.loadAgentAdapters = vi.fn(async () => {})
+    store.capabilityManifests = {
+      tools: [{ name: 'web_search', kind: 'tool', description: '检索', enabled: true }],
+      skills: [
+        { name: 'grill-me', kind: 'skill', version: '1.0', description: '深度需求访谈', permissions: [], enabled: true, executor_binding: 'prompt_only' },
+        { name: 'workflow', kind: 'skill', version: '1.0', description: '交给工作流推进', permissions: ['workflow_write'], enabled: true, executor_binding: 'prompt_only' },
+      ],
+    }
+    const w = mount(AgentDiscover, { props: { mode: 'skills' } })
+    await w.vm.$nextTick()
+    return w
+  }
+
+  it('列出技能卡片，不显示创建智能体按钮', async () => {
+    const w = await mountSkills()
+    const tabs = w.findAll('.view-tab').map((t) => t.text())
+    expect(tabs).toContain('技能库')
+    expect(w.find('.view-tab.active').text()).toBe('技能库')
+    const cards = w.findAll('.skill-card')
+    expect(cards.length).toBe(2)
+    expect(cards[0].text()).toContain('grill-me')
+    expect(cards[0].text()).toContain('深度需求访谈')
+    expect(w.find('.discover-actions button').exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('搜索框按技能名/描述过滤', async () => {
+    const w = await mountSkills()
+    await w.find('.discover-search').setValue('工作流')
+    await w.vm.$nextTick()
+    const cards = w.findAll('.skill-card')
+    expect(cards.length).toBe(1)
+    expect(cards[0].text()).toContain('workflow')
+    w.unmount()
+  })
+
+  it('只列技能不列工具', async () => {
+    const w = await mountSkills()
+    const text = w.findAll('.skill-card').map((c) => c.text()).join(' ')
+    expect(text).not.toContain('web_search')
+    w.unmount()
+  })
+})

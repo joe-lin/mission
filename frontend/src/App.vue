@@ -15,10 +15,11 @@ const views = {
   'chat': ChatHub,
   'agents': AgentDiscover,
   'teams': AgentDiscover,
+  'skills': AgentDiscover,
   'workflow': WorkflowView,
 }
 const currentView = computed(() => views[store.topView] || EventInboxView)
-const currentProps = computed(() => store.topView === 'teams' ? { mode: 'teams' } : {})
+const currentProps = computed(() => ['teams', 'skills'].includes(store.topView) ? { mode: store.topView } : {})
 
 onMounted(() => {
   store.loadAuthUser()
