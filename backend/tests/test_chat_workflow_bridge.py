@@ -66,9 +66,11 @@ async def test_launch_posts_card_and_history_returns_it(app_client, db_session):
 
 @pytest.mark.asyncio
 async def test_dispatch_workflow_advance_terminal_posts_card(db_session):
+    """聊天触发的 run 到终态时回推完成卡片。"""
     run_id = "run-terminal-1"
     state = WorkflowRunState(
-        run_id=run_id, workflow_id=DEFAULT_ID, status="succeeded", session_id="g-term"
+        run_id=run_id, workflow_id=DEFAULT_ID, status="succeeded", session_id="g-term",
+        inputs={workflow_chat_service.CHAT_SOURCE_KEY: workflow_chat_service.CHAT_SOURCE_VALUE},
     )
     await chat_repo.insert_workflow_run(
         db_session, run_id, DEFAULT_ID, state.model_dump(), session_id="g-term"
@@ -79,14 +81,43 @@ async def test_dispatch_workflow_advance_terminal_posts_card(db_session):
         "topic": "workflow_advance",
         "payload": {
             "run_id": run_id, "workflow_id": DEFAULT_ID, "group_id": "g-term",
+            "input": {workflow_chat_service.CHAT_SOURCE_KEY: workflow_chat_service.CHAT_SOURCE_VALUE},
         },
     }
     out = await event_worker.dispatch(db_session, task)
     assert out["status"] == "succeeded" and out["advanced"] is False
+    assert out["card_posted"] is True
 
     rows = await audit_repo.list_group_chat_history(db_session, "g-term")
     cards = [audit_repo.chat_message_payload(r).get("workflow_card") for r in rows]
     assert any(c and c["run_id"] == run_id and c["status"] == "succeeded" for c in cards)
+
+
+@pytest.mark.asyncio
+async def test_dispatch_management_run_posts_no_card(db_session):
+    """管理页触发的 run（无 chat 来源标记）到终态时不回推聊天卡片。"""
+    run_id = "run-mgmt-1"
+    state = WorkflowRunState(
+        run_id=run_id, workflow_id=DEFAULT_ID, status="succeeded", session_id="ng-mgmt"
+    )
+    await chat_repo.insert_workflow_run(
+        db_session, run_id, DEFAULT_ID, state.model_dump(), session_id="ng-mgmt"
+    )
+    await db_session.commit()
+
+    task = {
+        "topic": "workflow_advance",
+        "payload": {
+            "run_id": run_id, "workflow_id": DEFAULT_ID,
+            "input": {"direction": "管理页启动"},
+        },
+    }
+    out = await event_worker.dispatch(db_session, task)
+    assert out["status"] == "succeeded" and out["card_posted"] is False
+
+    rows = await audit_repo.list_group_chat_history(db_session, "ng-mgmt")
+    cards = [audit_repo.chat_message_payload(r).get("workflow_card") for r in rows]
+    assert not [c for c in cards if c and c.get("run_id") == run_id]
 
 
 @pytest.mark.asyncio

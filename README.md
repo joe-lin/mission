@@ -52,6 +52,8 @@ mission/
 
 ---
 
+![alt text](image.png)
+
 ## 快速开始（本地开发）
 
 ### 1. 后端依赖与配置

@@ -484,6 +484,43 @@ describe('工作流实例节点审批', () => {
     w.unmount()
   })
 
+  it('工作流列表收拢为按钮，展开后按更新时间倒序并分页', async () => {
+    const store = useMissionStore()
+    vi.spyOn(store, 'loadWorkflows').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflow').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflowVersions').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflowRuns').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflowRun').mockResolvedValue()
+    vi.spyOn(store, 'loadCatalogs').mockResolvedValue()
+    vi.stubGlobal('EventSource', class { close() {} })
+    store.workflow = { definition: { version: 1, name: 'demo', nodes: [], edges: [] } }
+    store.workflowList = Array.from({ length: 7 }, (_, i) => ({
+      workflow_id: `wf-${i}`, name: `工作流${i}`, updated_at: `2026-12-0${i + 1} 10:00:00`,
+    }))
+    store.workflowRuns = []
+
+    const w = mount(WorkflowView)
+    await flushPromises()
+
+    // 默认收拢：只有展开按钮，不渲染列表项
+    expect(w.find('.wf-list-toggle').exists()).toBe(true)
+    expect(w.findAll('.wf-list-item')).toHaveLength(0)
+
+    await w.find('.wf-list-toggle').trigger('click')
+    await flushPromises()
+
+    // 按更新时间倒序，第一页 5 条
+    expect(w.findAll('.wf-list-name').map((el) => el.text())).toEqual([
+      '工作流6', '工作流5', '工作流4', '工作流3', '工作流2',
+    ])
+    expect(w.find('.wf-list-pager').text()).toContain('1 / 2')
+
+    await w.findAll('.wf-list-pager button')[1].trigger('click')
+    await flushPromises()
+    expect(w.findAll('.wf-list-name').map((el) => el.text())).toEqual(['工作流1', '工作流0'])
+    w.unmount()
+  })
+
   it('仅重跑节点时向后端传 only_node', async () => {
     const store = useMissionStore()
     vi.spyOn(store, 'loadWorkflows').mockResolvedValue()

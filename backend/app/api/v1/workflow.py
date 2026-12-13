@@ -19,8 +19,8 @@ from app.repositories import chat_repo
 from app.services import outbox_service
 from app.workflows import (
     CODE_DELIVERY_ID, DEFAULT_ID, PICTURE_BOOK_ID, STOCK_INVESTMENT_ID,
-    code_delivery_workflow, default_workflow, picture_book_workflow,
-    stock_investment_workflow,
+    WECHAT_ARTICLE_ID, code_delivery_workflow, default_workflow,
+    picture_book_workflow, stock_investment_workflow, wechat_article_workflow,
 )
 from app.schemas.workflow import (
     WorkflowApproveIn, WorkflowCloneIn, WorkflowContinueIn, WorkflowDefinition,
@@ -36,6 +36,7 @@ _BUILTIN: dict[str, callable] = {
     STOCK_INVESTMENT_ID: stock_investment_workflow,
     CODE_DELIVERY_ID: code_delivery_workflow,
     PICTURE_BOOK_ID: picture_book_workflow,
+    WECHAT_ARTICLE_ID: wechat_article_workflow,
 }
 
 
@@ -447,11 +448,12 @@ async def continue_run(
         actor_ref=actor_ref, request_id=request_id,
     )
     from app.services import workflow_chat_service
-    await workflow_chat_service.post_card(
-        session, state,
-        chat_session_id=str((getattr(state, "inputs", {}) or {}).get("chat_session_id") or ""),
-        actor_ref=actor_ref, request_id=request_id, title=definition.name,
-    )
+    if workflow_chat_service.is_chat_source(state.inputs):
+        await workflow_chat_service.post_card(
+            session, state,
+            chat_session_id=str((getattr(state, "inputs", {}) or {}).get("chat_session_id") or ""),
+            actor_ref=actor_ref, request_id=request_id, title=definition.name,
+        )
     result = state.model_dump()
     await chat_repo.save_idempotency(
         session, idem_scope, idem_key, result, actor_ref=actor_ref, request_id=request_id
@@ -499,8 +501,12 @@ async def rerun_workflow_node(
             await engine._persist(
                 session, run_id, workflow_id, state, state.event_id, actor_ref, request_id,
             )
-            # task_id / 幂等键带 node + request_id，避免与启动任务的 run:{id} 冲突导致重跑不入队。
-            task_id = f"node-rerun-{run_id}-{node_id}-{request_id[:8] or 'bg'}"
+            # task_id / 幂等键必须每次重跑唯一：前端通常不传 request_id，若用
+            # request_id[:8] or 'bg' 作后缀，同一节点第二次重跑会因幂等键命中
+            # 被 enqueue 去重而不再入队，节点状态重置为 pending 后永远没人推进。
+            # 用 uuid 后缀保证每次重跑都能入队；调用方显式给的 idempotency_key 仍优先。
+            rerun_token = (request_id[:8] or "") + uuid.uuid4().hex[:8]
+            task_id = f"node-rerun-{run_id}-{node_id}-{rerun_token}"
             await outbox_service.enqueue(
                 session, topic="workflow_advance", task_id=task_id, run_id=run_id,
                 payload_data={
@@ -509,7 +515,7 @@ async def rerun_workflow_node(
                     "approval_ref": state.approval_ref,
                     "execution_approval_ref": state.execution_approval_ref,
                 },
-                idempotency_key=idem_key or f"node-rerun:{run_id}:{node_id}:{request_id[:8]}",
+                idempotency_key=idem_key or f"node-rerun:{run_id}:{node_id}:{rerun_token}",
                 event_id=state.event_id, actor_ref=actor_ref, request_id=request_id,
             )
             from app.services import event_worker
@@ -570,12 +576,13 @@ async def decide_gate(
         event_id=state.event_id, actor_ref=actor_ref, request_id=request_id,
     )
     from app.services import workflow_chat_service
-    await workflow_chat_service.post_card(
-        session, state,
-        chat_session_id=str((getattr(state, "inputs", {}) or {}).get("chat_session_id") or ""),
-        actor_ref=actor_ref, request_id=request_id,
-        text=f"已记录审批：{body.node_id} → {body.decision}",
-    )
+    if workflow_chat_service.is_chat_source(state.inputs):
+        await workflow_chat_service.post_card(
+            session, state,
+            chat_session_id=str((getattr(state, "inputs", {}) or {}).get("chat_session_id") or ""),
+            actor_ref=actor_ref, request_id=request_id,
+            text=f"已记录审批：{body.node_id} → {body.decision}",
+        )
     result = {"state": state.model_dump(), "receipt": receipt}
     await chat_repo.save_idempotency(
         session, idem_scope, idem_key, result, actor_ref=actor_ref, request_id=request_id

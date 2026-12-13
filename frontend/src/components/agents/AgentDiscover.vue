@@ -1,14 +1,15 @@
 <template>
-  <section class="discover-view" role="region" :aria-label="isTeams ? 'AI 团队' : isSkills ? '技能库' : '智能体'">
+  <section class="discover-view" role="region" :aria-label="isTeams ? 'AI 团队' : isSkills ? '技能库' : isTools ? '工具箱' : '智能体'">
     <header class="discover-head">
       <div class="view-tabs" role="tablist" aria-label="目录类型">
-        <button type="button" class="view-tab" :class="{ active: !isTeams && !isSkills }" :aria-selected="!isTeams && !isSkills" @click="switchMode('agents')">智能体</button>
+        <button type="button" class="view-tab" :class="{ active: !isTeams && !isSkills && !isTools }" :aria-selected="!isTeams && !isSkills && !isTools" @click="switchMode('agents')">智能体</button>
         <button type="button" class="view-tab" :class="{ active: isTeams }" :aria-selected="isTeams" @click="switchMode('teams')">AI 团队</button>
         <button type="button" class="view-tab" :class="{ active: isSkills }" :aria-selected="isSkills" @click="switchMode('skills')">技能库</button>
+        <button type="button" class="view-tab" :class="{ active: isTools }" :aria-selected="isTools" @click="switchMode('tools')">工具箱</button>
       </div>
       <div class="discover-actions">
-        <input v-model="query" class="discover-search" type="search" :placeholder="isTeams ? '搜索 AI 团队...' : isSkills ? '搜索技能...' : '搜索智能体...'" />
-        <AppButton v-if="!isSkills" variant="accent" size="sm" @click="openCreate">＋ {{ isTeams ? '创建我的 AI 团队' : '创建我的智能体' }}</AppButton>
+        <input v-model="query" class="discover-search" type="search" :placeholder="isTeams ? '搜索 AI 团队...' : isSkills ? '搜索技能...' : isTools ? '搜索工具...' : '搜索智能体...'" />
+        <AppButton v-if="!isSkills && !isTools" variant="accent" size="sm" @click="openCreate">＋ {{ isTeams ? '创建我的 AI 团队' : '创建我的智能体' }}</AppButton>
       </div>
     </header>
 
@@ -34,7 +35,33 @@
               </div>
             </div>
             <div class="card-foot">
-              <span class="skill-binding">{{ s.executor_binding || 'prompt_only' }}</span>
+              <span class="skill-binding" :title="s.executor_binding || 'prompt_only'">{{ shortBinding(s.executor_binding) }}</span>
+              <span v-if="s.timeout_s && s.timeout_s > 1" class="skill-meta">超时 {{ s.timeout_s }}s</span>
+            </div>
+          </article>
+        </div>
+      </template>
+
+      <!-- 工具箱：来自后端 capability manifest（kind=tool），内置常量即事实源 -->
+      <template v-else-if="isTools">
+        <div v-if="!filteredTools.length" class="discover-empty">没有匹配项，换个关键词试试。</div>
+        <div v-else class="card-grid">
+          <article v-for="t in filteredTools" :key="t.name" class="tool-card">
+            <div class="tool-head">
+              <span class="tool-avatar" aria-hidden="true">🛠️</span>
+              <div class="tool-title">
+                <h4 class="tool-name">{{ t.name }}</h4>
+                <span class="tool-badge" :class="{ 'is-off': t.enabled === false }">{{ t.enabled === false ? '已停用' : '已启用' }}</span>
+                <span v-if="t.version" class="tool-version">v{{ t.version }}</span>
+              </div>
+            </div>
+            <p class="tool-desc">{{ t.description || '暂无描述' }}</p>
+            <div class="tool-tags" v-if="t.permissions?.length">
+              <span v-for="p in t.permissions" :key="p" class="tool-tag">{{ p }}</span>
+            </div>
+            <div class="tool-foot">
+              <span class="tool-binding" :title="t.executor_binding || ''">{{ shortBinding(t.executor_binding) }}</span>
+              <span v-if="t.timeout_s" class="tool-timing">超时 {{ t.timeout_s }}s · 重试 {{ t.retry || 0 }}</span>
             </div>
           </article>
         </div>
@@ -97,6 +124,12 @@
             >{{ a.avatar }} {{ a.name }}</button>
           </div>
           <div class="field-note">已选 {{ form.member_ids.length }} 位成员</div>
+          <label class="field"><span>负责人 / Leader（可选，负责分解与汇总任务）</span>
+            <select v-model="form.leader_agent_id" class="field-select">
+              <option value="">不指定</option>
+              <option v-for="id in form.member_ids" :key="id" :value="id">{{ agentName(id) }}</option>
+            </select>
+          </label>
         </template>
         <template v-else>
           <label class="field"><span>人设 / 系统提示词</span><textarea v-model="form.prompt" rows="5" maxlength="4000" placeholder="描述它的身份、职责与回答风格…"></textarea></label>
@@ -192,7 +225,11 @@ const category = ref('all')
 const createOpen = ref(false)
 const creating = ref(false)
 const formError = ref('')
-const form = reactive({ name: '', description: '', prompt: '', avatar: '🤖', member_ids: [], tools: [], skills: [] })
+const form = reactive({ name: '', description: '', prompt: '', avatar: '🤖', member_ids: [], leader_agent_id: '', tools: [], skills: [] })
+function agentName(id) {
+  const a = (store.agentCatalog.agents || []).find((x) => x.id === id)
+  return a ? `${a.avatar || ''} ${a.name}`.trim() : id
+}
 const toolOptions = computed(() => {
   const names = (store.capabilityManifests?.tools || []).map((m) => m.name)
   return names.length ? names : ['web_search', 'stock_data_search']
@@ -277,6 +314,7 @@ onMounted(() => { store.loadAgentAdapters() })
 
 const isTeams = computed(() => props.mode === 'teams')
 const isSkills = computed(() => props.mode === 'skills')
+const isTools = computed(() => props.mode === 'tools')
 const catalog = computed(() => isTeams.value ? store.teamCatalog : store.agentCatalog)
 const items = computed(() => isTeams.value ? (store.teamCatalog.teams || []) : (store.agentCatalog.agents || []))
 const categories = computed(() => catalog.value.categories || [{ key: 'all', label: '全部' }])
@@ -288,6 +326,15 @@ const filteredSkills = computed(() => {
   const q = query.value.trim().toLowerCase()
   return skills.value.filter((s) =>
     !q || `${s.name} ${s.description || ''} ${(s.permissions || []).join(' ')}`.toLowerCase().includes(q)
+  )
+})
+
+// 工具箱：后端 capability manifest（kind=tool）即事实源
+const tools = computed(() => (store.capabilityManifests?.tools || []).filter((m) => m.kind !== 'skill'))
+const filteredTools = computed(() => {
+  const q = query.value.trim().toLowerCase()
+  return tools.value.filter((t) =>
+    !q || `${t.name} ${t.description || ''} ${(t.permissions || []).join(' ')}`.toLowerCase().includes(q)
   )
 })
 
@@ -304,16 +351,25 @@ function switchMode(target) {
   if (target !== props.mode) store.setTopView(target)
 }
 
+// 执行绑定是完整模块路径（如 tools.chat_tools.dispatch_chat_tool），卡片上只显示末段，完整值放 title。
+function shortBinding(binding) {
+  if (!binding) return 'tools.chat_tools'
+  const parts = String(binding).split('.')
+  return parts.length > 1 ? parts[parts.length - 1] : String(binding)
+}
+
 function openCreate() {
-  form.name = ''; form.description = ''; form.prompt = ''; form.avatar = '🤖'; form.member_ids = []
+  form.name = ''; form.description = ''; form.prompt = ''; form.avatar = '🤖'; form.member_ids = []; form.leader_agent_id = ''
   form.tools = ['web_search']; form.skills = []
   formError.value = ''
   createOpen.value = true
 }
 function toggleMember(id) {
   const i = form.member_ids.indexOf(id)
-  if (i >= 0) form.member_ids.splice(i, 1)
-  else form.member_ids.push(id)
+  if (i >= 0) {
+    form.member_ids.splice(i, 1)
+    if (form.leader_agent_id === id) form.leader_agent_id = ''
+  } else form.member_ids.push(id)
 }
 async function submitCreate() {
   if (!form.name.trim()) { formError.value = '请填写名称'; return }
@@ -322,7 +378,7 @@ async function submitCreate() {
   creating.value = true
   formError.value = ''
   const payload = isTeams.value
-    ? { name: form.name.trim(), description: form.description.trim(), member_ids: form.member_ids.slice(), tags: [] }
+    ? { name: form.name.trim(), description: form.description.trim(), member_ids: form.member_ids.slice(), leader_agent_id: form.leader_agent_id, tags: [] }
     : {
       name: form.name.trim(), description: form.description.trim(), prompt: form.prompt.trim(),
       avatar: form.avatar || '🤖', tools: form.tools.slice(), skills: form.skills.slice()
@@ -506,7 +562,7 @@ async function onDelete(item) {
 .modal-title { font-size: var(--fs-14); font-weight: 700; color: var(--ink); margin-bottom: var(--s3); }
 .field { display: flex; flex-direction: column; gap: 5px; margin-bottom: var(--s3); }
 .field > span { font-size: var(--fs-11); color: var(--muted); }
-.field input, .field textarea {
+.field input, .field textarea, .field-select {
   padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px;
   font-size: var(--fs-12); font-family: var(--sans); color: var(--ink); background: #fff; resize: vertical;
 }
@@ -536,4 +592,32 @@ async function onDelete(item) {
 .skill-card .card-name { font-family: var(--mono, monospace); }
 .skill-card .card-badge { color: var(--chat-brand-strong, #6F9C82); border-color: var(--chat-brand, #8DB89E); }
 .skill-binding { font-family: var(--mono, monospace); font-size: var(--fs-10); color: var(--muted); }
+.skill-meta { font-size: var(--fs-10); color: var(--muted); }
+/* 工具箱卡片：纵向分区，避免长执行绑定与徽章/描述互相挤压 */
+.tool-card {
+  display: flex; flex-direction: column; gap: 10px; padding: 16px;
+  border: 1px solid var(--line); border-radius: var(--r-md, 10px); background: var(--surface);
+  transition: box-shadow .15s, border-color .15s;
+}
+.tool-card:hover { border-color: var(--chat-brand, #8DB89E); box-shadow: var(--sh-sm); }
+.tool-head { display: flex; align-items: center; gap: 10px; }
+.tool-avatar {
+  width: 36px; height: 36px; flex: 0 0 36px; border-radius: 10px;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 20px; background: var(--paper-2, #F3EFE9);
+}
+.tool-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.tool-name { margin: 0; font-size: var(--fs-13); font-weight: 700; color: var(--ink); font-family: var(--mono, monospace); }
+.tool-badge { flex: 0 0 auto; font-size: var(--fs-10); color: #7A5CA8; border: 1px solid #B9A5D6; border-radius: 999px; padding: 2px 7px; }
+.tool-badge.is-off { color: var(--muted); border-color: var(--line); }
+.tool-version { font-size: var(--fs-10); color: var(--muted); }
+.tool-desc { margin: 0; font-size: var(--fs-11); line-height: 1.55; color: var(--muted); }
+.tool-tags { display: flex; flex-wrap: wrap; gap: 4px; }
+.tool-tag { font-size: var(--fs-10); color: var(--muted); background: var(--paper-2, #F3EFE9); border-radius: 4px; padding: 2px 6px; }
+.tool-foot {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  margin-top: auto; padding-top: 10px; border-top: 1px solid var(--line);
+}
+.tool-binding { font-family: var(--mono, monospace); font-size: var(--fs-10); color: var(--muted); }
+.tool-timing { font-size: var(--fs-10); color: var(--muted); }
 </style>

@@ -103,6 +103,20 @@ export const MissionRepository = {
   getBindings: () => list('/agent-adapters/bindings'),
   setBinding: (agentId, adapterId) => put(`/agent-adapters/bindings/${encodeURIComponent(agentId)}`, { adapter_id: adapterId }),
 
+  // 连接器
+  listConnectors: () => list('/connectors'),
+  saveMcpServer: (name, config) => put(`/connectors/mcp/${encodeURIComponent(name)}`, config),
+  deleteMcpServer: (name) => del(`/connectors/mcp/${encodeURIComponent(name)}`),
+  testMcpServer: (name) => post(`/connectors/mcp/${encodeURIComponent(name)}/test`),
+
+  // 运行回放 / 用量
+  getRunTimeline: (runKey) => list(`/runtime/runs/${encodeURIComponent(runKey)}/timeline`),
+  postEventChat: (eventId, text) => post(`/chat/${encodeURIComponent(eventId)}/chat`, { text, mode: 'live' }),
+  getUsage: (params = {}) => {
+    const q = Object.entries(params).filter(([, v]) => v).map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join('&')
+    return list(`/runtime/usage${q ? '?' + q : ''}`)
+  },
+
   // 工作流
   listWorkflows: () => list('/workflows'),
   getWorkflow: (id, version = '') => list(`/workflows/${encodeURIComponent(id)}${version ? `?version=${encodeURIComponent(version)}` : ''}`),

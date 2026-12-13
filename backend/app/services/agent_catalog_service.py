@@ -262,6 +262,7 @@ async def list_teams(session) -> TeamListOut:
             members=[_member(m) for m in (item.get("member_ids") or [])],
             builtin=False, tags=list(item.get("tags") or []),
             created_at=str(item.get("created_at") or ""),
+            leader_agent_id=str(item.get("leader_agent_id") or ""),
         ))
     counts: dict[str, int] = {}
     for t in teams:
@@ -307,10 +308,12 @@ async def create_team(session, body: CustomTeamIn) -> TeamOut:
     team_id = f"custom_team_{uuid.uuid4().hex[:8]}"
     created_at = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
     items = await _custom_items(session, "custom_team")
+    leader = body.leader_agent_id if body.leader_agent_id in body.member_ids else ""
     items.append({
         "id": team_id, "name": body.name, "description": body.description,
         "category": body.category, "member_ids": body.member_ids,
         "tags": body.tags, "created_at": created_at,
+        "leader_agent_id": leader,
     })
     await chat_repo.insert_catalog_snapshot(
         session, "custom_team", items,
@@ -322,6 +325,7 @@ async def create_team(session, body: CustomTeamIn) -> TeamOut:
         category=body.category, category_label=_label(body.category),
         members=[_member(m) for m in body.member_ids],
         builtin=False, tags=body.tags, created_at=created_at,
+        leader_agent_id=leader,
     )
 
 

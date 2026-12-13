@@ -38,6 +38,8 @@ v2 = [
   "httpx==0.28.1",
   "pytest-asyncio==1.5.0",  # B11 异步用例；Joe 2026-11-14 拍板安装，agentenv 实测 1.5.0，与 pytest 9.2.0 配套
   "logto==0.2.1",  # Logto BFF Web SDK（AUTH_ENABLED=true 时使用；agentenv 实测）
+  # MCP 运行时 client（连接器 stdio/http 工具调用；agentenv 实测 2.3.0，API 名 streamable_http_client）。
+  "mcp>=2.0,<3",
 ]
 # ── agentic-rag 旧工程：由 backend/requirements.txt 并入，逐项与 agentenv 实测一致 ──
 # 注：streamlit 及其 UI 链（pydeck/altair/pyarrow）已拆到独立 ui extra（见下）。

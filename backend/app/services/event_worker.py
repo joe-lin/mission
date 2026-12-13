@@ -437,11 +437,14 @@ async def _finish(session: AsyncSession, ctx: dict, result: dict) -> None:
 async def dispatch(
     session: AsyncSession, task: dict, *, actor_ref: str = "", request_id: str = "",
 ) -> dict:
-    """outbox topic 分派：只实现已落地的 handler，未知 topic 由调用方 dead-letter。
+    """outbox topic 分派：已落地的 handler 全在这里，未知 topic 由调用方 dead-letter。
 
-    日志监控的回推走 notify_delivery；聊天启动的工作流走 workflow_advance
-    （推进并把状态回推到聊天卡片）。其余 topic（timer_fired/event_dispatch/
-    event_inbox/memory_dreaming）未实现，显式 ValueError 让 outbox dead-letter。
+    - notify_delivery：通知投递（钉钉/站内/webhook）
+    - workflow_advance：聊天启动的工作流推进并回推卡片
+    - timer_fired：定时器到期 → 推进周期下次到期 + 唤醒事件内核（事件已由 timer 写入）
+    - event_inbox：幂等写一条 inbox 事件
+    - event_dispatch：唤醒事件内核处理 pending 事件
+    - memory_dreaming：确定性记忆整理（本地，无 LLM 直读）
     """
     topic = str(task.get("topic") or "")
     payload = task.get("payload") if isinstance(task.get("payload"), dict) else {}
@@ -451,6 +454,66 @@ async def dispatch(
         return await workflow_chat_service.advance(
             session, task, actor_ref=actor_ref, request_id=request_id,
         )
+
+    if topic == "timer_fired":
+        from app.services import timer_service
+        timer_id = str(payload.get("timer_id") or "")
+        due_at = str(payload.get("due_at") or "")
+        result: dict[str, Any] = {"topic": topic, "timer_id": timer_id}
+        # 周期 timer：推进 next_due_at，保证下一次到期继续触发；一次性 timer 保持终态。
+        if timer_id and due_at:
+            timers = await timer_service.list_timers(session)
+            current = next((t for t in timers if t["timer_id"] == timer_id), None)
+            if current and int(current.get("interval_s") or 0) > 0:
+                from datetime import datetime, timedelta, timezone
+                try:
+                    due = datetime.fromisoformat(due_at.replace("Z", "+00:00"))
+                    if due.tzinfo is None:
+                        due = due.replace(tzinfo=timezone.utc)
+                    next_due = (due + timedelta(seconds=int(current["interval_s"]))).isoformat()
+                    await timer_service.advance_due_at(
+                        session, timer_id=timer_id, next_due_at=next_due,
+                        actor_ref="server", request_id=request_id,
+                    )
+                    result["next_due_at"] = next_due
+                except (ValueError, TypeError):
+                    result["advance_error"] = "invalid due_at"
+            # 有绑定 event_id 的 timer：确保 inbox 事件存在（幂等）。
+            event_id = current.get("event_id") if current else None
+            if event_id:
+                result["event_id"] = event_id
+        notify()  # 唤醒事件内核处理刚写入的 pending 事件
+        result["notified"] = True
+        return result
+
+    if topic == "event_inbox":
+        from app.repositories import event_repo
+        event_id = str(payload.get("event_id") or task.get("event_id") or "")
+        if not event_id:
+            return {"topic": topic, "status": "skipped", "reason": "missing event_id"}
+        outcome = await event_repo.append_event(
+            session, event_id=event_id,
+            source=str(payload.get("source") or "outbox"),
+            type=str(payload.get("type") or "outbox.event"),
+            subject=str(payload.get("subject") or ""),
+            tx=str(payload.get("tx") or ""),
+            payload=payload.get("payload") if isinstance(payload.get("payload"), dict) else {},
+            actor_ref=actor_ref or "server", request_id=request_id,
+        )
+        return {"topic": topic, "event_id": event_id, "status": getattr(outcome, "status", "unknown")}
+
+    if topic == "event_dispatch":
+        # 轻量唤醒：pending 事件由 worker 主循环 scan 处理，这里只通知，避免重入事务。
+        notify()
+        return {"topic": topic, "notified": True}
+
+    if topic == "memory_dreaming":
+        return {
+            "topic": topic,
+            **await memory_dreaming_handler(
+                session, payload, actor_ref=actor_ref, request_id=request_id,
+            ),
+        }
 
     if topic == "notify_delivery":
         from app.channels import registry as channel_registry

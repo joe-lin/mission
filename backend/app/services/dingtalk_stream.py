@@ -25,6 +25,12 @@ from models import AsyncSessionFactory
 
 logger = logging.getLogger("mission.dingtalk_stream")
 
+# 跨进程状态共享：worker 进程把连接状态心跳写入 audit_log.app_config（零新增表），
+# API 主进程从同一张表读取，避免各读各的进程内单例导致 live 误报。
+STATUS_TARGET_ID = "dingtalk_stream_status"
+STATUS_HEARTBEAT_S = 30          # worker 心跳间隔（秒）
+STATUS_STALE_S = 90              # 超过该时长无心跳视为离线（3 个心跳周期）
+
 # [mission:xxx] token：完成通知带上事件号，用户回追问/allow/deny 即可接续。
 _MISSION_TOKEN = re.compile(r"\[mission:([A-Za-z0-9_.:-]+)\]")
 # 去 token 后按整词匹配（兼容中英文，不依赖 \b 对中文的判定）。
@@ -67,6 +73,7 @@ class DingtalkStreamClient:
         self._client: Any = None
         self._handler: Any = None
         self._task: asyncio.Task | None = None
+        self._heartbeat_task: asyncio.Task | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._closing = False
         self._state = "idle"
@@ -74,6 +81,36 @@ class DingtalkStreamClient:
         self._inbound_count = 0
         self._last_inbound_at: float | None = None
         self._last_chat_id = ""
+
+    async def publish_status(self) -> None:
+        """把当前状态快照写入共享 app_config，供 API 主进程读取真实在线状态。
+
+        write 失败仅降级为 debug 日志，绝不影响 Stream 主链路。
+        """
+        from app.repositories import chat_repo
+        from models import AsyncSessionFactory
+
+        snap = dict(self.status)
+        snap["published_at"] = time.time()
+        try:
+            async with AsyncSessionFactory() as s:
+                await chat_repo.insert_app_config(
+                    s, STATUS_TARGET_ID,
+                    {"action": "status", **snap},
+                    actor_ref="dingtalk-stream",
+                )
+                await s.commit()
+        except Exception as exc:  # noqa: BLE001 - 状态发布失败不影响连接
+            logger.debug("dingtalk status publish failed: %s", exc)
+
+    async def _heartbeat_loop(self) -> None:
+        """周期性发布心跳；worker 崩溃/退出后心跳停止，API 据新鲜度判定离线。"""
+        while not self._closing:
+            await self.publish_status()
+            try:
+                await asyncio.sleep(STATUS_HEARTBEAT_S)
+            except asyncio.CancelledError:
+                break
 
     @property
     def status(self) -> dict[str, Any]:
@@ -104,6 +141,9 @@ class DingtalkStreamClient:
         self._closing = False
         self._state = "connecting"
         self._task = asyncio.create_task(self._run(), name="mission-dingtalk-stream")
+        self._heartbeat_task = asyncio.create_task(
+            self._heartbeat_loop(), name="mission-dingtalk-heartbeat"
+        )
         return self._task
 
     async def stop(self, task: asyncio.Task | None = None, *, timeout_s: float = 1.0) -> None:
@@ -114,6 +154,13 @@ class DingtalkStreamClient:
         """
         self._closing = True
         self._state = "stopping"
+        if self._heartbeat_task is not None:
+            self._heartbeat_task.cancel()
+            try:
+                await self._heartbeat_task
+            except asyncio.CancelledError:
+                pass
+            self._heartbeat_task = None
         target = task or self._task
         try:
             if self._client is not None and hasattr(self._client, "close"):
@@ -132,6 +179,7 @@ class DingtalkStreamClient:
                 # 已知的 SDK 行为（cancel 后内部重连），非真实故障，降级为 info 避免刷屏。
                 logger.info("dingtalk stream stop waited %ss; forcing shutdown", timeout_s)
         self._state = "stopped"
+        await self.publish_status()
 
     async def _run(self) -> None:
         """跑 SDK 长连接：兼容 start() 为 coroutine 或同步阻塞两种形态。
@@ -161,6 +209,7 @@ class DingtalkStreamClient:
             )
             self._client = client
             self._state = "connected"
+            await self.publish_status()  # 立即发布 connected，无需等心跳周期
             import inspect
             if inspect.iscoroutinefunction(client.start):
                 await client.start()  # async SDK：在 event loop 里直接跑
@@ -173,6 +222,7 @@ class DingtalkStreamClient:
             self._state = "error"
             self._last_error = f"{type(exc).__name__}: {exc}"
             logger.warning("dingtalk stream exited: %s", self._last_error)
+            await self.publish_status()
 
     def _on_callback(self, callback: Any, sdk: Any) -> Any:
         """SDK 线程回调：归一化消息、allowlist、投递到后端 loop；始终 ack。"""

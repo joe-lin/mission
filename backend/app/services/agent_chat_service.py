@@ -152,9 +152,14 @@ async def chat(
             )
 
         declared_tools = await agent_catalog_capabilities(session, body.agent_id)
+        declared_skills = await agent_catalog_skills(session, body.agent_id)
+        # 聊天时临时选用的技能（如前端 slash 指令 /wechat-publisher）也纳入声明。
+        inline_skill = str(getattr(body, "skill", "") or "").strip()
+        if inline_skill and inline_skill not in declared_skills:
+            declared_skills = [*declared_skills, inline_skill]
         reply, _brief, usage = await chat_agent.run(
             prompt, body.mode, allow_brief=False, use_tools=True,
-            declared_tools=declared_tools,
+            declared_tools=declared_tools, declared_skills=declared_skills,
             adapter_id=adapter_id, adapter_config=adapter_config,
         )
     finally:
@@ -339,3 +344,16 @@ async def agent_catalog_capabilities(session, agent_id: str) -> list[str] | None
     from app.services import agent_catalog_service
     out = await agent_catalog_service.get_agent_config(session, agent_id)
     return out.tools if out else None
+
+
+async def agent_catalog_skills(session, agent_id: str) -> list[str]:
+    """返回 agent 显式声明的技能名（如 wechat-publisher）；未指定返回空。
+
+    技能默认不挂载：只有 agent 配置里显式勾选的技能才会进入 tool-calling 门禁，
+    避免公众号发布等高风险能力被默认开放。
+    """
+    if not agent_id:
+        return []
+    from app.services import agent_catalog_service
+    out = await agent_catalog_service.get_agent_config(session, agent_id)
+    return list(out.skills) if out else []

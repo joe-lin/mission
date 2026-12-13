@@ -1,22 +1,38 @@
-"""Logto BFF 会话：签名 Cookie 只存 sid，token 留在服务端进程内。
+"""Logto BFF 会话：签名 Cookie 只存 sid，token 留在服务端共享存储。
 
-不新增表；AUTH_ENABLED=false 时所有函数都不产生副作用。
-多 worker 部署需把 _SESSIONS 换成 Redis（见 docs/logto-auth-integration.md）。
+多 worker 一致性：会话以 append-only 快照存 audit_log（target_type='auth_session'，
+action='session_set'，after_json=整个 session dict），最新一条即当前状态。
+不新增表、不新增依赖；同步 engine 复用 settings.SYNC_DB_URI（SQLite/PG 均可）。
+AUTH_ENABLED=false 时所有函数都不产生副作用。
 """
 from __future__ import annotations
 
 import base64
 import hashlib
 import hmac
+import json
 import secrets
 import time
 from typing import Any
 
+from sqlalchemy import create_engine, select, text
+from sqlalchemy.orm import Session as SyncSession, sessionmaker
+
 from settings import (
-    AUTH_COOKIE_NAME, AUTH_SESSION_SECRET, AUTH_SESSION_TTL,
+    AUTH_COOKIE_NAME, AUTH_SESSION_SECRET, AUTH_SESSION_TTL, SYNC_DB_URI,
 )
 
-_SESSIONS: dict[str, dict[str, Any]] = {}
+_TARGET_TYPE = "auth_session"
+_ACTION = "session_set"
+
+# 复用同步 engine（pool_pre_ping 防长连接失效；SQLite 用 NullPool 避免跨线程共享连接）。
+_engine_kwargs: dict[str, Any] = {"pool_pre_ping": True, "future": True}
+if SYNC_DB_URI.startswith("sqlite"):
+    from sqlalchemy.pool import NullPool
+    _engine_kwargs["poolclass"] = NullPool
+
+_engine = create_engine(SYNC_DB_URI, **_engine_kwargs)
+_SyncSession = sessionmaker(bind=_engine, expire_on_commit=False)
 
 
 def _sign(sid: str) -> str:
@@ -24,10 +40,65 @@ def _sign(sid: str) -> str:
     return base64.urlsafe_b64encode(digest).decode().rstrip("=")
 
 
+def _load(sid: str) -> dict[str, Any] | None:
+    """读取 sid 最新会话快照。表不存在（未迁移）时返回 None，不崩。"""
+    try:
+        with _SyncSession() as s:
+            row = s.execute(
+                text(
+                    "SELECT after_json FROM audit_log "
+                    "WHERE target_type = :tt AND action = :ac AND target_id = :tid "
+                    "ORDER BY id DESC LIMIT 1"
+                ),
+                {"tt": _TARGET_TYPE, "ac": _ACTION, "tid": sid},
+            ).first()
+            if row is None:
+                return None
+            raw = row[0]
+            data = json.loads(raw) if isinstance(raw, str) else (raw or {})
+            return data if isinstance(data, dict) else None
+    except Exception:  # noqa: BLE001 - 表缺失/DB 不可用时降级为无会话
+        return None
+
+
+def _save(sid: str, session: dict[str, Any]) -> None:
+    """写入一条会话快照（append-only，后行覆盖前行）。"""
+    try:
+        with _SyncSession() as s:
+            s.execute(
+                text(
+                    "INSERT INTO audit_log "
+                    "(version, event_id, action, target_type, occurred_at, target_id, after_json, actor_ref, request_id) "
+                    "VALUES (1, NULL, :action, :tt, :at, :tid, :after, NULL, NULL)"
+                ),
+                {
+                    "action": _ACTION, "tt": _TARGET_TYPE, "tid": sid,
+                    "at": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime()),
+                    "after": json.dumps(session, ensure_ascii=False, default=str),
+                },
+            )
+            s.commit()
+    except Exception:  # noqa: BLE001 - 会话写失败不抛出，避免把认证错误变成 500
+        pass
+
+
 def issue_sid() -> str:
     sid = secrets.token_urlsafe(24)
-    _SESSIONS[sid] = {"exp": time.time() + AUTH_SESSION_TTL, "user": None}
+    _save(sid, {"exp": time.time() + AUTH_SESSION_TTL, "user": None})
     return sid
+
+
+def get_or_create(sid: str) -> dict[str, Any]:
+    """供 Logto Storage 使用：取会话 dict，不存在则建一条。"""
+    data = _load(sid)
+    if data is None:
+        data = {"exp": 0, "user": None, "logto": {}}
+    return data
+
+
+def save(sid: str, data: dict[str, Any]) -> None:
+    """供 Logto Storage 的 set/delete 回写整块会话。"""
+    _save(sid, data)
 
 
 def cookie_value(sid: str) -> str:
@@ -50,11 +121,11 @@ def session_from_request(request) -> dict[str, Any] | None:
     sid, _, sig = raw.partition(".")
     if not sid or not hmac.compare_digest(sig, _sign(sid)):
         return None
-    session = _SESSIONS.get(sid)
+    session = _load(sid)
     if session is None:
         return None
     if session.get("exp", 0) < time.time():
-        _SESSIONS.pop(sid, None)
+        clear_session_by_sid(sid)
         return None
     return session
 
@@ -64,10 +135,15 @@ def sid_from_request(request) -> str:
     sid, _, sig = raw.partition(".")
     if not sid or not hmac.compare_digest(sig, _sign(sid)):
         return ""
-    return sid if sid in _SESSIONS else ""
+    return sid if _load(sid) is not None else ""
 
 
 def clear_session(request) -> None:
     sid = sid_from_request(request)
     if sid:
-        _SESSIONS.pop(sid, None)
+        clear_session_by_sid(sid)
+
+
+def clear_session_by_sid(sid: str) -> None:
+    """清除会话：写一条 exp=0 的终态快照（append-only，不删历史）。"""
+    _save(sid, {"exp": 0, "user": None})

@@ -60,7 +60,9 @@ kill_tree() {
 
 port_listener() {
   local port="$1"
-  lsof -nP -iTCP:"$port" -sTCP:LISTEN 2>/dev/null | awk 'NR==2 {print $2}'
+  # set -o pipefail 下端口空闲时 lsof 返回 1 会让整个脚本提前退出，
+  # 用 `|| true` 吞掉该状态，让调用方拿到空字符串继续走启动流程。
+  { lsof -nP -iTCP:"$port" -sTCP:LISTEN 2>/dev/null || true; } | awk 'NR==2 {print $2}'
 }
 
 stop_one() {
@@ -266,15 +268,15 @@ status_targets() {
 
 ACTION="${1:-}"
 SERVICE="${2:-}"
+LINES="${3:-}"
 case "$ACTION" in
-  start|stop|restart|status)
+  start|stop|restart|status|logs)
     resolve_targets "$SERVICE"
     ;;
-  logs)
-    TARGETS=("${NAMES[@]}")
-    ;;
   *)
-    echo "Usage: $0 {start|stop|restart|status|logs} [main|worker|dingtalk|frontend]"
+    echo "Usage: $0 {start|stop|restart|status|logs} [main|worker|dingtalk|frontend] [lines]"
+    echo "  logs 示例: $0 logs main        # 只跟随后端日志"
+    echo "           $0 logs main 200    # 先显示最后 200 行，再持续跟随"
     exit 1
     ;;
 esac
@@ -294,6 +296,27 @@ case "$ACTION" in
     status_targets
     ;;
   logs)
-    tail -f "$RUN_DIR/main.log" "$RUN_DIR/worker.log" "$RUN_DIR/dingtalk.log" "$RUN_DIR/frontend.log"
+    log_files=()
+    for n in "${TARGETS[@]}"; do
+      f="$(log_file "$n")"
+      if [[ -f "$f" ]]; then
+        log_files+=("$f")
+      else
+        echo "$n: 无日志 $f（服务可能尚未启动过）" >&2
+      fi
+    done
+    if [[ ${#log_files[@]} -eq 0 ]]; then
+      echo "没有可查看的日志文件" >&2
+      exit 1
+    fi
+    if [[ -n "$LINES" ]]; then
+      if ! [[ "$LINES" =~ ^[0-9]+$ ]]; then
+        echo "lines 必须是正整数，例如: $0 logs main 200" >&2
+        exit 1
+      fi
+      tail -n "$LINES" -f "${log_files[@]}"
+    else
+      tail -f "${log_files[@]}"
+    fi
     ;;
 esac

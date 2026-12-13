@@ -9,9 +9,11 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 import uuid
 from dataclasses import dataclass
+from pathlib import Path
 
 from agent.runtime import metrics
 from app.schemas.agent_catalog import CapabilityManifest
@@ -53,8 +55,75 @@ MANIFESTS: dict[str, CapabilityManifest] = {
             permissions=[], enabled=True,
             executor_binding="prompt_only", timeout_s=1, retry=0,
         ),
+        CapabilityManifest(
+            name="wechat-publisher", kind="skill", version="1.1.6",
+            description="把含 Mermaid 的 Markdown 文章一键排版并发布到微信公众号（草稿箱/群发）",
+            permissions=["network_write"], enabled=True,
+            executor_binding="agent.tools.wechat_publisher.publish_wechat_oa",
+            timeout_s=600, retry=0,
+        ),
     ]
 }
+
+
+_SKILLS_DIR = Path(__file__).resolve().parents[1] / "skills"
+_FRONTMATTER_RE = re.compile(r"^---\s*\n(.*?)\n---", re.S)
+_FIELD_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*)\s*:\s*(.*)$")
+
+
+def _parse_frontmatter(text: str) -> dict[str, str]:
+    """解析 SKILL.md 的极简 YAML frontmatter（只需 key: value，避免引入 PyYAML）。"""
+    m = _FRONTMATTER_RE.match(text or "")
+    if not m:
+        return {}
+    out: dict[str, str] = {}
+    for line in m.group(1).splitlines():
+        f = _FIELD_RE.match(line.strip())
+        if f:
+            val = f.group(2).strip().strip('"').strip("'")
+            out[f.group(1)] = val
+    return out
+
+
+def scan_skill_directory(*, enabled: bool = False) -> list[CapabilityManifest]:
+    """扫描 agent/skills/*/SKILL.md，生成受控登记的 skill manifest。
+
+    默认 enabled=False：目录里有 SKILL.md 只是"可登记"，仍需显式启用才能被 agent 引用，
+    保持 Mission 的受控技能基线（不做开放市场）。
+    """
+    if not _SKILLS_DIR.is_dir():
+        return []
+    found: list[CapabilityManifest] = []
+    for d in sorted(_SKILLS_DIR.iterdir()):
+        if not d.is_dir():
+            continue
+        skill_file = d / "SKILL.md"
+        if not skill_file.is_file():
+            continue
+        try:
+            fm = _parse_frontmatter(skill_file.read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            continue
+        name = fm.get("name") or d.name
+        if name in MANIFESTS:  # 已由内置常量登记（如 grill-me），不重复
+            continue
+        found.append(CapabilityManifest(
+            name=name, kind="skill", version=fm.get("version", "0.1"),
+            description=(fm.get("description") or f"目录技能 {name}")[:200],
+            permissions=[], enabled=enabled,
+            executor_binding="prompt_only", timeout_s=1, retry=0,
+        ))
+    return found
+
+
+def register_discovered_skills(*, enabled: bool = False) -> list[str]:
+    """把扫描到的技能登记进 MANIFESTS，返回本次新增的名称。"""
+    added = []
+    for m in scan_skill_directory(enabled=enabled):
+        if m.name not in MANIFESTS:
+            MANIFESTS[m.name] = m
+            added.append(m.name)
+    return added
 
 
 @dataclass

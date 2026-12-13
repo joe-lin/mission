@@ -246,9 +246,26 @@ def strip_brief_markers(text: str) -> str:
     return cleaned.strip()
 
 
+def _make_mcp_callable(server: str, spec: dict):
+    """把一个 MCP 工具包装成带 docstring 的同步 callable（LLM 工具循环用）。"""
+    from tools.chat_tools import dispatch_chat_tool
+
+    fn_name = spec["name"]
+    remote = spec["tool"]
+    description = (spec.get("description") or f"MCP tool {remote}").replace("\n", " ")[:1024]
+
+    def _invoke(**kwargs) -> str:
+        return dispatch_chat_tool(fn_name, kwargs)
+
+    _invoke.__name__ = fn_name
+    _invoke.__doc__ = f"[MCP:{server}] {description}"
+    return _invoke
+
+
 async def run(
     prompt: str, mode: str = "live", *, allow_brief: bool = True,
     use_tools: bool = False, declared_tools: list[str] | None = None,
+    declared_skills: list[str] | None = None,
     adapter_id: str = "", adapter_config: dict | None = None,
     session_id: str = "",
 ) -> tuple[str, TopicBrief | None, dict]:
@@ -282,6 +299,7 @@ async def run(
         from tools.memory_tool import MEMORY_WRITE_TOOL, drain_capture, start_capture
         from tools.stock_data_tool import STOCK_DATA_TOOL
         from tools.web_search_tool import WEB_SEARCH_TOOL
+        from tools.wechat_publish_tool import WECHAT_PUBLISH_TOOL
         from tools.workflow_tool import (
             WORKFLOW_TOOL,
             drain_capture as drain_workflow_capture,
@@ -291,6 +309,10 @@ async def run(
         declared = list(declared_tools) if declared_tools is not None else [
             m.name for m in tool_registry.iter_manifests("tool") if m.enabled
         ]
+        # 显式声明的技能并入 declared，供 guard 校验；不进默认集合（fail-closed）。
+        for skill in (declared_skills or []):
+            if skill not in declared:
+                declared.append(skill)
         callable_by_name = {
             "web_search": WEB_SEARCH_TOOL,
             "stock_data_search": STOCK_DATA_TOOL,
@@ -307,6 +329,41 @@ async def run(
             WORKFLOW_TOOL.__name__: tool_registry.get_manifest("start_workflow", "tool"),
             "start_workflow": tool_registry.get_manifest("start_workflow", "tool"),
         }
+        # 公众号发布是高风险外部写操作：仅在 agent 显式声明 wechat-publisher 技能时挂载，
+        # 绝不进入上面的默认集合；manifest 取 skill 类型，走同一套 guard 门禁。
+        wechat_manifest = tool_registry.get_manifest("wechat-publisher", "skill")
+        if wechat_manifest and wechat_manifest.enabled and "wechat-publisher" in declared:
+            callable_by_name["wechat-publisher"] = WECHAT_PUBLISH_TOOL
+            func_to_manifest[WECHAT_PUBLISH_TOOL.__name__] = wechat_manifest
+            func_to_manifest["wechat-publisher"] = wechat_manifest
+
+        # MCP 工具：仅在 agent 显式声明 mcp:<server> 时挂载该 server 的工具，
+        # 动态注册 manifest（kind=tool）走同一套 guard 门禁；fail-closed 同上。
+        try:
+            from agent.tools.mcp_client import get_mcp_manager
+            from app.schemas.agent_catalog import CapabilityManifest
+            manager = get_mcp_manager()
+            for declared_name in list(declared):
+                if not declared_name.startswith("mcp:"):
+                    continue
+                server = declared_name.split(":", 1)[1]
+                for spec in manager.list_tools_sync(server):
+                    tname = spec["name"]
+                    callable_by_name[tname] = _make_mcp_callable(server, spec)
+                    dynamic = CapabilityManifest(
+                        name=tname, kind="tool", version="1.0",
+                        description=spec.get("description") or f"MCP 工具 {spec['tool']} @ {server}",
+                        permissions=[f"mcp:{server}"], enabled=True,
+                        executor_binding="tools.chat_tools.dispatch_chat_tool",
+                        timeout_s=60, retry=0,
+                    )
+                    func_to_manifest[tname] = dynamic
+                    func_to_manifest[callable_by_name[tname].__name__] = dynamic
+                    if tname not in declared:
+                        declared.append(tname)
+        except ImportError:
+            pass  # MCP SDK 未安装，跳过
+
         tool_callables = [callable_by_name[n] for n in declared if n in callable_by_name]
 
         def guarded_dispatch(function_name, arguments=None, **kwargs):
@@ -337,6 +394,12 @@ async def run(
                     "调用 start_workflow 填好 workflow_id 与 request；股票分析还要填 symbol（股票代码或名称）；"
                     "不要用纯文字承诺代替实际启动；进度和结论会在聊天里以卡片呈现。"
                 )
+                if "wechat-publisher" in callable_by_name:
+                    tool_hint += (
+                        "\n当用户明确要求把文章发到微信公众号 / 存草稿箱 / 公众号群发时，"
+                        "调用 wechat-publisher，填好 title 与 content（正文用 Markdown），"
+                        "默认 mode=draft；这是会实际发布到外部的操作，仅在用户明确要求时调用。"
+                    )
                 text, usage, tool_calls = llm_service.invoke_with_tools(
                     prompt + tool_hint, RunMode(mode), tool_callables, guarded_dispatch,
                 )

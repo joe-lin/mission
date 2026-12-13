@@ -430,11 +430,36 @@ async def _script_handler(inputs: dict, meta: dict) -> tuple[str, str]:
             "event": "script_exec", "language": language,
             "timeout_s": timeout_s, "script_path": path_value,
         })
-    return await asyncio.to_thread(
+    output, error = await asyncio.to_thread(
         _execute_script_sync, language=language, script=rendered,
         script_path=script_path, cwd=cwd, timeout_s=timeout_s,
         env=env, inputs=inputs,
     )
+    # 兜底：脚本以退出码 0 但 stdout JSON 里带 ❌ 错误结果时，判为节点失败，
+    # 避免「输出明明失败、状态却 succeeded」（如发布类脚本返回错误字符串而非抛异常）。
+    if not error:
+        error = _semantic_error_from_output(output)
+    return output, error
+
+
+def _semantic_error_from_output(output: str) -> str:
+    """从脚本 stdout 里识别语义失败：JSON.result/error 字段带 ❌ 或 ok=false。"""
+    text = str(output or "").strip()
+    if not text.startswith("{"):
+        return ""
+    try:
+        data = json.loads(text)
+    except (ValueError, TypeError):
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    if data.get("ok") is False:
+        return str(data.get("error") or data.get("result") or "脚本输出标记 ok=false")
+    for key in ("result", "error"):
+        value = str(data.get(key) or "").lstrip()
+        if value.startswith("❌"):
+            return value[:500]
+    return ""
 
 
 async def _agent_handler(inputs: dict, meta: dict) -> tuple[str, str]:

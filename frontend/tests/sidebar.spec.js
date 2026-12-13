@@ -1,6 +1,7 @@
-import { describe, it, expect, beforeEach } from 'vitest'
+import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
+import { useMissionStore } from '../src/stores/mission'
 import AppSidebar from '../src/components/layout/AppSidebar.vue'
 
 describe('AppSidebar 折叠交互', () => {
@@ -23,6 +24,18 @@ describe('AppSidebar 折叠交互', () => {
     await w.find('.side-toggle').trigger('click')
     expect(aside().classes()).toContain('collapsed')
 
+    w.unmount()
+  })
+
+  it('点击连接器入口切换到连接器视图并加载数据', async () => {
+    const store = useMissionStore()
+    store.loadConnectors = vi.fn(async () => {})
+    const w = mount(AppSidebar)
+    const btn = w.findAll('.side-item').find((b) => b.text().includes('连接器'))
+    expect(btn).toBeTruthy()
+    await btn.trigger('click')
+    expect(store.topView).toBe('connectors')
+    expect(store.loadConnectors).toHaveBeenCalled()
     w.unmount()
   })
 })

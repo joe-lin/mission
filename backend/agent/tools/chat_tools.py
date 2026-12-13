@@ -13,8 +13,10 @@ from typing import Any
 from tools.memory_tool import MEMORY_WRITE_TOOL, dispatch_memory_tool
 from tools.stock_data_tool import STOCK_DATA_TOOL, dispatch_stock_data
 from tools.web_search_tool import WEB_SEARCH_TOOL, dispatch_web_tool
+from tools.wechat_publish_tool import dispatch_wechat_publish
 from tools.workflow_tool import WORKFLOW_TOOL, dispatch_workflow_tool
 
+# 公众号发布不进默认 CHAT_TOOLS：它只在 agent 显式声明 wechat-publisher 时由 chat_agent 挂载。
 CHAT_TOOLS = [WEB_SEARCH_TOOL, STOCK_DATA_TOOL, MEMORY_WRITE_TOOL, WORKFLOW_TOOL]
 
 
@@ -27,4 +29,24 @@ def dispatch_chat_tool(function_name: str, arguments: dict | None = None, **kwar
         return dispatch_memory_tool(name, arguments, **kwargs)
     if name in ("start_workflow", "launch_workflow", "run_workflow"):
         return dispatch_workflow_tool(name, arguments, **kwargs)
+    if name in ("wechat-publisher", "publish_wechat_article", "publish_wechat_oa"):
+        return dispatch_wechat_publish(name, arguments, **kwargs)
+    if name.startswith("mcp__"):
+        # 工具名格式 mcp__<server>__<tool>；server 可能含下划线，用已知配置匹配。
+        try:
+            from agent.tools.mcp_client import get_mcp_manager
+            manager = get_mcp_manager()
+            for server in manager.server_configs():
+                prefix = f"mcp__{server}__"
+                if name.startswith(prefix):
+                    remote = name[len(prefix):]
+                    # 名字截断时以实际工具列表匹配为准
+                    for spec in manager.list_tools_sync(server):
+                        if spec["name"] == name:
+                            remote = spec["tool"]
+                            break
+                    return manager.call_tool_sync(server, remote, arguments or {})
+        except ImportError:
+            return "MCP SDK 未安装，无法调用 MCP 工具"
+        return f"MCP server 未声明或工具不可达: {name}"
     return dispatch_web_tool(name, arguments, **kwargs)

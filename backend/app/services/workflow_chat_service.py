@@ -19,6 +19,15 @@ from app.schemas.workflow import WorkflowRunState
 from models.audit_log import AuditLog
 
 TERMINAL_STATUSES = ("succeeded", "failed", "cancelled", "rejected")
+
+# 只有「聊天窗口触发」的 run 才回推聊天卡片。管理页/API 直接启动的 run 不带此标记。
+CHAT_SOURCE_KEY = "workflow_chat_source"
+CHAT_SOURCE_VALUE = "chat"
+
+
+def is_chat_source(inputs: dict | None) -> bool:
+    """判断 run 是否来自聊天窗口（含 CLI 走 launch 的显式 chat 投递）。"""
+    return str((inputs or {}).get(CHAT_SOURCE_KEY) or "") == CHAT_SOURCE_VALUE
 _STATUS_TEXT = {
     "running": "工作流执行中",
     "waiting": "等待人工审批",
@@ -131,6 +140,7 @@ async def launch(
     payload_data = {
         "request": str(request or ""),
         "chat_session_id": str(chat_session_id or ""),
+        CHAT_SOURCE_KEY: CHAT_SOURCE_VALUE,
     }
     if str(symbol or "").strip():
         payload_data["symbol"] = str(symbol).strip()
@@ -177,18 +187,23 @@ async def advance(
     state = await get_run_state(session, run_id)
     if state is None:
         return {"skipped": "run not found"}
+    # 只给聊天窗口触发的 run 回推卡片；管理页/API 启动的 run 不写聊天消息。
+    run_inputs = payload.get("input") if isinstance(payload.get("input"), dict) else {}
+    chat_source = is_chat_source(run_inputs) or is_chat_source(state.inputs)
     if state.status in TERMINAL_STATUSES or state.status == "waiting":
-        await post_card(session, state, group_id=group_id,
-                        chat_session_id=chat_session_id,
-                        actor_ref=actor_ref, request_id=request_id)
-        return {"status": state.status, "advanced": False}
+        if chat_source:
+            await post_card(session, state, group_id=group_id,
+                            chat_session_id=chat_session_id,
+                            actor_ref=actor_ref, request_id=request_id)
+        return {"status": state.status, "advanced": False, "card_posted": bool(chat_source)}
     definition = await _resolve_definition(session, workflow_id, prefer_builtin=True)
     state = await engine.run(
         session, definition, state, workflow_id=workflow_id,
-        inputs=payload.get("input") or {}, actor_ref=actor_ref, request_id=request_id,
+        inputs=run_inputs or {}, actor_ref=actor_ref, request_id=request_id,
     )
-    await post_card(
-        session, state, group_id=group_id, chat_session_id=chat_session_id,
-        actor_ref=actor_ref, request_id=request_id, title=definition.name,
-    )
-    return {"status": state.status, "advanced": True}
+    if chat_source:
+        await post_card(
+            session, state, group_id=group_id, chat_session_id=chat_session_id,
+            actor_ref=actor_ref, request_id=request_id, title=definition.name,
+        )
+    return {"status": state.status, "advanced": True, "card_posted": bool(chat_source)}

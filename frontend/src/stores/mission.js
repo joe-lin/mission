@@ -12,6 +12,8 @@ export const useMissionStore = defineStore('mission', {
     eventsStatus: 'all', eventsSearch: '', eventsLoading: false, eventsError: null,
     timeline: [], timelineKey: '', timelineLoading: false, timelineError: null,
     approvals: [], approvalsLoading: false,
+    runTimeline: [], runTimelineLoading: false, runTimelineError: null,
+    usage: { total: { calls: 0, prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 }, by_agent: [], recent: [] }, usageLoading: false,
     // ===== 案例库（goodcase/badcase）=====
     cases: [], caseCounts: { all: 0, goodcase: 0, badcase: 0 },
     casesLabel: 'all', casesLoading: false, casesError: null,
@@ -48,7 +50,9 @@ export const useMissionStore = defineStore('mission', {
     groupSpeakingName: '',
     // ===== 智能体目录 =====
     agentCatalog: [], teamCatalog: [], catalogLoading: false, catalogError: null,
-    agentAdapters: [], capabilityManifests: [], adapterError: null,
+    agentAdapters: [], capabilityManifests: { tools: [], skills: [] }, adapterError: null,
+    // ===== 连接器 =====
+    connectors: { builtins: [], custom_mcp: [], total: 0, connected: 0 }, connectorsLoading: false, connectorsError: null,
     // ===== 工作流 =====
     workflowList: [], workflow: null, workflowLoading: false, workflowError: null,
     workflowRuns: [], workflowRun: null, workflowEvents: [], workflowVersions: [],
@@ -90,6 +94,48 @@ export const useMissionStore = defineStore('mission', {
     setTopView(view) {
       this.topView = view
       if (view === 'event-inbox') this.fetchEvents()
+      if (view === 'connectors') this.loadConnectors()
+    },
+    // ===== 连接器 =====
+    async loadConnectors() {
+      this.connectorsLoading = true
+      this.connectorsError = null
+      try {
+        this.connectors = await MissionRepository.listConnectors() || { builtins: [], custom_mcp: [], total: 0, connected: 0 }
+      } catch (e) {
+        this.connectorsError = e.message || '加载连接器失败'
+      } finally {
+        this.connectorsLoading = false
+      }
+    },
+    async saveMcpServer(name, config) {
+      try {
+        await MissionRepository.saveMcpServer(name, config)
+        await this.loadConnectors()
+        return true
+      } catch (e) {
+        this.connectorsError = e.message || '保存 MCP 服务器失败'
+        return false
+      }
+    },
+    async deleteMcpServer(name) {
+      try {
+        await MissionRepository.deleteMcpServer(name)
+        await this.loadConnectors()
+        return true
+      } catch (e) {
+        this.connectorsError = e.message || '删除 MCP 服务器失败'
+        return false
+      }
+    },
+    async testMcpServer(name) {
+      try {
+        const out = await MissionRepository.testMcpServer(name)
+        await this.loadConnectors()
+        return out
+      } catch (e) {
+        return { ok: false, error: e.message || '测试 MCP 连接失败' }
+      }
     },
     openWorkflowRun(workflowId, runId) {
       if (!workflowId || !runId) return
@@ -135,6 +181,25 @@ export const useMissionStore = defineStore('mission', {
       this.approvalsLoading = true
       try { this.approvals = await MissionRepository.listApprovals(key) }
       finally { this.approvalsLoading = false }
+    },
+    async fetchRunTimeline(key) {
+      this.runTimelineLoading = true; this.runTimelineError = null; this.runTimeline = []
+      try {
+        const data = await MissionRepository.getRunTimeline(key)
+        this.runTimeline = Array.isArray(data.steps) ? data.steps : []
+      } catch (e) {
+        this.runTimelineError = e.message || '加载运行回放失败'
+      } finally { this.runTimelineLoading = false }
+    },
+    async fetchUsage(params = {}) {
+      this.usageLoading = true
+      try { this.usage = await MissionRepository.getUsage(params) }
+      finally { this.usageLoading = false }
+    },
+    async steerEvent(key, text) {
+      const out = await MissionRepository.postEventChat(key, text)
+      await Promise.all([this.fetchTimeline(key), this.fetchEvents()])
+      return out
     },
     async decideApproval(key, payload) {
       await MissionRepository.decideApproval(key, payload)
@@ -577,7 +642,11 @@ export const useMissionStore = defineStore('mission', {
       } catch (e) { this.workflowError = e.message; return null }
     },
     async deleteWorkflow(id) {
-      await MissionRepository.deleteWorkflow(id); await this.loadWorkflows()
+      try {
+        await MissionRepository.deleteWorkflow(id)
+        await this.loadWorkflows()
+        return true
+      } catch (e) { this.workflowError = e.message; return false }
     },
     async loadWorkflowVersions(id) {
       try { this.workflowVersions = await MissionRepository.listWorkflowVersions(id) }

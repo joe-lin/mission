@@ -29,7 +29,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
 from app.api.v1 import (
-    auth, memory, agents, workflow, runtime_ops, timers, sources, agent_adapters, event_inbox, chat, cli,
+    auth, memory, agents, workflow, runtime_ops, timers, sources, agent_adapters, connectors, event_inbox, chat, cli,
 )
 from agent.runtime.contracts import AgentRateLimitError, AgentRunError
 from dependencies import get_current_user, require_agent_token
@@ -43,26 +43,63 @@ logger = get_logger()
 
 @asynccontextmanager
 async def lifespan(application: FastAPI):
-    """后台常驻任务生命周期：Event Worker + 钉钉 Stream（均默认关闭）。"""
+    """后台常驻任务生命周期：MCP 连接池 + Event Worker + 钉钉 Stream。"""
+    # 技能库：扫描 agent/skills/ 目录登记为受控技能（默认 disabled，需显式启用）。
+    try:
+        from agent.runtime.tool_registry import register_discovered_skills
+        added = register_discovered_skills(enabled=False)
+        if added:
+            logger.info("skills discovered (disabled by default): %s", ", ".join(added))
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("skill discovery skipped: %s", exc)
+
+    # MCP client：绑定主 loop 并从 DB 注册已启用的 MCP server（失败不阻断启动）。
+    try:
+        from agent.tools.mcp_client import bind_loop
+        from app.services import connector_service
+        from models import AsyncSessionFactory
+
+        bind_loop(asyncio.get_running_loop())
+        async with AsyncSessionFactory() as _s:
+            raw = await connector_service.read_mcp_config_raw(_s)
+        try:
+            from agent.tools.mcp_client import get_mcp_manager
+            get_mcp_manager().register(raw)
+        except ImportError:
+            logger.warning("MCP SDK 未安装，跳过 MCP client 初始化")
+    except Exception as exc:  # noqa: BLE001 - MCP 是可选能力，初始化失败降级
+        logger.warning("MCP init skipped: %s: %s", type(exc).__name__, exc)
+
     # mission.sh 以独立进程管理 Worker/Stream 时，主进程不再重复拉起同任务。
-    if os.getenv("MISSION_EXTERNAL_WORKERS", "").strip().lower() in {"1", "true", "yes"}:
+    external = os.getenv("MISSION_EXTERNAL_WORKERS", "").strip().lower() in {"1", "true", "yes"}
+    if external:
         logger.info("external workers mode: skip in-process event worker and dingtalk stream")
-        yield
-        return
 
     from app.services import event_worker
-
-    task = asyncio.create_task(event_worker.loop())
-    scheduler_task = asyncio.create_task(event_worker.scheduler_loop())
     from app.services import dingtalk_stream
-    stream_task = dingtalk_stream.start()
+
+    tasks = []
+    stream_task = None
+    if not external:
+        tasks.extend([
+            asyncio.create_task(event_worker.loop()),
+            asyncio.create_task(event_worker.scheduler_loop()),
+        ])
+        stream_task = dingtalk_stream.start()
     try:
         yield
     finally:
-        await dingtalk_stream.stop(stream_task)
-        for background in (task, scheduler_task):
+        # 关闭 MCP 连接池
+        try:
+            from agent.tools.mcp_client import get_mcp_manager
+            await get_mcp_manager().aclose()
+        except Exception:
+            pass
+        if stream_task is not None:
+            await dingtalk_stream.stop(stream_task)
+        for background in tasks:
             background.cancel()
-        for background in (task, scheduler_task):
+        for background in tasks:
             try:
                 await background
             except asyncio.CancelledError:
@@ -122,6 +159,7 @@ app.include_router(runtime_ops.router, prefix="/api/v1", dependencies=_auth_deps
 app.include_router(timers.router, prefix="/api/v1", dependencies=_auth_deps)
 app.include_router(sources.router, prefix="/api/v1")
 app.include_router(agent_adapters.router, prefix="/api/v1", dependencies=_auth_deps)
+app.include_router(connectors.router, prefix="/api/v1", dependencies=_auth_deps)
 app.include_router(event_inbox.router, prefix="/api/v1", dependencies=_auth_deps)
 # CLI/脚本：只用 X-Agent-Token 鉴权（配置时），不要求浏览器 BFF 会话。
 app.include_router(cli.router, prefix="/api/v1", dependencies=[Depends(require_agent_token)])

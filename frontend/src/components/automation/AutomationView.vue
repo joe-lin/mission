@@ -106,7 +106,7 @@
 </template>
 
 <script setup>
-import { computed, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { useMissionStore } from '@/stores/mission.js'
 import AppButton from '@/components/common/AppButton.vue'
 
@@ -119,6 +119,8 @@ const submitting = ref(false)
 const selected = ref(null)
 
 const form = reactive({ kind: 'follow_up', dueAt: '', intervalMin: 60, prompt: '' })
+
+onMounted(() => { store.loadTimers() })
 
 const CATEGORY_LABELS = { work: '工作', life: '生活' }
 const templates = [

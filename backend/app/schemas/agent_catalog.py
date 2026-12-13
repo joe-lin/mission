@@ -85,6 +85,7 @@ class TeamOut(BaseModel):
     builtin: bool = True
     tags: list[str] = Field(default_factory=list)
     created_at: str = ""
+    leader_agent_id: str = ""
 
 
 class TeamListOut(BaseModel):
@@ -98,6 +99,7 @@ class CustomTeamIn(BaseModel):
     description: str = Field(default="", max_length=200)
     category: str = Field(default="custom", max_length=32)
     member_ids: list[str] = Field(default_factory=list, max_length=16)
+    leader_agent_id: str = Field(default="", max_length=64)
     tags: list[str] = Field(default_factory=list, max_length=8)
     avatar: str = Field(default="👥", max_length=4)
     actor_ref: str = ""

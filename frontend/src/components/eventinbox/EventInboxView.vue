@@ -19,6 +19,11 @@ function switchView(tab) {
   if (tab === 'cases') store.fetchCases()
 }
 
+function refreshAll() {
+  const listRefresh = viewTab.value === 'cases' ? store.fetchCases() : store.fetchEvents()
+  return Promise.all([listRefresh, store.fetchUsage()])
+}
+
 async function markCase(key, label) {
   const current = store.currentCaseKey === key
     ? store.currentCase
@@ -104,6 +109,7 @@ function toggleExpand(key) {
 function switchTab(tab) {
   detailTab.value = tab
   if (tab === 'approvals') store.fetchApprovals(expandedKey.value)
+  if (tab === 'replay') store.fetchRunTimeline(expandedKey.value)
 }
 
 const TERMINAL_STATUSES = new Set(['done', 'failed', 'dropped'])
@@ -116,6 +122,23 @@ function pendingApproval() {
   return store.approvals.find((a) =>
     ['', 'pending', 'waiting'].includes(String(a.decision || '').toLowerCase())
   ) || store.approvals[0]
+}
+
+const steerText = ref('')
+const steerLoading = ref(false)
+async function steer(ev) {
+  const text = steerText.value.trim()
+  if (!text || steerLoading.value) return
+  steerLoading.value = true
+  try {
+    await store.steerEvent(ev.key, text)
+    steerText.value = ''
+    store.showToast('追问已追加到当前事件', 'info')
+  } catch (e) {
+    store.showToast(e.message || '追问失败', 'error')
+  } finally {
+    steerLoading.value = false
+  }
 }
 
 async function decide(decision) {
@@ -146,6 +169,7 @@ async function reviewDiff(step, decision) {
 onMounted(() => {
   store.fetchEvents()
   store.fetchCases()
+  store.fetchUsage()
 })
 </script>
 
@@ -156,8 +180,16 @@ onMounted(() => {
         <h3>事件箱</h3>
         <p class="inbox-sub">事件驱动处理链路 · 共 {{ store.eventsTotal }} 个事件</p>
       </div>
-      <AppButton variant="ghost" size="sm" :loading="viewTab === 'cases' ? store.casesLoading : store.eventsLoading" @click="viewTab === 'cases' ? store.fetchCases() : store.fetchEvents()">刷新</AppButton>
+      <AppButton variant="ghost" size="sm" :loading="viewTab === 'cases' ? store.casesLoading : store.eventsLoading" @click="refreshAll">刷新</AppButton>
     </header>
+
+    <div class="usage-strip">
+      <span class="usage-title">Token 用量</span>
+      <span>调用 {{ store.usage?.total?.calls || 0 }}</span>
+      <span>输入 {{ store.usage?.total?.prompt_tokens || 0 }}</span>
+      <span>输出 {{ store.usage?.total?.completion_tokens || 0 }}</span>
+      <span>合计 <b>{{ store.usage?.total?.total_tokens || 0 }}</b></span>
+    </div>
 
     <div class="view-tabs">
       <button type="button" :class="{ active: viewTab === 'events' }" @click="switchView('events')">事件列表</button>
@@ -205,7 +237,17 @@ onMounted(() => {
             <div class="detail-tabs">
               <button type="button" :class="{ active: detailTab === 'timeline' }" @click="switchTab('timeline')">处理过程</button>
               <button type="button" :class="{ active: detailTab === 'approvals' }" @click="switchTab('approvals')">审批记录</button>
+              <button type="button" :class="{ active: detailTab === 'replay' }" @click="switchTab('replay')">运行回放</button>
               <button type="button" class="detail-close" @click="toggleExpand(ev.key)">收起</button>
+            </div>
+
+            <div v-if="!TERMINAL_STATUSES.has(ev.status)" class="steer-box" @click.stop>
+              <input
+                v-model="steerText" class="steer-input" type="text"
+                :placeholder="`追问 / 追加指令到事件 ${ev.key}（并入当前处理轮次）`"
+                @keyup.enter="steer(ev)"
+              />
+              <AppButton variant="ghost" size="sm" :loading="steerLoading" :disabled="!steerText.trim()" @click="steer(ev)">追加</AppButton>
             </div>
 
             <template v-if="detailTab === 'timeline'">
@@ -244,6 +286,21 @@ onMounted(() => {
                   @click="markCase(ev.key, 'badcase')"
                 >👎 问题案例</AppButton>
               </div>
+            </template>
+
+            <template v-else-if="detailTab === 'replay'">
+              <p v-if="store.runTimelineLoading" class="detail-empty">正在加载运行回放…</p>
+              <p v-else-if="store.runTimelineError" class="detail-empty is-error" role="alert">{{ store.runTimelineError }}</p>
+              <p v-else-if="!store.runTimeline.length" class="detail-empty">暂无运行记录</p>
+              <ol v-else class="detail-timeline replay-timeline">
+                <li v-for="step in store.runTimeline" :key="`${step.source}-${step.seq}`" class="detail-step">
+                  <span class="step-at mono">{{ localTime(step.at) }}</span>
+                  <span class="replay-source">{{ step.source === 'event' ? '事件' : '审计' }}</span>
+                  <span class="step-action">{{ actionLabel(step.kind) }}</span>
+                  <StatusBadge :kind="step.status === 'succeeded' ? 'ok' : step.status === 'failed' ? 'bad' : 'info'" :label="step.status || '—'" />
+                  <span class="step-detail">{{ stepSummary({ detail: step.detail }) }}</span>
+                </li>
+              </ol>
             </template>
 
             <template v-else>
@@ -315,6 +372,9 @@ onMounted(() => {
 .inbox-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: var(--s3); }
 .inbox-head h3 { margin: 0; font-size: var(--fs-16); }
 .inbox-sub { margin: var(--s1) 0 0; color: var(--muted); font-size: var(--fs-12); }
+.usage-strip { display: flex; align-items: center; gap: var(--s3); flex-wrap: wrap; padding: 8px 12px; margin-bottom: var(--s3); border: 1px solid var(--line); border-radius: 8px; background: var(--paper-2, #F3EFE9); font-size: var(--fs-11); color: var(--muted); }
+.usage-title { font-weight: var(--fw-600); color: var(--ink); }
+.usage-strip b { color: var(--accent-strong); }
 .view-tabs { display: flex; gap: var(--s1); margin-bottom: var(--s3); border-bottom: 1px solid var(--line); }
 .view-tabs button { border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--muted); padding: 6px 14px; font-size: var(--fs-13); cursor: pointer; }
 .view-tabs button.active { border-bottom-color: var(--accent); color: var(--accent-strong); font-weight: var(--fw-600); }
@@ -349,6 +409,8 @@ onMounted(() => {
 .inbox-subject { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .inbox-time { color: var(--muted); }
 .inbox-detail { margin-top: var(--s3); padding-top: var(--s3); border-top: 1px dashed var(--line); }
+.steer-box { display: flex; gap: var(--s2); align-items: center; margin-bottom: var(--s2); padding: 8px; border: 1px solid var(--accent-soft); border-radius: 8px; background: var(--accent-soft, rgba(0,0,0,.02)); }
+.steer-input { flex: 1 1 auto; min-width: 0; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; font-size: var(--fs-12); color: var(--ink); background: var(--surface); }
 .detail-tabs { display: flex; gap: var(--s2); margin-bottom: var(--s2); }
 .detail-tabs button { border: 0; background: transparent; color: var(--muted); cursor: pointer; font-size: var(--fs-12); }
 .detail-tabs button.active { color: var(--accent-strong); font-weight: var(--fw-600); }
@@ -358,6 +420,7 @@ onMounted(() => {
 .detail-timeline { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--s2); }
 .detail-step { display: flex; align-items: baseline; gap: var(--s2); font-size: var(--fs-12); }
 .step-at { flex: 0 0 150px; color: var(--muted); font-size: var(--fs-11); }
+.replay-source { flex: 0 0 32px; color: var(--muted); font-size: var(--fs-10); }
 .step-action { flex: 0 0 100px; font-weight: var(--fw-600); }
 .step-detail { flex: 1 1 auto; min-width: 0; color: var(--muted); white-space: pre-wrap; word-break: break-word; }
 .diff-block { width: 100%; margin-top: 6px; }

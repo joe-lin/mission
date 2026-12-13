@@ -7,7 +7,9 @@ import ToastHost from './components/common/ToastHost.vue'
 import EventInboxView from './components/eventinbox/EventInboxView.vue'
 import ChatHub from './components/chat/ChatHub.vue'
 import AgentDiscover from './components/agents/AgentDiscover.vue'
+import ConnectorView from './components/connectors/ConnectorView.vue'
 import WorkflowView from './components/workflow/WorkflowView.vue'
+import AutomationView from './components/automation/AutomationView.vue'
 
 const store = useMissionStore()
 const views = {
@@ -16,10 +18,13 @@ const views = {
   'agents': AgentDiscover,
   'teams': AgentDiscover,
   'skills': AgentDiscover,
+  'tools': AgentDiscover,
+  'connectors': ConnectorView,
   'workflow': WorkflowView,
+  'automation': AutomationView,
 }
 const currentView = computed(() => views[store.topView] || EventInboxView)
-const currentProps = computed(() => ['teams', 'skills'].includes(store.topView) ? { mode: store.topView } : {})
+const currentProps = computed(() => ['teams', 'skills', 'tools'].includes(store.topView) ? { mode: store.topView } : {})
 
 onMounted(() => {
   store.loadAuthUser()

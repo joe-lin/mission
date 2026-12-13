@@ -124,4 +124,81 @@ describe('AgentDiscover 技能库 tab', () => {
     expect(text).not.toContain('web_search')
     w.unmount()
   })
+
+  it('展示微信公众号发布技能，长执行绑定精简显示', async () => {
+    const store = useMissionStore()
+    store.loadAgentAdapters = vi.fn(async () => {})
+    store.capabilityManifests = {
+      tools: [],
+      skills: [
+        { name: 'wechat-publisher', kind: 'skill', version: '1.1.6',
+          description: '把含 Mermaid 的文章一键发布到微信公众号',
+          permissions: ['network_write'], enabled: true,
+          executor_binding: 'agent.tools.wechat_publisher.publish_wechat_oa', timeout_s: 600 },
+      ],
+    }
+    const w = mount(AgentDiscover, { props: { mode: 'skills' } })
+    await w.vm.$nextTick()
+    const cards = w.findAll('.skill-card')
+    expect(cards.length).toBe(1)
+    expect(cards[0].text()).toContain('wechat-publisher')
+    expect(cards[0].text()).toContain('network_write')
+    expect(cards[0].text()).toContain('超时 600s')
+    expect(cards[0].text()).toContain('publish_wechat_oa')
+    expect(cards[0].text()).not.toContain('agent.tools.wechat_publisher.publish_wechat_oa')
+    w.unmount()
+  })
+})
+
+describe('AgentDiscover 工具箱 tab', () => {
+  beforeEach(() => setActivePinia(createPinia()))
+
+  async function mountTools() {
+    const store = useMissionStore()
+    store.loadAgentAdapters = vi.fn(async () => {})
+    store.capabilityManifests = {
+      tools: [
+        { name: 'web_search', kind: 'tool', version: '1.0', description: '公开网页检索',
+          permissions: ['network_read'], enabled: true, executor_binding: 'tools.chat_tools.dispatch_chat_tool', timeout_s: 30, retry: 1 },
+        { name: 'memory_write', kind: 'tool', version: '1.0', description: '写入全局记忆',
+          permissions: ['memory_write'], enabled: true, executor_binding: 'tools.chat_tools.dispatch_chat_tool', timeout_s: 5, retry: 0 },
+      ],
+      skills: [
+        { name: 'grill-me', kind: 'skill', version: '1.0', description: '深度需求访谈', permissions: [], enabled: true, executor_binding: 'prompt_only' },
+      ],
+    }
+    const w = mount(AgentDiscover, { props: { mode: 'tools' } })
+    await w.vm.$nextTick()
+    return w
+  }
+
+  it('列出工具卡片，不显示创建按钮', async () => {
+    const w = await mountTools()
+    const tabs = w.findAll('.view-tab').map((t) => t.text())
+    expect(tabs).toContain('工具箱')
+    expect(w.find('.view-tab.active').text()).toBe('工具箱')
+    const cards = w.findAll('.tool-card')
+    expect(cards.length).toBe(2)
+    expect(cards[0].text()).toContain('web_search')
+    expect(cards[0].text()).toContain('超时 30s')
+    expect(w.find('.discover-actions button').exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('搜索按工具名/描述/权限过滤', async () => {
+    const w = await mountTools()
+    await w.find('.discover-search').setValue('memory_write')
+    await w.vm.$nextTick()
+    const cards = w.findAll('.tool-card')
+    expect(cards.length).toBe(1)
+    expect(cards[0].text()).toContain('memory_write')
+    w.unmount()
+  })
+
+  it('只列工具不列技能', async () => {
+    const w = await mountTools()
+    const text = w.findAll('.tool-card').map((c) => c.text()).join(' ')
+    expect(text).not.toContain('grill-me')
+    w.unmount()
+  })
 })

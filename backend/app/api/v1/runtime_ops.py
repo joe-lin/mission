@@ -4,6 +4,8 @@ drain 入口复用 event_worker.dispatch，保证手动 drain 与后台 Worker �
 """
 from __future__ import annotations
 
+from typing import Any
+
 from fastapi import APIRouter, Body, Depends, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -142,3 +144,66 @@ async def list_artifacts(run_id: str = "", session: AsyncSession = Depends(get_s
 @router.get("/metrics")
 async def get_metrics():
     return success(metrics.snapshot())
+
+
+@router.get("/runs/{run_key}/timeline")
+async def get_run_timeline(
+    run_key: str, limit: int = 500, session: AsyncSession = Depends(get_session),
+):
+    """运行级回放：按 event_id / 工作流 run_id / session_id 聚合全部步骤。"""
+    from app.services import run_timeline_service
+    return success(await run_timeline_service.build_timeline(session, run_key=run_key, limit=limit))
+
+
+@router.get("/usage")
+async def get_usage(
+    agent_id: str = "", event_id: str = "", limit: int = 500,
+    session: AsyncSession = Depends(get_session),
+):
+    """Token 用量汇总：从 event_action_log(agent_run) 的 detail 聚合，按 agent/event 维度。"""
+    from sqlalchemy import select
+    from models.event_action_log import EventActionLog
+
+    stmt = select(EventActionLog).where(EventActionLog.action == "agent_run")
+    if event_id:
+        stmt = stmt.where(EventActionLog.event_id == event_id)
+    stmt = stmt.order_by(EventActionLog.id.desc()).limit(limit)
+    rows = (await session.execute(stmt)).scalars().all()
+
+    by_agent: dict[str, dict[str, int]] = {}
+    items: list[dict[str, Any]] = []
+    for row in rows:
+        detail = {}
+        try:
+            import json
+            detail = json.loads(row.detail_json or "{}")
+        except (ValueError, TypeError):
+            pass
+        usage = detail.get("token_usage") or {}
+        aid = str(row.actor_ref or "unknown")
+        if agent_id and aid != agent_id:
+            continue
+        p = int(usage.get("prompt_tokens") or 0)
+        c = int(usage.get("completion_tokens") or 0)
+        t = int(usage.get("total_tokens") or p + c)
+        bucket = by_agent.setdefault(aid, {
+            "calls": 0, "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0,
+        })
+        bucket["calls"] += 1
+        bucket["prompt_tokens"] += p
+        bucket["completion_tokens"] += c
+        bucket["total_tokens"] += t
+        items.append({
+            "event_id": row.event_id, "agent_id": aid, "status": row.status,
+            "at": row.occurred_at,
+            "prompt_tokens": p, "completion_tokens": c, "total_tokens": t,
+        })
+    total = {"calls": len(items), "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+    for it in items:
+        for k in ("prompt_tokens", "completion_tokens", "total_tokens"):
+            total[k] += it[k]
+    return success({
+        "total": total,
+        "by_agent": [{"agent_id": k, **v} for k, v in by_agent.items()],
+        "recent": items[:50],
+    })

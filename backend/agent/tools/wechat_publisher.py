@@ -31,10 +31,23 @@ SKILL_ROOT = Path(os.environ.get(
     "/Users/joe/.workbuddy/skills/wechat-publisher-maxpro",
 )).expanduser()
 
-NODE = os.environ.get(
-    "WECHAT_NODE",
-    "/Users/joe/.workbuddy/binaries/node/versions/22.22.2-6/bin/node",
-)
+def _default_node() -> str:
+    """从已安装的 workbuddy node 版本中挑一个可用路径，避免版本升级后硬编码失效。"""
+    base = Path.home() / ".workbuddy/binaries/node/versions"
+    candidates = [base / "current/bin/node", base / "22.23.4-6/bin/node"]
+    try:
+        candidates += sorted(
+            (p / "bin/node" for p in base.iterdir() if p.is_dir()), reverse=True
+        )
+    except OSError:
+        pass
+    for path in candidates:
+        if path.is_file():
+            return str(path)
+    return "/usr/bin/node"
+
+
+NODE = os.environ.get("WECHAT_NODE") or _default_node()
 WEDRAFT = os.environ.get(
     "WECHAT_WEDRAFT",
     "/Users/joe/.local/share/wedraft/cli.mjs",
@@ -49,14 +62,25 @@ class WeChatPublishError(RuntimeError):
     pass
 
 
+# 单步子进程超时（秒）：防止排版/上传/发布脚本卡死占用 worker。
+# 与 manifest.timeout_s=600 的总时长上限配合，这里限制的是每一步。
+_STEP_TIMEOUT_S = int(os.environ.get("WECHAT_STEP_TIMEOUT_S", "120"))
+
+
 def _run(cmd, step):
-    """在技能根目录执行子进程，失败抛出带上下文的异常。"""
-    proc = subprocess.run(
-        cmd,
-        cwd=str(SKILL_ROOT),
-        capture_output=True,
-        text=True,
-    )
+    """在技能根目录执行子进程（带超时），失败抛出带上下文的异常。"""
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=str(SKILL_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=_STEP_TIMEOUT_S,
+        )
+    except subprocess.TimeoutExpired:
+        raise WeChatPublishError(
+            f"[{step}] 超时（>{_STEP_TIMEOUT_S}s），已终止子进程；请检查下游服务或调大 WECHAT_STEP_TIMEOUT_S"
+        )
     if proc.returncode != 0:
         raise WeChatPublishError(
             f"[{step}] 失败 (exit {proc.returncode}):\n"
@@ -74,12 +98,29 @@ def _extract_mermaid(md_text):
     return md, len(blocks) > 0
 
 
+# 与 skills/fix_wechat_html.py 的 _SLOT 保持一致：正文里可注入的图片槽位。
+_IMAGE_SLOT_RE = re.compile(
+    r'(?:<img\b[^>]*?\bsrc="data:image/[^"]+"[^>]*>'
+    r'|&lt;!--\s*IMG\d+\s*--&gt;'
+    r'|<!--\s*IMG\d+\s*-->'
+    r'|\bIMGPH\d+\b)',
+    re.I,
+)
+
+
+def _count_image_slots(html_text: str) -> int:
+    """数出排版 HTML 中真实的图片槽位数，用于裁剪 body_images，防止 URL 数多于槽位。"""
+    return len(_IMAGE_SLOT_RE.findall(html_text or ""))
+
+
 def publish_wechat_oa(
     title: str,
     content: str,
     author: str = "",
     digest: str = "",
     mode: str = "draft",
+    cover_path: str = "",
+    body_images: list[str] | None = None,
 ) -> str:
     """
     把一篇文章一键排版并发布到微信公众号（草稿箱或群发）。
@@ -96,6 +137,10 @@ def publish_wechat_oa(
       digest:  一句话摘要（可选；不填由排版阶段处理）
       mode:    "draft"（默认，存入草稿箱，所有号可用）或
                "publish"（群发，仅认证服务号，否则返回 48001 无权限）
+      cover_path: 可选；已有封面 PNG 路径（工作流「出封面」节点产物）。
+                  提供则复用该封面，跳过内部 generate_cover 步骤；缺省仍内部生成。
+      body_images: 可选；正文内嵌图片路径列表，按文中 IMGPH0/1/2 槽位的顺序给出。
+                   会上传到微信素材库并在兼容化阶段按序注入；不填则正文不得含图片槽位。
 
     返回: 发布结果摘要（含 media_id / 状态）。
     """
@@ -159,16 +204,37 @@ def publish_wechat_oa(
             mermaid_pngs = sorted(glob.glob(str(mermaid_dir / "mermaid_*.png")))
             image_names = [Path(p).name for p in mermaid_pngs]
 
-        # 4) 生成封面
+        # 4) 生成封面（工作流已出封面则复用，避免重复绘制）
         cover_png = work / "cover.png"
-        _run([PY, str(SKILL_ROOT / "scripts" / "generate_cover.py"),
-              "--title", title,
-              "--out", str(cover_png)], "生成封面")
+        if cover_path and Path(cover_path).is_file():
+            shutil.copyfile(cover_path, cover_png)
+        else:
+            _run([PY, str(SKILL_ROOT / "scripts" / "generate_cover.py"),
+                  "--title", title,
+                  "--out", str(cover_png)], "生成封面")
 
-        # 5) 上传图片（封面 + mermaid 图），结果写 scripts/_upload_results.json
+        # 正文内嵌图片：只注入正文里真实存在的槽位数，避免
+        # "slots(0) != URLs(N)" 导致发布失败。
+        # 注意：WeDraft 可能把 ```mermaid 渲染成 <pre> 代码块而非 <!--IMG0--> 槽位，
+        # 此时渲染出的 mermaid PNG 没有对应槽位，必须一并裁掉。
+        slot_count = _count_image_slots(
+            Path(rendered_html).read_text(encoding="utf-8", errors="replace")
+        )
+        image_names = image_names[:slot_count]  # mermaid 图只保留有槽位的部分
+        body_slot_capacity = max(0, slot_count - len(image_names))
+        body_image_names: list[str] = []
+        for idx, src in enumerate((body_images or [])[:body_slot_capacity]):
+            src_path = Path(src)
+            if not src_path.is_file():
+                return f"❌ 正文图片不存在：{src}"
+            name = f"imgph_{idx}{src_path.suffix.lower() or '.png'}"
+            shutil.copyfile(src_path, work / name)
+            body_image_names.append(name)
+
+        # 5) 上传图片（封面 + mermaid 图 + 正文内嵌图），结果写 scripts/_upload_results.json
         upload_files = [str(cover_png)] + [
             str(mermaid_dir / name) for name in image_names
-        ]
+        ] + [str(work / name) for name in body_image_names]
         _run([PY, str(SKILL_ROOT / "scripts" / "upload_image.py"), *upload_files],
              "上传图片")
         upload_results = json.loads(
@@ -186,8 +252,11 @@ def publish_wechat_oa(
             "--out", str(final_html),
             "--upload-results", str(SKILL_ROOT / "scripts" / "_upload_results.json"),
         ]
-        if image_names:
-            fix_cmd += ["--image-names", *image_names]
+        # 图片按正文槽位出现顺序注入：mermaid 图在前，正文内嵌图（IMGPH）在后。
+        # 对同时含两类图的文稿，调用方应按槽位顺序组织；当前技能文稿用 IMGPH，无 mermaid。
+        fix_image_names = image_names + body_image_names
+        if fix_image_names:
+            fix_cmd += ["--image-names", *fix_image_names]
         _run(fix_cmd, "微信兼容化")
 
         # 7) 发布

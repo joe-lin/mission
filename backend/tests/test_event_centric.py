@@ -180,14 +180,63 @@ async def test_workflow_version_bumps_only_after_run(app_client):
         assert await save(f"v{expected}-改2") == expected
 
 
+@pytest.mark.asyncio
+async def test_repeated_background_node_rerun_enqueues_each_time(app_client):
+    """同一节点连续两次 background 重跑必须各自入队，第二次不得被幂等去重。
+
+    回归：此前 rerun 的 outbox 幂等键用 request_id[:8] or 'bg'，前端不传
+    request_id 时恒为 'bg'，第二次重跑被 enqueue 去重、节点停在 pending。
+    """
+    wid = "wf-rerun-idem"
+    r = await app_client.put(f"/api/v1/workflows/{wid}", json={
+        "name": "rerun demo",
+        "definition": {
+            "version": 1, "name": "rerun demo",
+            "nodes": [{
+                "id": "a", "name": "A", "kind": "echo",
+                "position": {"x": 40, "y": 40}, "meta": {"output": "hi"},
+            }],
+            "edges": [],
+        },
+    })
+    assert r.status_code == 200, r.text
+
+    r = await app_client.post(f"/api/v1/workflows/{wid}/runs", json={
+        "workflow_id": wid, "mode": "dry_run",
+    })
+    assert r.status_code == 200, r.text
+    run_id = r.json()["data"]["run_id"]
+
+    for _ in range(2):
+        resp = await app_client.post(
+            f"/api/v1/workflows/{wid}/runs/{run_id}/nodes/a/rerun",
+            json={"background": True, "only_node": True},
+        )
+        assert resp.status_code == 200, resp.text
+
+    from app.services import outbox_service
+    from dependencies import get_session
+
+    # 用与 app_client 相同的库读出队任务（TestClient 共享应用依赖的 session factory）。
+    async for session in get_session():
+        tasks = await outbox_service.list_tasks(session)
+        rerun_tasks = [t for t in tasks if t.get("run_id") == run_id
+                       and str(t.get("task_id", "")).startswith("node-rerun-")]
+        assert len(rerun_tasks) == 2, rerun_tasks
+        assert rerun_tasks[0]["task_id"] != rerun_tasks[1]["task_id"]
+        break
+
+
 def test_builtin_workflows_registered_from_app_workflows():
     from app.api.v1.workflow import _BUILTIN
     from app.workflows import (
         CODE_DELIVERY_ID, DEFAULT_ID, PICTURE_BOOK_ID, STOCK_INVESTMENT_ID,
+        WECHAT_ARTICLE_ID,
     )
 
     assert set(_BUILTIN) == {
         DEFAULT_ID, STOCK_INVESTMENT_ID, CODE_DELIVERY_ID, PICTURE_BOOK_ID,
+        WECHAT_ARTICLE_ID,
     }
     for factory in _BUILTIN.values():
         definition = factory()

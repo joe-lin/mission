@@ -26,13 +26,21 @@ _CALLBACK_PATH = "/api/v1/auth/callback"
 
 
 class _SessionStorage:
-    """将 SDK 的同步 Storage 接口接到服务端会话字典。"""
+    """把 SDK 的同步 Storage 接口接到共享会话存储（audit_log 投影）。
+
+    每次 set/delete 都回写整块会话快照；get 读的是构造时快照——SDK 在一次
+    sign-in/callback 流程里对同一 storage 实例连续读写，构造时加载一次足够。
+    """
 
     def __init__(self, sid: str) -> None:
-        from app.core.auth_session import _SESSIONS
-        self._data = _SESSIONS.setdefault(
-            sid, {"exp": 0, "user": None, "logto": {}}
-        ).setdefault("logto", {})
+        from app.core import auth_session
+        self._sid = sid
+        self._root = auth_session.get_or_create(sid)
+        self._data = self._root.setdefault("logto", {})
+
+    def _flush(self) -> None:
+        from app.core import auth_session
+        auth_session.save(self._sid, self._root)
 
     def get(self, key) -> str | None:
         return self._data.get(str(key))
@@ -42,9 +50,11 @@ class _SessionStorage:
             self._data.pop(str(key), None)
         else:
             self._data[str(key)] = value
+        self._flush()
 
     def delete(self, key) -> None:
         self._data.pop(str(key), None)
+        self._flush()
 
 
 def _client(sid: str):
@@ -87,8 +97,8 @@ async def sign_in():
         return response
     except Exception:
         if sid:
-            from app.core.auth_session import _SESSIONS
-            _SESSIONS.pop(sid, None)
+            from app.core.auth_session import clear_session_by_sid
+            clear_session_by_sid(sid)
         logger.exception("[auth] sign_in failed")
         return RedirectResponse(LOGTO_POST_LOGOUT_REDIRECT_URI, status_code=302)
 
@@ -103,8 +113,10 @@ async def callback(request: Request):
         await client.handleSignInCallback(str(request.url))
         claims = client.getIdTokenClaims()
         access_token = await client.getAccessToken(LOGTO_RESOURCE_INDICATOR)
+        from app.core import auth_session
         session = session_from_request(request) or {}
         session["user"] = _claims_to_user(claims, access_token)
+        auth_session.save(sid, session)  # 回写共享会话，确保多 worker 都能读到登录态
         response = RedirectResponse(LOGTO_POST_LOGOUT_REDIRECT_URI, status_code=302)
         set_cookie(response, sid)
         return response

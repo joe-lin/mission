@@ -22,55 +22,69 @@
 
     <div class="wf-body">
       <div v-show="page === 'manage'" class="wf-manage-wrap">
-        <aside class="wf-workflow-list" aria-label="工作流列表">
-          <div class="wf-list-head">
-            <span>工作流列表（{{ store.workflowList.length }}）</span>
-            <span class="wf-list-actions">
-              <button type="button" class="wf-list-refresh" :disabled="store.workflowLoading" @click="refreshList">刷新</button>
-              <button type="button" class="wf-list-refresh" title="导出当前选中工作流 JSON" @click="exportWorkflow">导出</button>
-              <button type="button" class="wf-list-refresh" title="从 JSON 导入为新工作流" @click="fileInput?.click()">导入</button>
-            </span>
-          </div>
-          <input ref="fileInput" type="file" accept="application/json,.json" class="wf-file-input" @change="importWorkflow" />
-          <label class="wf-run-mode">运行模式
-            <select v-model="runMode">
-              <option value="dry_run">dry_run（不执行脚本）</option>
-              <option value="live">live（执行脚本 / 真实调用）</option>
-            </select>
-          </label>
-          <AppButton variant="ghost" size="sm" class="wf-list-create" @click="createNew">＋ 新建</AppButton>
-          <input v-model="wfSearch" class="wf-list-search" type="search" placeholder="搜索名称或 ID" aria-label="搜索工作流" />
-          <div class="wf-list-items">
-            <div
-              v-for="wf in filteredWorkflows" :key="wf.workflow_id" class="wf-list-item"
-              :class="{ active: wf.workflow_id === workflowId }"
-              role="button" tabindex="0"
-              @click="selectWorkflow(wf.workflow_id)" @keyup.enter="selectWorkflow(wf.workflow_id)"
-            >
-              <div class="wf-list-title">
-                <span class="wf-list-name">{{ wf.name || wf.workflow_id }}</span>
-                <span class="wf-list-ver">v{{ wf.version || 1 }}</span>
-              </div>
-              <div class="wf-list-id" :title="`工作流 ID（创建后不可修改，运行实例按此绑定）：${wf.workflow_id}`">{{ wf.workflow_id }}</div>
-              <div class="wf-list-meta" :title="wf.updated_at || ''">{{ wf.updated_at ? `更新 ${formatUpdatedAt(wf.updated_at)}` : '预置工作流' }}</div>
-              <div class="wf-list-tools">
-                <button type="button" title="重命名工作流" @click.stop="renameWorkflow(wf)">改名</button>
-                <button type="button" title="复制工作流 ID" @click.stop="copyWorkflowId(wf.workflow_id)">复制ID</button>
-                <button type="button" title="复制为新工作流" @click.stop="cloneSelected(wf)">复制</button>
-                <button
-                  type="button" class="is-del"
-                  :disabled="isBuiltin(wf.workflow_id)"
-                  :title="isBuiltin(wf.workflow_id) ? '预置工作流不可删除' : '删除工作流（需两次确认）'"
-                  @click.stop="askDeleteWorkflow(wf)"
-                >删除</button>
-                <button
-                  type="button" class="is-run" :disabled="starting || store.workflowLoading"
-                  title="按该工作流当前定义启动新运行" @click.stop="runWorkflow(wf)"
-                >▶ 运行</button>
-              </div>
+        <aside class="wf-workflow-list" :class="{ collapsed: !listOpen }" aria-label="工作流列表">
+          <button
+            type="button" class="wf-list-toggle" :aria-expanded="listOpen"
+            :title="listOpen ? '收起工作流列表' : `展开工作流列表（${store.workflowList.length}）`"
+            @click="listOpen = !listOpen"
+          >
+            <span class="wf-list-toggle-icon">{{ listOpen ? '▾' : '☰' }}</span>
+            <span class="wf-list-toggle-label">工作流列表（{{ store.workflowList.length }}）</span>
+          </button>
+          <template v-if="listOpen">
+            <div class="wf-list-head">
+              <label class="wf-run-mode-inline" title="运行模式">
+                <select v-model="runMode" aria-label="运行模式">
+                  <option value="dry_run">dry_run</option>
+                  <option value="live">live</option>
+                </select>
+              </label>
+              <span class="wf-list-actions">
+                <button type="button" class="wf-list-refresh is-create" title="新建工作流" @click="createNew">＋新建</button>
+                <button type="button" class="wf-list-refresh" :disabled="store.workflowLoading" @click="refreshList">刷新</button>
+                <button type="button" class="wf-list-refresh" title="导出当前选中工作流 JSON" @click="exportWorkflow">导出</button>
+                <button type="button" class="wf-list-refresh" title="从 JSON 导入为新工作流" @click="fileInput?.click()">导入</button>
+              </span>
             </div>
-            <div v-if="!filteredWorkflows.length" class="wf-empty">无匹配工作流</div>
-          </div>
+            <input ref="fileInput" type="file" accept="application/json,.json" class="wf-file-input" @change="importWorkflow" />
+            <input v-model="wfSearch" class="wf-list-search" type="search" placeholder="搜索名称或 ID" aria-label="搜索工作流" />
+            <div class="wf-list-items">
+              <div
+                v-for="wf in pagedWorkflows" :key="wf.workflow_id" class="wf-list-item"
+                :class="{ active: wf.workflow_id === workflowId }"
+                role="button" tabindex="0"
+                @click="selectWorkflow(wf.workflow_id)" @keyup.enter="selectWorkflow(wf.workflow_id)"
+              >
+                <div class="wf-list-title">
+                  <span class="wf-list-name">{{ wf.name || wf.workflow_id }}</span>
+                  <span class="wf-list-ver">v{{ wf.version || 1 }}</span>
+                </div>
+                <div class="wf-list-id" :title="`工作流 ID（创建后不可修改，运行实例按此绑定）：${wf.workflow_id}`">{{ wf.workflow_id }}</div>
+                <div class="wf-list-meta" :title="wf.updated_at || ''">{{ wf.updated_at ? `更新 ${formatUpdatedAt(wf.updated_at)}` : '预置工作流' }}</div>
+                <div class="wf-list-tools">
+                  <button type="button" title="重命名工作流" @click.stop="renameWorkflow(wf)">改名</button>
+                  <button type="button" title="复制工作流 ID" @click.stop="copyWorkflowId(wf.workflow_id)">复制ID</button>
+                  <button type="button" title="复制为新工作流" @click.stop="cloneSelected(wf)">复制</button>
+                  <button
+                    type="button" class="is-del"
+                    :disabled="isBuiltin(wf.workflow_id)"
+                    :title="isBuiltin(wf.workflow_id) ? '预置工作流不可删除' : '删除工作流'"
+                    @click.stop="askDeleteWorkflow(wf)"
+                  >删除</button>
+                  <button
+                    type="button" class="is-run" :disabled="starting || store.workflowLoading"
+                    title="按该工作流当前定义启动新运行" @click.stop="runWorkflow(wf)"
+                  >▶ 运行</button>
+                </div>
+              </div>
+              <div v-if="!pagedWorkflows.length" class="wf-empty">无匹配工作流</div>
+            </div>
+            <div class="wf-list-pager" v-if="listPageCount > 1">
+              <button type="button" :disabled="safeListPage <= 1" @click="listPage = safeListPage - 1">上一页</button>
+              <span>{{ safeListPage }} / {{ listPageCount }}</span>
+              <button type="button" :disabled="safeListPage >= listPageCount" @click="listPage = safeListPage + 1">下一页</button>
+            </div>
+          </template>
         </aside>
         <div class="wf-canvas-wrap">
           <WorkflowCanvas
@@ -274,20 +288,14 @@
 
     <div v-if="deleteTarget" class="wf-confirm-backdrop" @click.self="cancelDeleteWorkflow">
       <div class="wf-confirm" role="dialog" aria-modal="true" aria-label="删除工作流">
-        <div class="wf-confirm-title">{{ deleteStep === 1 ? '删除工作流' : '再次确认删除' }}</div>
+        <div class="wf-confirm-title">删除工作流</div>
         <p class="wf-confirm-text">
-          {{ deleteStep === 1
-            ? `即将删除「${deleteTarget.name || deleteTarget.workflow_id}」（${deleteTarget.workflow_id}）。历史运行记录仍保留。`
-            : `这是最后一次确认。删除后「${deleteTarget.workflow_id}」的当前定义将不可恢复，历史运行记录仍保留。` }}
+          即将删除「{{ deleteTarget.name || deleteTarget.workflow_id }}」（{{ deleteTarget.workflow_id }}）。当前定义将不可恢复，历史运行记录仍保留。
         </p>
         <div class="wf-confirm-actions">
           <button type="button" class="wf-confirm-cancel" @click="cancelDeleteWorkflow">取消</button>
           <button
-            v-if="deleteStep === 1" type="button" class="wf-confirm-next"
-            @click="confirmDeleteWorkflow"
-          >继续</button>
-          <button
-            v-else type="button" class="wf-confirm-danger" :disabled="deleting"
+            type="button" class="wf-confirm-danger" :disabled="deleting"
             @click="confirmDeleteWorkflow"
           >{{ deleting ? '删除中…' : '确认删除' }}</button>
         </div>
@@ -344,18 +352,20 @@
 
 <script setup>
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import AppButton from '@/components/common/AppButton.vue'
 import WorkflowCanvas from './WorkflowCanvas.vue'
 import { useMissionStore } from '@/stores/mission.js'
 import { markdownView } from '@/domain/flowArtifact.js'
 
 const store = useMissionStore()
 const DEFAULT = 'default-five-step'
-const BUILTIN_IDS = [DEFAULT, 'stock-investment', 'code-delivery', 'picture-book']
+const BUILTIN_IDS = [DEFAULT, 'stock-investment', 'code-delivery', 'picture-book', 'wechat-article']
 const isBuiltin = (id) => BUILTIN_IDS.includes(id)
 const workflowId = ref(DEFAULT)
 const page = ref('manage')  // manage | instances
 const wfSearch = ref('')
+const listOpen = ref(false)
+const listPage = ref(1)
+const LIST_PAGE_SIZE = 5
 const runMode = ref('dry_run')
 const runParamsOpen = ref(false)
 const runParamNodes = ref([])
@@ -371,18 +381,31 @@ const refreshing = ref(false)
 const operating = ref(false)
 const deciding = ref(false)
 const deleteTarget = ref(null)
-const deleteStep = ref(0)
 const deleting = ref(false)
 let source = null
 
+function updatedAtMs(wf) {
+  const raw = String(wf?.updated_at || '')
+  if (!raw) return 0
+  const iso = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(raw) ? `${raw.replace(' ', 'T')}Z` : raw
+  const ms = new Date(iso).getTime()
+  return Number.isNaN(ms) ? 0 : ms
+}
 const filteredWorkflows = computed(() => {
   const q = wfSearch.value.trim().toLowerCase()
-  const list = store.workflowList || []
+  const list = [...(store.workflowList || [])]
+    .sort((a, b) => updatedAtMs(b) - updatedAtMs(a))  // 按更新时间倒序
   if (!q) return list
   return list.filter((wf) => (
     String(wf.name || '').toLowerCase().includes(q)
     || String(wf.workflow_id || '').toLowerCase().includes(q)
   ))
+})
+const listPageCount = computed(() => Math.max(1, Math.ceil(filteredWorkflows.value.length / LIST_PAGE_SIZE)))
+const safeListPage = computed(() => Math.min(Math.max(1, listPage.value), listPageCount.value))
+const pagedWorkflows = computed(() => {
+  const start = (safeListPage.value - 1) * LIST_PAGE_SIZE
+  return filteredWorkflows.value.slice(start, start + LIST_PAGE_SIZE)
 })
 const runStatus = computed(() => store.workflowRun?.status || '')
 const isActiveRun = computed(() => isActiveStatus(runStatus.value))
@@ -531,19 +554,13 @@ async function copyWorkflowId(id) {
 function askDeleteWorkflow(wf) {
   if (!wf?.workflow_id || isBuiltin(wf.workflow_id)) return
   deleteTarget.value = wf
-  deleteStep.value = 1
 }
 function cancelDeleteWorkflow() {
   deleteTarget.value = null
-  deleteStep.value = 0
   deleting.value = false
 }
 async function confirmDeleteWorkflow() {
   if (!deleteTarget.value || deleting.value) return
-  if (deleteStep.value === 1) {
-    deleteStep.value = 2
-    return
-  }
   await removeWorkflow(deleteTarget.value.workflow_id)
 }
 async function removeWorkflow(id) {
@@ -919,6 +936,8 @@ function closeStream() {
 watch(() => store.workflowList, (list) => {
   if (list?.length && !list.find(w => w.workflow_id === workflowId.value)) workflowId.value = list[0].workflow_id
 })
+watch(wfSearch, () => { listPage.value = 1 })
+watch(listPageCount, (n) => { if (listPage.value > n) listPage.value = n })
 
 onMounted(load)
 onUnmounted(closeStream)
@@ -939,15 +958,24 @@ onUnmounted(closeStream)
 .wf-version-tag { margin-left: auto; font-size: var(--fs-10); color: var(--muted); }
 .wf-body { display: flex; gap: var(--s3); align-items: stretch; }
 .wf-manage-wrap { flex: 1; min-width: 0; display: flex; gap: 12px; align-items: stretch; }
-.wf-workflow-list { width: 220px; flex: 0 0 220px; display: flex; flex-direction: column; gap: 8px; padding: 10px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-md, 10px); max-height: 620px; overflow: auto; }
+.wf-workflow-list { width: 300px; flex: 0 0 300px; display: flex; flex-direction: column; gap: 8px; padding: 10px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-md, 10px); max-height: 620px; overflow: auto; }
+.wf-workflow-list.collapsed { width: 28px; flex: 0 0 28px; padding: 0; background: transparent; border: none; border-radius: 0; max-height: none; align-items: center; }
+.wf-list-toggle { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border: 1px solid var(--chat-brand, #8DB89E); border-radius: 6px; background: var(--surface); color: var(--chat-brand-strong, #6F9C82); cursor: pointer; font-size: var(--fs-11); font-family: var(--sans); white-space: nowrap; }
+.wf-list-toggle:hover { background: var(--paper-2, var(--surface)); }
+.wf-workflow-list.collapsed .wf-list-toggle { display: flex; width: 24px; height: 28px; padding: 0; justify-content: center; border-radius: 5px; }
+.wf-list-toggle-icon { font-size: 10px; }
+.wf-workflow-list.collapsed .wf-list-toggle-icon { font-size: 13px; }
+.wf-workflow-list.collapsed .wf-list-toggle-label { display: none; }
+.wf-list-pager { display: flex; align-items: center; justify-content: center; gap: 8px; margin-top: 4px; font-size: var(--fs-10); color: var(--muted); }
+.wf-list-pager button { padding: 2px 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--surface); color: var(--ink); cursor: pointer; font-size: var(--fs-10); font-family: var(--sans); }
+.wf-list-pager button:disabled { opacity: .5; cursor: not-allowed; }
 .wf-list-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: var(--fs-11); font-weight: 700; color: var(--ink); }
 .wf-list-refresh { padding: 2px 7px; border: 1px solid var(--chat-brand, #8DB89E); border-radius: 4px; background: transparent; color: var(--chat-brand-strong, #6F9C82); cursor: pointer; font-size: var(--fs-10); font-family: var(--sans); }
 .wf-list-refresh:disabled { opacity: .5; cursor: not-allowed; }
 .wf-list-actions { display: inline-flex; gap: 4px; }
+.wf-list-refresh.is-create { background: var(--chat-brand, #8DB89E); color: #fff; border-color: var(--chat-brand, #8DB89E); font-weight: 700; }
 .wf-file-input { display: none; }
-.wf-run-mode { display: flex; flex-direction: column; gap: 3px; margin-bottom: 8px; font-size: var(--fs-10); color: var(--muted); }
-.wf-run-mode select { width: 100%; box-sizing: border-box; padding: 5px 8px; border: 1px solid var(--line); border-radius: 5px; font-size: var(--fs-11); font-family: var(--sans); color: var(--ink); background: var(--surface); }
-.wf-list-create { width: 100%; }
+.wf-run-mode-inline select { padding: 2px 6px; border: 1px solid var(--line); border-radius: 4px; font-size: var(--fs-10); font-family: var(--sans); color: var(--ink); background: var(--surface); cursor: pointer; }
 .wf-list-search { width: 100%; box-sizing: border-box; padding: 5px 8px; border: 1px solid var(--line); border-radius: 5px; font-size: var(--fs-11); font-family: var(--sans); color: var(--ink); background: var(--surface); }
 .wf-list-items { display: flex; flex-direction: column; gap: 5px; }
 .wf-list-item { border: 1px solid var(--line); border-radius: 6px; padding: 7px 8px; cursor: pointer; color: var(--muted); }
@@ -1021,7 +1049,7 @@ onUnmounted(closeStream)
 .wf-confirm-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 .wf-confirm-actions button { padding: 6px 14px; border-radius: 6px; cursor: pointer; font-size: var(--fs-11); font-family: var(--sans); }
 .wf-confirm-cancel { border: 1px solid var(--line); background: var(--surface); color: var(--ink); }
-.wf-confirm-next { border: 1px solid var(--chat-brand); background: var(--surface); color: var(--chat-brand-strong, #6F9C82); }
+.wf-confirm-next { border: 1px solid var(--chat-brand, #8DB89E); background: var(--surface); color: var(--chat-brand-strong, #6F9C82); }
 .wf-confirm-danger { border: none; background: var(--bad); color: #fff; }
 .wf-confirm-danger:disabled { opacity: .5; cursor: not-allowed; }
 .wf-run-params { width: min(520px, calc(100vw - 40px)); max-height: min(80vh, 720px); overflow: auto; }
@@ -1077,5 +1105,5 @@ onUnmounted(closeStream)
 .wf-run-item.is-latest { color: var(--ink); }
 .wf-run-latest { font-size: 9px; color: var(--chat-brand-strong, #6F9C82); border: 1px solid currentColor; border-radius: 3px; padding: 0 3px; }
 @media (max-width: 1100px) { .wf-record-body { grid-template-columns: 1fr; } }
-@media (max-width: 900px) { .wf-body { flex-direction: column; } .wf-manage-wrap { flex-direction: column; } .wf-workflow-list { width: 100%; flex: none; max-height: 220px; } .wf-side { width: 100%; flex: none; } }
+@media (max-width: 900px) { .wf-body { flex-direction: column; } .wf-manage-wrap { flex-direction: column; } .wf-workflow-list { width: 100%; flex: none; max-height: 220px; } .wf-workflow-list.collapsed { width: 28px; flex: 0 0 28px; max-height: none; } .wf-side { width: 100%; flex: none; } }
 </style>
