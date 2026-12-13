@@ -18,6 +18,8 @@ describe('事件收件箱（event-driven）', () => {
     vi.spyOn(MissionRepository, 'listCases').mockResolvedValue({
       items: [], counts: { all: 0, goodcase: 0, badcase: 0 },
     })
+    // 组件挂载会触发 fetchUsage；Node 环境 fetch 不接受相对 URL，组件测试不应触达网络。
+    vi.spyOn(MissionRepository, 'getUsage').mockResolvedValue({ items: [], total: 0 })
   })
 
   it('点击行展开处理过程并再次点击收起', async () => {
