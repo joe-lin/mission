@@ -37,6 +37,9 @@ v2 = [
   "pytest==9.2.0",
   "httpx==0.28.1",
   "pytest-asyncio==1.5.0",  # B11 异步用例；Joe 2026-11-14 拍板安装，agentenv 实测 1.5.0，与 pytest 9.2.0 配套
+  # 附件正文兜底抽取（attachment_service 的 docx 分支）+ 对应单测；
+  # 主链路走 OOXML 直读，缺它也能跑，但 CI 测试与兜底路径需要真实包。
+  "python-docx>=1.1,<2",
   "logto==0.2.1",  # Logto BFF Web SDK（AUTH_ENABLED=true 时使用；agentenv 实测）
   # MCP 运行时 client（连接器 stdio/http 工具调用；agentenv 实测 2.3.0，API 名 streamable_http_client）。
   "mcp>=2.0,<3",
