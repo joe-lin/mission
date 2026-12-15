@@ -10,38 +10,39 @@ import pytest
 from app.workflows import WECHAT_ARTICLE_ID, wechat_article_workflow
 
 
-def test_definition_has_five_stages_in_order():
+def test_definition_has_four_stages_in_order():
     definition = wechat_article_workflow()
-    assert definition.version == 1
+    assert definition.version == 2
     assert [n.id for n in definition.nodes] == [
-        "topic", "article", "cover", "layout", "toutiao"
+        "topic_article", "cover", "layout", "toutiao"
     ]
     assert [n.name for n in definition.nodes] == [
-        "找选题", "写文案", "出封面", "加字排版", "发布头条"
+        "选题文案（AgentFlow）", "出封面", "加字排版", "发布头条"
     ]
     assert definition.nodes[0].depends_on == []
-    assert definition.nodes[1].depends_on == ["topic"]
-    assert definition.nodes[2].depends_on == ["article"]
-    assert definition.nodes[3].depends_on == ["article", "cover"]
-    assert definition.nodes[4].depends_on == ["article", "cover"]
+    assert definition.nodes[1].depends_on == ["topic_article"]
+    assert definition.nodes[2].depends_on == ["topic_article", "cover"]
+    assert definition.nodes[3].depends_on == ["topic_article", "cover"]
     # 公众号发布失败不应阻断头条（两者是并行投递渠道）
-    assert definition.nodes[3].meta["on_failure"] == "skip"
-    # 边与依赖一一对应
+    assert definition.nodes[2].meta["on_failure"] == "skip"
     assert {(e.source, e.target) for e in definition.edges} == {
-        ("topic", "article"), ("article", "cover"),
-        ("article", "layout"), ("cover", "layout"),
-        ("article", "toutiao"), ("cover", "toutiao"),
+        ("topic_article", "cover"),
+        ("topic_article", "layout"), ("cover", "layout"),
+        ("topic_article", "toutiao"), ("cover", "toutiao"),
     }
 
 
-def test_llm_and_script_kinds_and_params():
+def test_agentflow_and_script_kinds_and_params():
     definition = wechat_article_workflow()
-    topic, article, cover, layout, toutiao = definition.nodes
-    assert topic.kind == "agent" and article.kind == "agent"
-    assert topic.meta["use_llm"] is True and article.meta["use_llm"] is True
+    topic_article, cover, layout, toutiao = definition.nodes
+    assert topic_article.kind == "agent_flow"
+    assert topic_article.meta["engine"] == "agentflow"
+    steps = topic_article.meta["steps"]
+    assert [s["id"] for s in steps] == ["topic", "article"]
+    assert all(s.get("prompt") and s.get("template") for s in steps)
     assert cover.kind == "script" and layout.kind == "script"
     assert toutiao.kind == "script"
-    keys = {f["key"] for f in topic.meta["form_fields"]}
+    keys = {f["key"] for f in topic_article.meta["form_fields"]}
     assert {"direction", "audience", "style", "author", "publish_mode"} <= keys
     assert {"toutiao_headless", "toutiao_draft"} <= keys
     assert "network_write" in cover.meta["auth_scope"]
@@ -79,7 +80,7 @@ async def test_api_lists_wechat_article_builtin(app_client):
     match = [w for w in items if w["workflow_id"] == WECHAT_ARTICLE_ID]
     assert match, [w["workflow_id"] for w in items]
     assert [n["name"] for n in match[0]["definition"]["nodes"]] == [
-        "找选题", "写文案", "出封面", "加字排版", "发布头条"
+        "选题文案（AgentFlow）", "出封面", "加字排版", "发布头条"
     ]
 
 
@@ -89,20 +90,24 @@ async def test_wechat_article_detail_endpoint(app_client):
     assert r.status_code == 200, r.text
     data = r.json()["data"]
     assert data["workflow_id"] == WECHAT_ARTICLE_ID
-    assert len(data["definition"]["edges"]) == 6
+    assert len(data["definition"]["edges"]) == 5
 
 
 @pytest.mark.asyncio
-async def test_dry_run_uses_template_without_llm(app_client):
-    """dry_run 下 agent 节点只做模板替换，不发起 LLM；script 节点只预览。"""
-    from agent.runtime import workflow_engine
+async def test_dry_run_agentflow_uses_template_without_llm():
+    """dry_run 下 AgentFlow step 只做模板替换，不发起 LLM。"""
+    from agent.runtime.agentflow_executor import run_pipeline
 
-    out_topic, err = await workflow_engine._agent_handler(
-        {"input": "Agent 工程实践", "direction": "多 worker 一致性"},
-        {"template": "[找选题] 方向：{{input}}", "prompt": "unused"},
+    result = run_pipeline(
+        steps=[
+            {"id": "topic", "template": "[找选题] 方向：{{input}}"},
+            {"id": "article", "template": "[写文案] 基于选题：{{topic}}"},
+        ],
+        inputs={"input": "Agent 工程实践", "direction": "多 worker 一致性"},
+        mode="dry_run",
     )
-    assert err == ""
-    assert "Agent 工程实践" in out_topic and "dry_run" not in out_topic
+    assert "[找选题] 方向：Agent 工程实践" in result["outputs"]["topic"]
+    assert "[写文案] 基于选题：[找选题] 方向：Agent 工程实践" in result["outputs"]["article"]
 
 
 def test_cover_text_matches_laya_style():

@@ -191,6 +191,14 @@ agent_llm_max_retries = _int("AGENT_LLM_MAX_RETRIES", 2)
 agent_llm_verbose = _get("AGENT_LLM_VERBOSE", "false").lower() in ("1", "true", "yes")
 agent_live_enabled = _bool("AGENT_LIVE_ENABLED", False)
 
+# ── 意图识别体系（docs/intent-redesign.md）──────────────────────────────
+# 阶段一默认 shadow：classify() 只写 intent_trace 审计，不参与实际路由。
+# 开启 router 后才把 IntentEnvelope 桥接到既有 workflow_starts 契约；
+# LLM 层与缺槽澄清各自独立开关，默认关闭以守住 dry_run 不联网 / 不改现有行为。
+intent_router_enabled = _bool("INTENT_ROUTER_ENABLED", False)
+intent_llm_enabled = _bool("INTENT_LLM_ENABLED", False)
+intent_clarification_enabled = _bool("INTENT_CLARIFICATION_ENABLED", False)
+
 # Event inbox Worker：闭环五组件的常驻驱动（timer 到期 / pending 事件 / outbox 投递）。
 # 默认 True 以保证「回答→inbox→run→outbox→用户」自动闭环；如需纯手动 drain 可显式置 False。
 # FastAPI lifespan 起常驻 worker，写事件/outbox 任务时以 asyncio.Event 唤醒。

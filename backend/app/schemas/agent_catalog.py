@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.schemas.chat import ChatFile
 
@@ -66,6 +66,15 @@ class CapabilityManifest(BaseModel):
     timeout_s: int = Field(default=30, ge=1, le=600)
     retry: int = Field(default=0, ge=0, le=3)
     sha256: str = Field(default="", max_length=128)
+    risk_level: str = "low"
+    approval_required: bool = False
+
+    @field_validator("risk_level")
+    @classmethod
+    def _risk_level(cls, v: str) -> str:
+        if v not in ("low", "medium", "high", "critical"):
+            raise ValueError("risk_level 必须是 low / medium / high / critical")
+        return v
 
 
 class TeamMemberOut(BaseModel):
@@ -116,6 +125,9 @@ class AgentChatIn(BaseModel):
     session_id: str = ""            # 单聊会话隔离：不同 ai_session 的消息互不串台
     # 多人同题评判：同一句用户消息 @ 多位角色时置 True，要求各角色按自身职责视角给出差异化判断。
     roundtable: bool = False
+    # 当轮 slash 指定的技能（如 /frontend-design）：前端解析后显式传入，
+    # 与 message 文本里的技能意图合并，供意图识别结构化地交给执行节点。
+    skill: str = Field(default="", max_length=120)
     # 附件（data URL 存审计载荷，零新增表/列）；LLM 侧只看到"已附图/已附文件"标记。
     image: Optional[str] = Field(default=None, max_length=4_000_000)
     file: Optional[ChatFile] = Field(default=None)
@@ -129,6 +141,8 @@ class AgentChatOut(BaseModel):
     agent_name: str = ""
     token_usage: dict = Field(default_factory=dict)
     workflow_starts: list[dict] = Field(default_factory=list)
+    # 阶段一新增可选字段：统一意图摘要（旧字段不动，前端可忽略）。
+    intent: dict = Field(default_factory=dict)
 
 
 class AgentChatMessageOut(BaseModel):
@@ -141,6 +155,7 @@ class AgentChatMessageOut(BaseModel):
     image: Optional[str] = None
     file: Optional[dict] = None
     workflow_card: Optional[dict] = None   # 工作流进度/终态/审批卡片
+    approval_card: Optional[dict] = None   # 工具调用人工审批卡片
 
 
 class AgentChatHistoryOut(BaseModel):

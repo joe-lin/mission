@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from app.schemas.workflow import WorkflowDefinition, WorkflowEdge, WorkflowNode
-from roles import FLOW_STEPS
+from agent.roles import FLOW_STEPS
 
 DEFAULT_ID = "default-five-step"
 

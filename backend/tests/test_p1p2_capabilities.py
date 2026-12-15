@@ -14,8 +14,42 @@ def test_skill_directory_scan_finds_vendored_skills():
     assert "grill-me" not in names
     for s in skills:
         assert s.kind == "skill"
-        assert s.enabled is False  # 受控登记：默认禁用
+        # 目录技能默认启用：面板可见 / 保存校验 / prompt 注入三处一致。
+        assert s.enabled is True
         assert s.executor_binding == "prompt_only"
+
+
+def test_skill_directory_scan_honors_frontmatter_enabled(tmp_path, monkeypatch):
+    """SKILL.md frontmatter enabled:false 的目录技能登记为停用。"""
+    d = tmp_path / "disabled-skill"
+    d.mkdir()
+    (d / "SKILL.md").write_text(
+        "---\nname: disabled-skill\nenabled: false\ndescription: 测试停用\n---\n# body\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(tool_registry, "_SKILLS_DIR", tmp_path)
+    skills = {s.name: s for s in tool_registry.scan_skill_directory()}
+    assert skills["disabled-skill"].enabled is False
+
+    # 未声明 enabled 时默认启用。
+    d2 = tmp_path / "default-skill"
+    d2.mkdir()
+    (d2 / "SKILL.md").write_text("---\nname: default-skill\n---\n# body\n", encoding="utf-8")
+    skills = {s.name: s for s in tool_registry.scan_skill_directory()}
+    assert skills["default-skill"].enabled is True
+
+
+def test_frontend_design_skill_registered_and_prompt_body_injected():
+    """frontend-design 是内置启用的 prompt_only 技能，声明后应注入 SKILL.md 全文规则。"""
+    m = tool_registry.get_manifest("frontend-design", "skill")
+    assert m is not None and m.enabled and m.executor_binding == "prompt_only"
+
+    # 未声明时不注入；声明后注入完整正文（Design Thinking / Typography 等章节）。
+    assert "frontend-design" not in tool_registry.capability_prompt([], [])
+    declared = tool_registry.capability_prompt([], ["frontend-design"])
+    assert "frontend-design" in declared
+    assert "Design Thinking" in declared
+    assert "Typography" in declared
 
 
 def test_frontmatter_parse():

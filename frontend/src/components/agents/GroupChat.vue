@@ -128,20 +128,21 @@
             <button type="button" class="gam-item" @click="triggerFileUpload"><span>📎</span>上传文件</button>
           </div>
           <div v-if="skillMenuOpen" class="gm-tool-menu" role="group" aria-label="技能列表">
-            <div class="gam-head">技能 <small>点击插入到输入框</small></div>
-            <button type="button" class="gam-item" @click="insertSkill('grill-me')">
-              <span>🔥</span>
-              <span class="gam-item-body"><b>grill-me</b><small>深度需求访谈，层层追问厘清目标与约束</small></span>
+            <div class="gam-head">技能 <small>点击插入到光标位置</small></div>
+            <input v-model="skillQuery" class="gam-search" type="search" placeholder="搜索技能名称" aria-label="搜索技能" />
+            <button v-for="s in filteredSkills" :key="s.id" type="button" class="gam-item" @click="toggleSkill(s.id)">
+              <span>{{ s.icon }}</span>
+              <span class="gam-item-body"><b>{{ s.label }}</b><small>{{ s.desc }}</small></span>
             </button>
-            <button type="button" class="gam-item" @click="insertSkill('workflow')">
-              <span>⚡</span>
-              <span class="gam-item-body"><b>workflow</b><small>把群内共识交给工作流推进落地（/workflow -name 工作流ID -text "需求"）</small></span>
-            </button>
+            <div v-if="!filteredSkills.length" class="gam-empty">无匹配技能</div>
           </div>
           <div v-if="connectMenuOpen" class="gm-tool-menu" role="group" aria-label="已连接的能力">
             <div class="gam-head">连接 <small>当前已挂载的能力</small></div>
-            <div class="gam-static"><span>🔍</span><span class="gam-item-body"><b>联网搜索</b><small>web_search · 按需自动调用</small></span><em>已连接</em></div>
-            <div class="gam-static"><span>📈</span><span class="gam-item-body"><b>股票数据检索</b><small>stock_data_search · 网页检索非实时行情 · 按需自动调用</small></span><em>已连接</em></div>
+            <input v-model="connectQuery" class="gam-search" type="search" placeholder="搜索连接名称" aria-label="搜索连接" />
+            <div v-for="c in filteredConnections" :key="c.id" class="gam-static">
+              <span>{{ c.icon }}</span><span class="gam-item-body"><b>{{ c.label }}</b><small>{{ c.desc }}</small></span><em>已连接</em>
+            </div>
+            <div v-if="!filteredConnections.length" class="gam-empty">无匹配连接</div>
           </div>
           <!-- 输入区布局对齐 AI 助手页：圆角容器 + 左侧工具按钮 + 单行 textarea + 字数 + 圆形发送按钮 -->
           <div class="input-wrap">
@@ -160,15 +161,19 @@
               </button>
               <div v-if="!mentionCandidates.length" class="mm-empty">没有匹配的成员</div>
             </div>
-            <!-- 第一行：留给用户输入内容 -->
+            <!-- 第一行：留给用户输入内容（富文本技能 chip 嵌入光标位置，workbuddy 同款） -->
             <input ref="imageInputRef" type="file" accept="image/*" class="hidden-file" @change="onImageSelected" />
             <input ref="fileInputRef" type="file" class="hidden-file" @change="onFileSelected" />
-            <textarea
-              ref="inputEl" v-model="draft" class="gm-input" rows="3" maxlength="2000"
-              placeholder="输入 @ 选择成员对话；不 @ 则 Mission 回答（可粘贴图片）"
-              @input="onDraftInput" @keydown="onKeydown" @paste="onPaste"
+            <div
+              ref="editorRef"
+              class="gm-input skill-editor"
+              contenteditable="true"
+              role="textbox"
+              aria-multiline="true"
+              data-placeholder="输入 @ 选择成员对话；不 @ 则 Mission 回答（可粘贴图片）"
+              @input="onEditorInputWrap" @click="onEditorClick" @keydown="onKeydown" @paste="onPaste"
               @compositionstart="isComposing = true" @compositionend="onCompositionEnd"
-            ></textarea>
+            ></div>
             <!-- 第二行：工具按钮（左） + 字数与发送（右） -->
             <div class="gm-input-actions">
               <div class="gm-tools">
@@ -240,10 +245,11 @@
 </template>
 
 <script setup>
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import ConversationList from '@/components/chat/ConversationList.vue'
 import { answerView } from '@/domain/flowArtifact.js'
 import { useMissionStore } from '@/stores/mission.js'
+import { useSkillEditor } from '@/composables/useSkillEditor.js'
 
 defineEmits(['new'])
 defineProps({
@@ -255,17 +261,17 @@ const standaloneCollapsed = ref(false)
 const draft = ref('')
 const previewSrc = ref('')
 const msgsEl = ref(null)
-const inputEl = ref(null)
-// 输入法组词中：此时按 Enter 是"选字/确认候选"，不能当作发送。
-// 三重保险：Vue 事件标志 + 原生 KeyboardEvent.isComposing + 老浏览器 keyCode 229。
-const isComposing = ref(false)
 
 // 输入区左下角三个工具面板（上传附件 / 技能 / 连接），互斥打开。
 const attachMenuOpen = ref(false)
 const skillMenuOpen = ref(false)
 const connectMenuOpen = ref(false)
+// 技能/连接面板的按名称搜索词；每次关闭面板时清空，避免下次打开残留过滤。
+const skillQuery = ref('')
+const connectQuery = ref('')
 function closeToolMenus() {
   attachMenuOpen.value = false; skillMenuOpen.value = false; connectMenuOpen.value = false
+  skillQuery.value = ''; connectQuery.value = ''
 }
 function toggleToolMenu(which) {
   const map = { attach: attachMenuOpen, skill: skillMenuOpen, connect: connectMenuOpen }
@@ -275,16 +281,48 @@ function toggleToolMenu(which) {
   closeToolMenus()
   target.value = willOpen
 }
-// 技能是把 slash 指令插入输入框（与 AI 助手页一致），用户确认后再发送。
-function insertSkill(id) {
+// 点击工具面板与按钮之外的任意位置，关闭已打开的面板（含技能列表）。
+function onDocClick(e) {
+  if (!attachMenuOpen.value && !skillMenuOpen.value && !connectMenuOpen.value) return
+  if (e.target?.closest?.('.gm-tool-menu, .gm-tools')) return
   closeToolMenus()
-  const token = `/${id} `
-  const live = inputEl.value?.value ?? draft.value
-  draft.value = `${live}${live && !/\s$/.test(live) ? ' ' : ''}${token}`
-  nextTick(() => {
-    const el = inputEl.value
-    if (el) { el.focus(); const caret = el.value.length; el.setSelectionRange(caret, caret) }
-  })
+}
+onMounted(() => document.addEventListener('click', onDocClick))
+onUnmounted(() => document.removeEventListener('click', onDocClick))
+const skills = [
+  { id: 'grill-me', icon: '🔥', label: 'grill-me', desc: '深度需求访谈，层层追问厘清目标与约束' },
+  { id: 'workflow', icon: '⚡', label: 'workflow', desc: '把群内共识交给工作流推进落地（/workflow -name 工作流ID -text "需求"）' },
+  { id: 'skill-creator', icon: '◇', label: 'skill-creator', desc: '创建新技能或更新现有技能，扩展 agent 的专用知识、工作流与工具' },
+  { id: 'frontend-design', icon: '🎨', label: 'frontend-design', desc: '生成有设计感、生产级的前端界面，避免千篇一律的 AI 风格' },
+]
+const filteredSkills = computed(() => {
+  const q = skillQuery.value.trim().toLowerCase()
+  return q ? skills.filter(s => s.label.toLowerCase().includes(q) || s.id.toLowerCase().includes(q)) : skills
+})
+const connections = [
+  { id: 'web_search', icon: '🔍', label: '联网搜索', desc: 'web_search · 按需自动调用' },
+  { id: 'stock_data_search', icon: '📈', label: '股票数据检索', desc: 'stock_data_search · 网页检索非实时行情 · 按需自动调用' },
+]
+const filteredConnections = computed(() => {
+  const q = connectQuery.value.trim().toLowerCase()
+  return q ? connections.filter(c => c.label.toLowerCase().includes(q) || c.id.toLowerCase().includes(q)) : connections
+})
+function skillIcon(id) {
+  return skills.find((s) => s.id === id)?.icon || '⚡'
+}
+// 富文本技能编辑器：chip 嵌入光标位置，发送时提取结构化 skills。
+const {
+  editorRef, isComposing, getText: editorText, getSkills: editorSkills,
+  insertChip, onEditorClick, clear: clearEditor, onInput, focusEnd, setText,
+} = useSkillEditor(skillIcon)
+function toggleSkill(id) {
+  closeToolMenus()
+  insertChip(id)
+}
+// 输入事件：先同步 draft（字数统计），再刷新 @ 提及检测。
+function onEditorInputWrap() {
+  draft.value = onInput()
+  onDraftInput()
 }
 
 // 上传附件（data URL 存审计，零新增表/列）；图片/文件二选一，与主聊天一致。
@@ -452,6 +490,11 @@ const typingName = computed(() => (
   mentionedAgents.value.length ? mentionedAgents.value.map((m) => m.name).join('、') : 'Mission'
 ))
 
+// 把 draft 写回富文本 DOM 并把光标移到末尾（contenteditable 不响应 v-model）。
+function applyDraftToEditor() {
+  setText(draft.value)
+  focusEnd()
+}
 // 点成员条：把 @名称 插入输入框末尾（不再用独立 chip 表示）。再次点击则移除。
 function insertMention(m) {
   if (!m) return
@@ -461,7 +504,7 @@ function insertMention(m) {
   } else {
     draft.value = `${draft.value}${draft.value && !/\s$/.test(draft.value) ? ' ' : ''}${token}`
   }
-  nextTick(() => inputEl.value?.focus())
+  applyDraftToEditor()
 }
 function toggleMention(m) { insertMention(m) }
 function toggleMain() {
@@ -471,7 +514,7 @@ function toggleMain() {
     if (m.name) draft.value = draft.value.split(`@${m.name}`).join('')
   }
   draft.value = draft.value.replace(/\s{2,}/g, ' ').trim()
-  nextTick(() => inputEl.value?.focus())
+  applyDraftToEditor()
 }
 function displayAgentName(name) {
   const s = String(name || '').trim()
@@ -481,8 +524,8 @@ function memberName(id) { return group.value?.members.find((m) => m.id === id)?.
 function memberAvatar(id) { return group.value?.members.find((m) => m.id === id)?.avatar || '' }
 
 // 检测光标前的 @查询：仅在 @ 位于开头或空白之后时触发，避免邮箱误判。
-function onDraftInput(e) {
-  const text = e?.target?.value ?? draft.value
+function onDraftInput() {
+  const text = draft.value
   // 取文本里最后一个 @ 到末尾的一段（群聊里 @ 通常在末尾输入）；不依赖光标位置，
   // 兼容 selectionStart 不可用的环境。要求 @ 后是纯查询词（无空白/嵌套 @）即可；
   // @ 前可以是任意字符（中文里「帮我看看@竞品」很常见，不能要求前面是空白）。
@@ -507,13 +550,7 @@ function pickMention(c) {
   const after = ''   // @查询段在文本末尾，选中后整体替换
   draft.value = `${beforePick}@${c.name} ${after}`
   closeMention()
-  nextTick(() => {
-    const el = inputEl.value
-    if (el) {
-      const caret = beforePick.length + c.name.length + 2
-      el.focus(); el.setSelectionRange(caret, caret)
-    }
-  })
+  applyDraftToEditor()
 }
 function onCompositionEnd(e) {
   isComposing.value = false
@@ -538,48 +575,53 @@ function onKeydown(e) {
 }
 
 async function send() {
-  // 以 DOM 实时值为准：composition 结束时 v-model 可能还没同步，直接读 textarea
-  // 可避免发出"组词中的旧文本"（用户反馈的提前发出/内容截断）。
-  const live = inputEl.value?.value ?? draft.value
-  const text = live.trim()
+  // 以富文本 DOM 实时值为准：正文文本与结构化技能 chip 分别提取。
+  let text = editorText()
+  const chips = editorSkills()
   const attachments = pendingImage.value ? { image: pendingImage.value }
     : pendingFile.value ? { file: pendingFile.value } : null
-  if ((!text && !attachments) || store.groupSending) return
-  const wfMatch = text.match(/^\/workflow\s*([\s\S]*)$/)
+  let skill = chips[0] || '' // 第一个 chip 作为主技能传给 agent
+  // 兼容历史行首 /xxx 文本写法。
+  const skillMatch = text.match(/^\/([\w-]+)\b\s*([\s\S]*)$/)
+  if (skillMatch && skills.some((s) => s.id === skillMatch[1])) {
+    if (!skill) skill = skillMatch[1]
+    text = skillMatch[2].trim()
+  }
+  if ((!text && !attachments && !skill) || store.groupSending) return
+  // 把技能名拼进正文：聊天记录可读，后端 detect_requested_skills 也能从文本识别。
+  const skillText = chips.length ? `利用技能/${chips.join('、')} ` : ''
+  const bodyText = `${skillText}${text}`.trim()
+  const wfMatch = bodyText.match(/^\/workflow\s*([\s\S]*)$/)
   if (wfMatch) {
     const req = wfMatch[1].trim()
     if (!req) {
-      const msg = '请在 /workflow 后填写要交给工作流的需求/共识'
+      const msg = '请在工作流技能旁填写要交给工作流的需求/共识'
       store.appendWorkflowChatMessages(group.value?.id, [
-        { role: 'user', text },
+        { role: 'user', text: bodyText },
         { role: 'assistant', agentName: '工作流', text: msg }
       ])
       store.showToast(msg)
-      closeMention()
-      closeToolMenus()
-      draft.value = ''
+      closeMention(); closeToolMenus(); clearEditor(); draft.value = ''
       return
     }
-    closeMention()
-    closeToolMenus()
-    draft.value = ''
-    pendingImage.value = ''
-    pendingFile.value = null
-    await store.launchWorkflowFromChat(`/workflow ${req}`, { groupId: group.value?.id })
+    closeMention(); closeToolMenus(); clearEditor(); draft.value = ''
+    pendingImage.value = ''; pendingFile.value = null
+    await store.launchWorkflowFromChat(`/workflow ${req}`, { groupId: group.value?.id, skill })
     return
   }
   closeMention()
   closeToolMenus()
   // @ 目标也从同一份实时文本解析（支持多人）：store 会为每位被 @ 的成员各请求一次、各回一条。
-  const mentions = detectMentionsFromText(text)
+  const mentions = detectMentionsFromText(bodyText)
   const agentId = mentions[0]?.id || ''
   const agentIds = mentions.map((m) => m.id)
-  draft.value = ''
+  const message = bodyText || (attachments?.image ? '[图片]' : attachments?.file ? '[文件]' : '')
+  clearEditor(); draft.value = ''
   pendingImage.value = ''
   pendingFile.value = null
   // store 在首个 await 之前已同步 push 用户消息：此处先发起请求，等 DOM 渲染后立即滚动，
   // 让用户发出的内容马上可见，不必等 LLM 回复完成（每条回复到达后再滚一次）。
-  const sending = store.sendGroupMessage(text, agentId, attachments, agentIds)
+  const sending = store.sendGroupMessage(message, agentId, attachments, agentIds, skill)
   await nextTick()
   scrollBottom()
   await sending
@@ -595,7 +637,7 @@ watch(() => group.value?.messages?.length, scrollBottom, { flush: 'post' })
 // "正在输入"气泡出现/消失也会改变高度，同样需要跟随滚动。
 watch(() => store.groupSending, () => nextTick(scrollBottom))
 watch(() => store.currentGroupId, () => {
-  draft.value = ''; closeMention(); closeToolMenus()
+  draft.value = ''; clearEditor(); closeMention(); closeToolMenus()
   pendingImage.value = ''; pendingFile.value = null
   nextTick(scrollBottom)
 })
@@ -662,7 +704,7 @@ watch(() => store.currentGroupId, () => {
 .gm-msg { display: flex; gap: 8px; margin-bottom: var(--s3); align-items: flex-start; }
 .gm-msg.is-user { flex-direction: row-reverse; }
 .gm-msg-avatar { width: 30px; height: 30px; flex: 0 0 30px; border-radius: 50%; background: var(--surface); display: flex; align-items: center; justify-content: center; font-size: 16px; }
-.gm-msg-body { max-width: 72%; }
+.gm-msg-body { max-width: calc(100% - 40px); }
 .gm-msg-meta { font-size: var(--fs-10); color: var(--muted); margin-bottom: 3px; display: flex; align-items: baseline; gap: 6px; }
 .gm-msg.is-user .gm-msg-meta { justify-content: flex-end; }
 .gm-msg-time { font-size: var(--fs-10); color: var(--muted); opacity: .75; font-variant-numeric: tabular-nums; }
@@ -706,6 +748,9 @@ watch(() => store.currentGroupId, () => {
 .gm-tool-menu { position: absolute; bottom: calc(100% + 6px); left: var(--s4); z-index: 20; display: flex; flex-direction: column; min-width: 180px; max-width: 280px; padding: 4px; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 -8px 24px rgba(0,0,0,.1); }
 .gam-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 6px 10px; font-size: var(--fs-12); font-weight: 700; color: var(--ink); }
 .gam-head small { font-size: var(--fs-10); font-weight: 400; color: var(--muted); }
+.gam-search { width: calc(100% - 16px); margin: 2px 8px 6px; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--ink); font-family: var(--sans); font-size: var(--fs-12); outline: none; }
+.gam-search:focus { border-color: var(--chat-brand-strong, #6F9C82); }
+.gam-empty { padding: 8px 10px; font-size: var(--fs-11, 11px); color: var(--muted); }
 .gam-item { display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 10px; border: none; border-radius: 6px; background: transparent; color: var(--ink); font-family: var(--sans); font-size: var(--fs-12); cursor: pointer; text-align: left; }
 .gam-item:hover { background: var(--paper-2); }
 .gam-item > span:first-child { font-size: 16px; }
@@ -727,11 +772,33 @@ watch(() => store.currentGroupId, () => {
 .input-wrap:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--focus-ring-wash); }
 /* 第一行：放大的输入区 */
 .gm-input {
-  width: 100%; box-sizing: border-box; min-height: 84px; max-height: 200px; resize: vertical;
+  width: 100%; box-sizing: border-box; min-height: 84px; max-height: 200px; overflow-y: auto;
   background: transparent; color: var(--ink); border: none; outline: none;
   font-family: var(--sans); font-size: var(--fs-13); line-height: 1.6; padding: 4px 2px;
+  white-space: pre-wrap; word-break: break-word;
 }
-.gm-input::placeholder { color: var(--muted); }
+.gm-input:empty::before { content: attr(data-placeholder); color: var(--muted); pointer-events: none; }
+/* 技能 chip 由 document.createElement 动态插入，没有 scoped 的 data-v 属性，
+   必须用 :deep 穿透 scoped，否则背景 / 隐藏关闭按钮 / hover 全部不生效。 */
+:deep(.skill-chip-inline) {
+  display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; margin: 0 2px 0 0;
+  border: 1px solid #cfe6d6; border-radius: var(--r-full);
+  background: #eef7f1; color: #3f6b52;
+  font-size: var(--fs-11); line-height: 1.5; vertical-align: baseline; user-select: none;
+}
+:deep(.sci-icon) { font-size: 11px; line-height: 1; }
+:deep(.sci-name) { font-family: var(--mono, monospace); font-weight: 600; }
+:deep(.sci-x) {
+  width: 14px; height: 14px; display: none; align-items: center; justify-content: center;
+  margin-right: 2px; border-radius: 50%; background: transparent; color: #6f8c79;
+  font-size: 13px; font-weight: 400; line-height: 1; cursor: pointer;
+}
+:deep(.skill-chip-inline:hover .sci-icon) { display: none; }
+:deep(.skill-chip-inline:hover .sci-x) { display: inline-flex; }
+:deep(.sci-x:hover) { background: transparent; color: var(--bad, #F56C6C); }
+/* 技能菜单选中态 */
+.gam-active { background: var(--paper-2); }
+.gam-active-mark { margin-left: auto; padding: 1px 6px; border-radius: var(--r-full); background: var(--chat-brand, #8DB89E); color: #fff; font-size: var(--fs-10); font-style: normal; }
 /* 第二行：功能按钮与发送 */
 .gm-input-actions { display: flex; align-items: center; justify-content: space-between; }
 .gm-input-actions-right { display: flex; align-items: center; gap: var(--s3); }
@@ -747,6 +814,8 @@ watch(() => store.currentGroupId, () => {
 .plus-btn:hover, .plus-btn.open { background: var(--chat-brand, #8DB89E); color: #fff; filter: brightness(1.05); }
 .plus-btn.open svg { transform: rotate(45deg); }
 .plus-btn svg { transition: transform .15s; }
+.skill-btn, .connect-btn { background: var(--paper-2); color: var(--chat-brand-strong, #6F9C82); }
+.skill-btn:hover, .skill-btn.open, .connect-btn:hover, .connect-btn.open { background: var(--chat-brand, #8DB89E); color: #fff; }
 .word-limit { flex: 0 0 auto; font-size: var(--fs-11); color: var(--muted); align-self: center; }
 .send-btn {
   flex: 0 0 auto; width: 36px; height: 36px; border: none; border-radius: var(--r-full);

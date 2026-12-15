@@ -18,8 +18,8 @@ from app.core.responses import success
 from app.repositories import chat_repo
 from app.services import outbox_service
 from app.workflows import (
-    CODE_DELIVERY_ID, DEFAULT_ID, PICTURE_BOOK_ID, STOCK_INVESTMENT_ID,
-    WECHAT_ARTICLE_ID, code_delivery_workflow, default_workflow,
+    CODE_DELIVERY_ID, DEFAULT_ID, DEFAULT_TASK_ID, PICTURE_BOOK_ID, STOCK_INVESTMENT_ID,
+    WECHAT_ARTICLE_ID, code_delivery_workflow, default_workflow, default_task_workflow,
     picture_book_workflow, stock_investment_workflow, wechat_article_workflow,
 )
 from app.schemas.workflow import (
@@ -33,6 +33,7 @@ router = APIRouter(prefix="/workflows", tags=["workflow"])
 # 预置工作流：无快照时回落到代码内定义，始终出现在列表中。
 _BUILTIN: dict[str, callable] = {
     DEFAULT_ID: default_workflow,
+    DEFAULT_TASK_ID: default_task_workflow,
     STOCK_INVESTMENT_ID: stock_investment_workflow,
     CODE_DELIVERY_ID: code_delivery_workflow,
     PICTURE_BOOK_ID: picture_book_workflow,
@@ -563,13 +564,16 @@ async def decide_gate(
     )
     receipt = {
         "run_id": run_id, "workflow_id": workflow_id, "node_id": body.node_id,
-        "decision": body.decision,
+        "decision": body.decision, "reason": body.reason, "scope": body.scope,
+        "modified_args": body.modified_args or {},
         "context_id": f"{run_id}:{body.node_id}:{waiting_at or 'unknown'}",
         "actor_ref": actor_ref, "request_id": request_id,
     }
+    definition = await _resolve_definition(session, workflow_id, prefer_builtin=True)
     state = await engine.approve(
         session, state, body.node_id, body.decision, workflow_id=workflow_id,
-        actor_ref=actor_ref, request_id=request_id,
+        definition=definition, reason=body.reason, scope=body.scope,
+        modified_args=body.modified_args, actor_ref=actor_ref, request_id=request_id,
     )
     await chat_repo.insert_workflow_decision_receipt(
         session, run_id, workflow_id, receipt,
@@ -581,7 +585,10 @@ async def decide_gate(
             session, state,
             chat_session_id=str((getattr(state, "inputs", {}) or {}).get("chat_session_id") or ""),
             actor_ref=actor_ref, request_id=request_id,
-            text=f"已记录审批：{body.node_id} → {body.decision}",
+            text=(
+                f"已记录审批：{body.node_id} → {body.decision}"
+                + (f"\n原因：{body.reason}" if body.reason else "")
+            ),
         )
     result = {"state": state.model_dump(), "receipt": receipt}
     await chat_repo.save_idempotency(

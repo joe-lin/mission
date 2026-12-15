@@ -234,9 +234,9 @@
           </template>
         </template>
 
-        <div class="wf-side-title wf-events-title">事件流（SSE · 北京时间）</div>
+        <div class="wf-side-title wf-events-title">事件流（SSE · 北京时间 · 最新在上）</div>
         <div class="wf-events">
-          <div v-for="(e, i) in store.workflowEvents" :key="i" class="wf-event">
+          <div v-for="(e, i) in sortedEvents" :key="i" class="wf-event">
             <span class="wf-event-time" :title="e.at || ''">{{ eventTime(e.at) }}</span>
             <span class="wf-event-body">
               <span>{{ e.event }}<template v-if="e.node_id"> · {{ e.node_id }}</template></span>
@@ -246,13 +246,27 @@
           <div v-if="!store.workflowEvents.length" class="wf-empty">暂无事件</div>
         </div>
 
-        <div class="wf-side-title">历史运行</div>
+        <div class="wf-side-title wf-history-title">
+          <span>历史运行</span>
+          <label class="wf-history-size">
+            每页
+            <select v-model.number="historyPageSize" aria-label="历史运行每页记录数">
+              <option v-for="size in HISTORY_PAGE_SIZES" :key="size" :value="size">{{ size }}</option>
+            </select>
+            条
+          </label>
+        </div>
         <div class="wf-runs">
-          <button v-for="r in store.workflowRuns" :key="r.run_id" type="button" class="wf-run-item"
+          <button v-for="r in pagedHistoryRuns" :key="r.run_id" type="button" class="wf-run-item"
                   :class="{ active: r.run_id === runId }" @click="selectRun(r.run_id)">
             {{ r.run_id }} <span :class="`s-${r.status}`">{{ r.status }}</span>
           </button>
-          <div v-if="!store.workflowRuns.length" class="wf-empty">暂无记录</div>
+          <div v-if="!sortedRuns.length" class="wf-empty">暂无记录</div>
+        </div>
+        <div class="wf-history-pager" v-if="historyPageCount > 1">
+          <button type="button" :disabled="safeHistoryPage <= 1" @click="historyPage = safeHistoryPage - 1">上一页</button>
+          <span>{{ safeHistoryPage }} / {{ historyPageCount }}</span>
+          <button type="button" :disabled="safeHistoryPage >= historyPageCount" @click="historyPage = safeHistoryPage + 1">下一页</button>
         </div>
       </aside>
     </div>
@@ -363,9 +377,12 @@ const isBuiltin = (id) => BUILTIN_IDS.includes(id)
 const workflowId = ref(DEFAULT)
 const page = ref('manage')  // manage | instances
 const wfSearch = ref('')
-const listOpen = ref(false)
+const listOpen = ref(true)
 const listPage = ref(1)
 const LIST_PAGE_SIZE = 5
+const HISTORY_PAGE_SIZES = [10, 20, 50, 100]
+const historyPageSize = ref(20)
+const historyPage = ref(1)
 const runMode = ref('dry_run')
 const runParamsOpen = ref(false)
 const runParamNodes = ref([])
@@ -429,6 +446,17 @@ const sortedRuns = computed(() => {
 const finishedRuns = computed(() => (
   sortedRuns.value.filter((r) => ['succeeded', 'failed', 'cancelled', 'rejected'].includes(r.status))
 ))
+const sortedEvents = computed(() => (store.workflowEvents || [])
+  .map((e, index) => ({ e, index, at: eventAtMs(e) }))
+  .sort((a, b) => (b.at - a.at) || (b.index - a.index))
+  .map((x) => x.e)
+)
+const historyPageCount = computed(() => Math.max(1, Math.ceil(sortedRuns.value.length / historyPageSize.value)))
+const safeHistoryPage = computed(() => Math.min(Math.max(1, historyPage.value), historyPageCount.value))
+const pagedHistoryRuns = computed(() => {
+  const start = (safeHistoryPage.value - 1) * historyPageSize.value
+  return sortedRuns.value.slice(start, start + historyPageSize.value)
+})
 const latestRunId = computed(() => finishedRuns.value[0]?.run_id || '')
 const activeOutput = computed(() => {
   const node = (store.workflowRun?.node_states || []).find(
@@ -446,13 +474,16 @@ function isActiveStatus(status) {
   return status === 'running' || status === 'waiting'
 }
 
-function runStartedAt(run) {
-  const at = (run?.events || []).find((e) => e?.event === 'run_started')?.at
+function eventAtMs(e) {
+  const at = String(e?.at || '')
   if (!at) return 0
-  const iso = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(String(at))
-    ? `${String(at).replace(' ', 'T')}Z` : String(at)
+  const iso = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(at) ? `${at.replace(' ', 'T')}Z` : at
   const ms = Date.parse(iso)
   return Number.isNaN(ms) ? 0 : ms
+}
+function runStartedAt(run) {
+  const at = (run?.events || []).find((e) => e?.event === 'run_started')?.at
+  return eventAtMs({ at })
 }
 function runStartedText(run) {
   const at = (run?.events || []).find((e) => e?.event === 'run_started')?.at
@@ -900,7 +931,12 @@ async function decideNode({ nodeId, decision }) {
   if (!runId.value || !nodeId || deciding.value) return
   deciding.value = true
   try {
-    await store.decideWorkflowGate(workflowId.value, runId.value, nodeId, decision)
+    const reason = decision === 'reject' ? (window.prompt('驳回原因（可选，支持带原因重跑）') || '') : ''
+    if (reason) {
+      await store.decideWorkflowGate(workflowId.value, runId.value, nodeId, decision, reason)
+    } else {
+      await store.decideWorkflowGate(workflowId.value, runId.value, nodeId, decision)
+    }
     store.showToast(`${decision === 'approve' ? '已通过' : '已驳回'}节点「${nodeId}」`)
     await cont()
     subscribe()
@@ -938,6 +974,15 @@ watch(() => store.workflowList, (list) => {
 })
 watch(wfSearch, () => { listPage.value = 1 })
 watch(listPageCount, (n) => { if (listPage.value > n) listPage.value = n })
+watch(workflowId, () => { historyPage.value = 1 })
+watch(selectedVersion, () => { historyPage.value = 1 })
+watch(historyPageSize, () => { historyPage.value = 1 })
+watch(historyPageCount, (n) => { if (historyPage.value > n) historyPage.value = n })
+watch(runId, (id) => {
+  if (!id) return
+  const index = sortedRuns.value.findIndex((r) => r.run_id === id)
+  if (index >= 0) historyPage.value = Math.floor(index / historyPageSize.value) + 1
+})
 
 onMounted(load)
 onUnmounted(closeStream)
@@ -1017,7 +1062,7 @@ onUnmounted(closeStream)
 .wf-record-fallback { color: #D97706; }
 .wf-record-nodes { margin: 6px 0; padding-left: 18px; font-size: var(--fs-10); color: var(--muted); line-height: 1.7; }
 .wf-node-row-static { width: 100%; display: flex; align-items: center; gap: 6px; padding: 2px 4px; font-size: var(--fs-10); color: var(--muted); }
-.wf-side { width: 240px; flex: 0 0 240px; padding: 12px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-md, 10px); overflow: auto; max-height: 620px; }
+.wf-side { width: 240px; flex: 0 0 240px; align-self: stretch; display: flex; flex-direction: column; min-height: 0; padding: 12px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-md, 10px); overflow: hidden; }
 .wf-side-title { font-size: var(--fs-11); font-weight: 700; color: var(--ink); margin: 4px 0 8px; }
 .wf-side-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .wf-side-heading .wf-side-title { margin-bottom: 8px; }
@@ -1095,7 +1140,13 @@ onUnmounted(closeStream)
 .wf-event-time { color: var(--ink); opacity: .6; }
 .wf-event-body { min-width: 0; flex: 1; }
 .wf-event-detail { display: block; margin-top: 2px; color: var(--bad); line-height: 1.45; white-space: pre-wrap; word-break: break-word; }
-.wf-runs { display: flex; flex-direction: column; gap: 3px; }
+.wf-history-title { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.wf-history-size { display: inline-flex; align-items: center; gap: 4px; font-size: var(--fs-10); font-weight: 400; color: var(--muted); }
+.wf-history-size select { padding: 1px 4px; border: 1px solid var(--line); border-radius: 4px; background: #fff; color: var(--ink); font-size: var(--fs-10); font-family: var(--sans); }
+.wf-runs { flex: 1; min-height: 120px; display: flex; flex-direction: column; gap: 3px; overflow: auto; }
+.wf-history-pager { display: flex; align-items: center; justify-content: center; gap: 8px; padding-top: 6px; font-size: var(--fs-10); color: var(--muted); }
+.wf-history-pager button { padding: 2px 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--surface); color: var(--ink); cursor: pointer; font-size: var(--fs-10); font-family: var(--sans); }
+.wf-history-pager button:disabled { opacity: .5; cursor: not-allowed; }
 .wf-run-item { display: flex; align-items: center; justify-content: space-between; gap: 6px; border: 1px solid transparent; background: transparent; border-radius: 4px; padding: 4px 6px; cursor: pointer; font-size: var(--fs-10); color: var(--muted); font-family: var(--sans); }
 .wf-run-item.active { border-color: var(--chat-brand, #8DB89E); color: var(--ink); }
 .wf-run-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -44,6 +44,15 @@ describe('事件工作台 store', () => {
     expect(store.chatSessions.some(s => s.id === session.id)).toBe(true)
   })
 
+  it('startAgentChat 存真实 agentName，消息气泡不显示会话标题', async () => {
+    const store = useMissionStore()
+    await store.startAgentChat({ id: 'senior_reviewer', name: 'reviewer' })
+    const session = store.aiSessions.find(s => s.id === store.currentChatSessionId)
+    expect(session.agentName).toBe('reviewer')
+    expect(session.name).toBe('与 reviewer 对话')
+    expect(session.agent_id).toBe('senior_reviewer')
+  })
+
   it('切换会话从 aiSessions 恢复消息', async () => {
     const store = useMissionStore()
     const s = await store.newChatSession()
@@ -51,6 +60,48 @@ describe('事件工作台 store', () => {
     await store.newChatSession()
     await store.switchChatSession(s.id)
     expect(store.chatMessages).toEqual([{ role: 'user', text: 'hi' }])
+  })
+
+  it('pullWorkflowCardsFromHistory 只补卡片，绝不覆盖本地用户原文', async () => {
+    const store = useMissionStore()
+    // 本地已入列真实用户原文与回复
+    store.chatMessages = [
+      { role: 'user', text: '把内容写入 resume.html' },
+      { role: 'assistant', text: '已提交' },
+    ]
+    // 后端历史里同一条用户消息被 LLM 复述改写，另外还有一张工作流卡片
+    vi.spyOn(MissionRepository, 'getAgentChatHistory').mockResolvedValue({
+      messages: [
+        { role: 'user', text: '我需要根据 frontend-design 技能把内容写入 resume.html，写完告诉我' },
+        { role: 'assistant', text: '已提交' },
+        { role: 'assistant', text: '工作流执行中', workflow_card: { run_id: 'r1', status: 'running' } },
+      ],
+    })
+    const added = await store.pullWorkflowCardsFromHistory('ungrouped', 's1')
+    expect(added).toBe(1)
+    expect(store.chatMessages).toHaveLength(3)
+    // 用户气泡仍是本地原文，没有被后端的复述文本覆盖
+    expect(store.chatMessages[0].text).toBe('把内容写入 resume.html')
+    expect(store.chatMessages[0].role).toBe('user')
+    // 卡片被补充进来
+    expect(store.chatMessages[2].workflow_card.run_id).toBe('r1')
+  })
+
+  it('pullWorkflowCardsFromHistory 对同一 run 幂等，不重复追加卡片', async () => {
+    const store = useMissionStore()
+    store.chatMessages = [
+      { role: 'user', text: 'hi' },
+      { role: 'assistant', text: '工作流执行中', workflow_card: { run_id: 'r1', status: 'running' } },
+    ]
+    vi.spyOn(MissionRepository, 'getAgentChatHistory').mockResolvedValue({
+      messages: [
+        { role: 'assistant', text: '工作流已完成', workflow_card: { run_id: 'r1', status: 'succeeded' } },
+      ],
+    })
+    const added = await store.pullWorkflowCardsFromHistory('ungrouped', 's1')
+    expect(added).toBe(0)
+    expect(store.chatMessages).toHaveLength(2)
+    expect(store.chatMessages[1].workflow_card.status).toBe('succeeded')
   })
 
   it('状态更新后刷新时间线与列表', async () => {

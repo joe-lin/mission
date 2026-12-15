@@ -37,7 +37,10 @@ describe('工作流画布', () => {
       version: 1, name: 'demo',
       nodes: [{
         id: 'params', name: '参数', kind: 'script', position: { x: 0, y: 0 }, depends_on: [], retry: 0,
-        meta: { form_fields: [{ key: 'idea', label: '创意', type: 'text', default: '兔子' }] },
+        meta: { form_fields: [
+          { key: 'idea', label: '创意', type: 'text', default: '兔子' },
+          { key: 'headless', label: '无头发布', type: 'select', default: 'true', options: ['true', 'false'] },
+        ] },
       }],
       edges: [],
     }
@@ -53,9 +56,15 @@ describe('工作流画布', () => {
 
     expect(w.find('.wf-props-form-fields').exists()).toBe(true)
     const defaults = w.findAll('.wf-form-field-row input')
-    expect(defaults).toHaveLength(3)
+    expect(defaults).toHaveLength(5)
     await defaults[1].setValue('故事创意')
     expect(definition.nodes[0].meta.form_fields[0].label).toBe('故事创意')
+
+    const booleanSelect = w.find('.wf-form-field-row select')
+    expect(booleanSelect.exists()).toBe(true)
+    expect(booleanSelect.findAll('option').map(o => o.element.value)).toEqual(['true', 'false'])
+    await booleanSelect.setValue('false')
+    expect(definition.nodes[0].meta.form_fields[1].default).toBe('false')
     w.unmount()
   })
 
@@ -502,12 +511,8 @@ describe('工作流实例节点审批', () => {
     const w = mount(WorkflowView)
     await flushPromises()
 
-    // 默认收拢：只有展开按钮，不渲染列表项
+    // 默认展开工作流列表与画布（截图中的呈现方式）
     expect(w.find('.wf-list-toggle').exists()).toBe(true)
-    expect(w.findAll('.wf-list-item')).toHaveLength(0)
-
-    await w.find('.wf-list-toggle').trigger('click')
-    await flushPromises()
 
     // 按更新时间倒序，第一页 5 条
     expect(w.findAll('.wf-list-name').map((el) => el.text())).toEqual([
@@ -518,6 +523,10 @@ describe('工作流实例节点审批', () => {
     await w.findAll('.wf-list-pager button')[1].trigger('click')
     await flushPromises()
     expect(w.findAll('.wf-list-name').map((el) => el.text())).toEqual(['工作流1', '工作流0'])
+
+    await w.find('.wf-list-toggle').trigger('click')
+    await flushPromises()
+    expect(w.findAll('.wf-list-item')).toHaveLength(0)
     w.unmount()
   })
 
@@ -546,6 +555,53 @@ describe('工作流实例节点审批', () => {
     expect(rerun).toHaveBeenCalledWith(
       'default-five-step', 'run-1', 'n1', { only_node: true, background: true }
     )
+    w.unmount()
+  })
+})
+
+describe('工作流实例历史列表', () => {
+  beforeEach(() => setActivePinia(createPinia()))
+
+  it('历史运行按事件时间倒序展示，并支持按记录数分页', async () => {
+    const store = useMissionStore()
+    vi.spyOn(store, 'loadWorkflows').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflow').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflowVersions').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflowRuns').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflowRun').mockResolvedValue()
+    vi.spyOn(store, 'loadCatalogs').mockResolvedValue()
+    vi.spyOn(store, 'showToast').mockImplementation(() => {})
+    vi.stubGlobal('EventSource', class { close() {} })
+    store.workflow = { definition: { version: 1, name: 'demo', nodes: [], edges: [] } }
+    store.workflowList = [{ workflow_id: 'default-five-step', name: '默认' }]
+    store.workflowRuns = Array.from({ length: 25 }, (_, i) => ({
+      run_id: `run-${i}`, status: 'succeeded',
+      events: [{ event: 'run_started', at: `2026-12-15 10:${String(i).padStart(2, '0')}:00` }],
+    }))
+    store.workflowEvents = [
+      { event: 'run_started', at: '2026-12-15 10:00:00' },
+      { event: 'node_succeeded', at: '2026-12-15 10:01:00' },
+    ]
+
+    const w = mount(WorkflowView)
+    await flushPromises()
+    await w.findAll('.wf-tab')[1].trigger('click')
+    await flushPromises()
+
+    expect(w.findAll('.wf-run-item')).toHaveLength(20)
+    expect(w.findAll('.wf-run-item')[0].text()).toContain('run-24')
+    expect(w.findAll('.wf-run-item')[1].text()).toContain('run-23')
+    expect(w.findAll('.wf-event')[0].text()).toContain('node_succeeded')
+
+    await w.findAll('.wf-history-pager button')[1].trigger('click')
+    await flushPromises()
+    expect(w.findAll('.wf-run-item')).toHaveLength(5)
+    expect(w.findAll('.wf-run-item')[0].text()).toContain('run-4')
+
+    await w.find('.wf-history-size select').setValue('10')
+    await flushPromises()
+    expect(w.findAll('.wf-run-item')).toHaveLength(10)
+    expect(w.findAll('.wf-run-item')[0].text()).toContain('run-24')
     w.unmount()
   })
 })

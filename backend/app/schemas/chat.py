@@ -9,6 +9,15 @@ class ChatFile(BaseModel):
     name: str = ""
     mime: str = ""
     content: str = ""
+    # 前端以 data URL 上传：type/size/url 是实际传来的字段；
+    # mime/content 保留兼容旧客户端，data_url 统一取两者。
+    type: str = ""
+    size: int = 0
+    url: str = ""
+
+    @property
+    def data_url(self) -> str:
+        return str(self.url or self.content or "")
 
 
 class TopicBrief(BaseModel):

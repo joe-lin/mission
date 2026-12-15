@@ -466,6 +466,7 @@ async def insert_tool_call_audit(
     status: str = "succeeded",
     duration_ms: int = 0,
     error: str = "",
+    arguments: dict | None = None,
 ) -> AuditLog:
     """追加工具级审计：任意调用可追溯 agent_id + tool_name + version + request_id。"""
     from app.repositories import audit_repo
@@ -480,7 +481,8 @@ async def insert_tool_call_audit(
         "after_json": json.dumps({
             "agent_id": agent_id, "tool_name": tool_name, "version": version,
             "request_id": request_id, "invocation_id": invocation_id,
-            "status": status, "duration_ms": duration_ms, "error": error, "at": _now(),
+            "status": status, "duration_ms": duration_ms, "error": error,
+            "arguments": arguments or {}, "at": _now(),
         }, ensure_ascii=False),
         "actor_ref": actor_ref,
         "request_id": request_id,

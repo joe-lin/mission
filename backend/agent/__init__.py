@@ -3,6 +3,7 @@
 目录分层（Joe 2026-11-14 指令）：
     agent/llm/        LLM 服务，由 agent/llm/factory.py 衍生
     agent/runtime/    真实 Agent 执行，由 agent/agent_factory.py 衍生
+    agent/roles/      统一角色资产注册表（议事/职能/投资角色）
     agent/tools/      既有工具（含真实副作用，B10 默认不挂载）
 
 sys.path 引导的必要性：既有 agent_factory.py 写的是 `from llm.factory import ...`、

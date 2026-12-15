@@ -54,12 +54,118 @@ def topological_waves(definition: WorkflowDefinition) -> list[list[WorkflowNode]
     return waves
 
 
+def _review_config(node: WorkflowNode) -> dict:
+    """读取人工审核配置；兼容早期 meta.approval 写法。"""
+    raw = node.meta.get("human_review") or node.meta.get("approval") or {}
+    if not isinstance(raw, dict):
+        raw = {}
+    return {
+        "prompt": str(raw.get("prompt") or ""),
+        "risk_level": str(raw.get("risk_level") or "medium"),
+        "on_reject": str(raw.get("on_reject") or "abort"),
+        "max_retries": max(0, min(int(raw.get("max_retries") or 1), 5)),
+        "requires_reason": bool(raw.get("requires_reason", False)),
+        "rerun_node": str(raw.get("rerun_node") or ""),
+    }
+
+
+def _review_target(definition: WorkflowDefinition, gate: WorkflowNode) -> str:
+    """驳回重跑目标：显式 rerun_node 优先，否则取闸门前的最后一个执行节点。"""
+    config = _review_config(gate)
+    ids = [n.id for n in definition.nodes]
+    target = config.get("rerun_node") or ""
+    if target in ids:
+        return target
+    try:
+        idx = ids.index(gate.id)
+    except ValueError:
+        return ""
+    for node in reversed(definition.nodes[:idx]):
+        if node.kind != "human_gate":
+            return node.id
+    return ""
+
+
+def _attachment_prompt(inputs: dict) -> str:
+    """把聊天附件本地路径转成 agent 可执行读取的提示，避免只传文件名。"""
+    data = inputs.get("attachments")
+    if not isinstance(data, dict) or not data:
+        return ""
+    lines: list[str] = []
+    file_data = data.get("file")
+    if isinstance(file_data, dict) and file_data.get("path"):
+        lines.append(
+            f"用户上传文件「{file_data.get('name') or 'attachment'}」已落盘到 "
+            f"{file_data['path']}；请据此完成本节点任务。"
+        )
+        extracted = str(file_data.get("text") or "").strip()
+        if extracted:
+            lines.append(
+                "【附件正文（服务端从文件提取，必须据此，禁止编造其它内容）】\n"
+                + extracted[:50000]
+                + "\n（正文结束）"
+            )
+    elif isinstance(file_data, str) and file_data:
+        lines.append(f"用户上传图片已落盘到 {file_data}；请用可用工具读取并分析。")
+    image = data.get("image")
+    if isinstance(image, str) and image:
+        lines.append(f"用户上传图片已落盘到 {image}；请用可用工具读取并分析。")
+    if not lines:
+        return ""
+    return "【用户附件（必须读取真实内容）】\n" + "\n".join(lines) + "\n禁止以“附件未出现在上下文”为由拒绝或编造内容。"
+
+
+def _existing_file_prompt(inputs: dict) -> str:
+    """任务要求“保持样式/在现有文件上修改”时，把目标文件现有内容注入上下文。
+
+    否则执行节点看不到原文件，会重新生成一份无样式版本并在落盘时覆盖掉
+    用户精心设计的原文件（典型症状：execute 输出里写“原始文件未在上下文中提供”）。
+    只读取 backend 根目录下、request 里显式点名且真实存在的目标文件。
+    """
+    request = str(inputs.get("request") or inputs.get("input") or "")
+    # 判断是否“在现有文件上改”而非“从零生成”。
+    in_place = re.search(
+        r"保持样式|保持.*不变|在现有|基于现有|在.*基础上|修改|填充|写入.*内容|追加|替换.*内容|沿用",
+        request,
+    )
+    if not in_place:
+        return ""
+    try:
+        from app.workflows.default_task.materialize import pick_filename
+    except Exception:  # noqa: BLE001
+        return ""
+    filename = pick_filename(request)
+    if not filename:
+        return ""
+    base = _SCRIPT_BASE
+    path = Path(filename)
+    if path.is_absolute() or path.name != filename or ".." in path.parts:
+        return ""
+    target = (base / filename).resolve()
+    if target.parent != base or not target.is_file():
+        return ""
+    try:
+        content = target.read_text(encoding="utf-8")[:50000]
+    except Exception:  # noqa: BLE001
+        return ""
+    if not content.strip():
+        return ""
+    return (
+        f"【目标文件现有内容（用户要求在它上面修改，必须保留原有样式/结构，只替换或写入指定内容，"
+        f"不要从零重写、不要丢失现有 CSS/版式）】\n"
+        f"文件名：{filename}\n"
+        f"{content}\n"
+        f"（现有文件内容结束）"
+    )
+
+
 class WorkflowEngine:
     def __init__(self, handlers: dict[str, NodeHandler] | None = None):
         self._handlers: dict[str, NodeHandler] = dict(handlers or {})
         self._handlers.setdefault("echo", _echo_handler)
         self._handlers.setdefault("script", _script_handler)
         self._handlers.setdefault("agent", _agent_handler)
+        self._handlers.setdefault("agent_flow", _agent_flow_handler)
         self._real_agent_handler = _real_agent_handler
 
     def register(self, kind_or_ref: str, handler: NodeHandler) -> None:
@@ -90,6 +196,7 @@ class WorkflowEngine:
     def prepare_node_rerun(
         self, definition: WorkflowDefinition, state: WorkflowRunState, node_id: str,
         *, actor_ref: str = "", request_id: str = "", only_node: bool = False,
+        reason: str = "",
     ) -> tuple[WorkflowRunState, dict[str, str]]:
         if node_id not in {n.id for n in definition.nodes}:
             raise ValueError(f"未知节点: {node_id}")
@@ -113,11 +220,12 @@ class WorkflowEngine:
                 item.artifact_id = ""
         state.approved = [x for x in state.approved if x not in affected]
         state.rejected = [x for x in state.rejected if x not in affected]
-        state.transition("running", reason=f"node_rerun:{node_id}", actor_ref=actor_ref, request_id=request_id)
+        rerun_reason = reason or f"node_rerun:{node_id}"
+        state.transition("running", reason=rerun_reason, actor_ref=actor_ref, request_id=request_id)
         state.events.append({
             "at": _now(), "event": "node_rerun", "node_id": node_id,
             "downstream": sorted(affected - {node_id}),
-            "only_node": only_node, "trace_id": state.trace_id,
+            "only_node": only_node, "reason": rerun_reason, "trace_id": state.trace_id,
         })
         inputs = {
             item.node_id: item.output for item in state.node_states
@@ -182,6 +290,7 @@ class WorkflowEngine:
                 if status_by_id.get(node.id) in ("succeeded", "skipped", "rejected"):
                     continue
                 if node.kind == "human_gate":
+                    review = _review_config(node)
                     if node.id in state.approved:
                         status_by_id[node.id] = "succeeded"
                         state.events.append({"at": _now(), "event": "gate_approved", "node_id": node.id})
@@ -189,14 +298,22 @@ class WorkflowEngine:
                     if node.id in state.rejected:
                         status_by_id[node.id] = "rejected"
                         state.transition("rejected", reason=f"gate_rejected:{node.id}", actor_ref=actor_ref, request_id=request_id)
-                        state.events.append({"at": _now(), "event": "gate_rejected", "node_id": node.id})
+                        state.events.append({"at": _now(), "event": "gate_rejected", "node_id": node.id,
+                                             "reason": str(state.approval_feedback.get(node.id) or "")})
                         return await finish()
                     was_waiting = status_by_id.get(node.id) == "waiting"
                     status_by_id[node.id] = "waiting"
                     state.transition("waiting", reason=f"gate_waiting:{node.id}", actor_ref=actor_ref, request_id=request_id)
                     if not was_waiting:
                         metrics.inc("workflow.gate_waiting")
-                        state.events.append({"at": _now(), "event": "gate_waiting", "node_id": node.id})
+                        state.events.append({
+                            "at": _now(), "event": "gate_waiting", "node_id": node.id,
+                            "review": {
+                                **review,
+                                "rerun_node": _review_target(definition, node),
+                                "preview": str(outputs.get(_review_target(definition, node)) or "")[:4000],
+                            },
+                        })
                     return await finish()
 
                 real_agent = node.kind == "agent" and (
@@ -232,7 +349,7 @@ class WorkflowEngine:
                             **script_meta, **node.meta,
                             "_ctx": {
                                 "session": session, "run_id": state.run_id,
-                                "session_id": state.session_id,
+                                "session_id": state.session_id, "node_id": node.id,
                                 "workflow_id": workflow_id, "event_id": state.event_id,
                                 "mode": state.mode, "actor_ref": actor_ref,
                                 "request_id": request_id,
@@ -290,16 +407,58 @@ class WorkflowEngine:
 
     async def approve(
         self, session: AsyncSession, state: WorkflowRunState, node_id: str, decision: str,
-        *, workflow_id: str, actor_ref: str = "", request_id: str = "",
+        *, workflow_id: str, definition: WorkflowDefinition | None = None,
+        reason: str = "", scope: str = "once", modified_args: dict | None = None,
+        actor_ref: str = "", request_id: str = "",
     ) -> WorkflowRunState:
+        clean_reason = str(reason or "")[:1000]
+        if isinstance(modified_args, dict) and modified_args:
+            state.inputs.update(modified_args)
+        gate = None
+        if definition is not None:
+            gate = next((n for n in definition.nodes if n.id == node_id and n.kind == "human_gate"), None)
+        review = _review_config(gate) if gate is not None else {}
+
         if decision == "approve":
             if node_id not in state.approved:
                 state.approved.append(node_id)
-        else:
-            if node_id not in state.rejected:
-                state.rejected.append(node_id)
-        state.transition("running", reason=f"gate_{decision}:{node_id}", actor_ref=actor_ref, request_id=request_id)
-        state.events.append({"at": _now(), "event": f"gate_{decision}", "node_id": node_id})
+            state.rejected = [x for x in state.rejected if x != node_id]
+            state.transition("running", reason=f"gate_approve:{node_id}", actor_ref=actor_ref, request_id=request_id)
+            state.events.append({
+                "at": _now(), "event": "gate_approve", "node_id": node_id,
+                "reason": clean_reason, "scope": scope,
+            })
+            return await self._persist_and_return(session, state, workflow_id, actor_ref, request_id)
+
+        state.approval_feedback[node_id] = clean_reason
+        if review.get("on_reject") == "rerun" and definition is not None and gate is not None:
+            retries = int(state.approval_retries.get(node_id) or 0)
+            if retries < int(review.get("max_retries") or 1):
+                target = _review_target(definition, gate)
+                if target:
+                    state.approval_retries[node_id] = retries + 1
+                    state.rejected = [x for x in state.rejected if x != node_id]
+                    state.inputs[f"approval_feedback:{target}"] = clean_reason
+                    state.inputs["approval_feedback"] = clean_reason
+                    state, _ = self.prepare_node_rerun(
+                        definition, state, target,
+                        actor_ref=actor_ref, request_id=request_id,
+                        reason=f"approval_rerun:{node_id}:{target}",
+                    )
+                    state.events.append({
+                        "at": _now(), "event": "approval_rerun", "node_id": node_id,
+                        "rerun_node": target, "attempt": retries + 1,
+                        "reason": clean_reason, "trace_id": state.trace_id,
+                    })
+                    return await self._persist_and_return(session, state, workflow_id, actor_ref, request_id)
+
+        if node_id not in state.rejected:
+            state.rejected.append(node_id)
+        state.transition("running", reason=f"gate_reject:{node_id}", actor_ref=actor_ref, request_id=request_id)
+        state.events.append({
+            "at": _now(), "event": "gate_reject", "node_id": node_id,
+            "reason": clean_reason, "scope": scope,
+        })
         return await self._persist_and_return(session, state, workflow_id, actor_ref, request_id)
 
     async def _persist_and_return(self, session, state, workflow_id, actor_ref, request_id):
@@ -513,12 +672,16 @@ async def _real_agent_handler(inputs: dict, meta: dict) -> tuple[str, str]:
             return "", f"未知 agent_id: {agent_id}"
 
     context = "\n".join(
-        f"[{k}] {v}" for k, v in inputs.items() if k != "input" and isinstance(v, str) and v
+        f"[{k}] {v}" for k, v in inputs.items()
+        if k not in ("input", "skills") and isinstance(v, str) and v
     )
     user_input = str(inputs.get("input") or "")
     prompt_parts = [f"【你的角色与人设】\n{persona}"] if persona else []
     if user_input:
         prompt_parts.append(f"【本轮输入】\n{user_input}")
+    attachment_block = _attachment_prompt(inputs)
+    if attachment_block:
+        prompt_parts.append(attachment_block)
     prompt_parts.append(f"【工作流上下文】\n{context}" if context else "")
     try:
         from app.services.memory_service import recall_text
@@ -527,7 +690,23 @@ async def _real_agent_handler(inputs: dict, meta: dict) -> tuple[str, str]:
             prompt_parts.append(f"【长期记忆】\n{memory_block}")
     except Exception:  # noqa: BLE001
         pass
+    # 结构化技能意图：把用户明确要求的技能正文真正注入 prompt。
+    # skills 来自启动 inputs（detect_requested_skills 的产物），也兼容节点 meta.skills 静态声明。
+    raw_skills = list(inputs.get("skills") or [])
+    meta_skills = list(meta.get("skills") or [])
+    skill_names = [str(s).strip() for s in [*raw_skills, *meta_skills] if str(s or "").strip()]
+    if skill_names:
+        from agent.runtime.tool_registry import prompt_only_skill_prompt
+        skill_block = prompt_only_skill_prompt(skill_names)
+        if skill_block:
+            prompt_parts.append(skill_block)
     prompt_parts.append(f"【本节点任务】\n{meta.get('prompt') or '请基于以上输入与上下文完成任务'}")
+    target_id = str(ctx.get("node_id") or meta.get("id") or "")
+    feedback = str(
+        inputs.get(f"approval_feedback:{target_id}") or inputs.get("approval_feedback") or ""
+    ).strip()
+    if feedback:
+        prompt_parts.append(f"【人工审核驳回意见（请据此修正）】\n{feedback}")
     prompt = "\n\n".join(p for p in prompt_parts if p)
 
     spec = RunSpec(
@@ -553,6 +732,98 @@ async def _real_agent_handler(inputs: dict, meta: dict) -> tuple[str, str]:
     if outcome.status != "completed":
         return "", outcome.reason or f"agent 执行{outcome.status}"
     return outcome.answer, ""
+
+
+async def _agent_flow_handler(inputs: dict, meta: dict) -> tuple[str, str]:
+    """AgentFlow 节点：由 PraisonAI 编排 step，仍走 Mission 权限与审计边界。"""
+    import asyncio
+
+    from agent.runtime import agentflow_executor
+    from agent.runtime.contracts import Authorization, RunMode, RunSpec, SideEffect
+
+    ctx = dict(meta.get("_ctx") or {})
+    session = ctx.get("session")
+    if session is None:
+        return "", "AgentFlow 节点缺少运行上下文"
+    mode = str(ctx.get("mode") or "dry_run")
+    live = mode == "live"
+    event_id = str(ctx.get("event_id") or "")
+    if live and not event_id:
+        run_id = str(ctx.get("run_id") or "")
+        if not run_id:
+            return "", "live 模式必须指定 event_id 或 run_id"
+        event_id = f"wf-{run_id}"[:64]
+
+    steps = meta.get("steps")
+    if not isinstance(steps, list) or not steps:
+        return "", "AgentFlow 节点缺少 steps 配置"
+
+    spec = RunSpec(
+        event_id=event_id,
+        prompt=str(meta.get("prompt") or "AgentFlow pipeline"),
+        agent_name=str(meta.get("agent_id") or meta.get("name") or "AgentFlowAgent"),
+        mode=RunMode.LIVE if live else RunMode.DRY_RUN,
+        authorization=Authorization(
+            actor_ref=str(ctx.get("actor_ref") or ""),
+            approval_ref=str(ctx.get("request_id") or ""),
+            scopes=frozenset({SideEffect.AGENT_CALL.value, SideEffect.LLM.value}),
+            claim_key=str(ctx.get("run_id") or ""),
+        ) if live else None,
+        request_id=str(ctx.get("request_id") or ""),
+        run_id=f"{ctx.get('run_id')}-{meta.get('id', 'agentflow')}"[:64],
+        adapter_id="", adapter_config={},
+        session_id=str(ctx.get("session_id") or ""),
+    )
+    from app.contracts import get_permission_provider
+    verdict = await get_permission_provider().check(session, spec)
+    await session.commit()
+    if not verdict.allowed:
+        return "", verdict.reason
+
+    flow_inputs = dict(inputs or {})
+    attachment_block = _attachment_prompt(flow_inputs)
+    if attachment_block:
+        flow_inputs["attachment_prompt"] = attachment_block
+    existing_block = _existing_file_prompt(flow_inputs)
+    if existing_block:
+        flow_inputs["existing_file_prompt"] = existing_block
+    kwargs = dict(
+        steps=steps, inputs=flow_inputs,
+        request_id=str(ctx.get("request_id") or ""),
+        run_id=str(ctx.get("run_id") or ""),
+    )
+    if live:
+        loop = asyncio.get_running_loop()
+        result = await loop.run_in_executor(
+            None,
+            lambda: agentflow_executor.run_pipeline(mode="live", **kwargs),
+        )
+    else:
+        result = agentflow_executor.run_pipeline(mode="dry_run", **kwargs)
+
+    from app.repositories import event_action_repo
+    for step_id, output in (result.get("outputs") or {}).items():
+        inputs[step_id] = str(output)
+        inputs["execute"] = str(output)
+        await event_action_repo.record(
+            session, event_id=event_id, action="agent_run",
+            actor_type="agent", actor_ref=str(step_id), status="succeeded",
+            detail={
+                "run_id": ctx.get("run_id", ""), "agent_name": step_id,
+                "model": "agentflow", "status": "succeeded",
+                "answer_chars": len(str(output or "")),
+                "run_mode": mode,
+            }, request_id=str(ctx.get("request_id") or ""),
+        )
+    await session.commit()
+
+    emit = ctx.get("emit")
+    if callable(emit):
+        emit({
+            "event": "agentflow_done", "node_id": meta.get("id", ""),
+            "steps": [str(k) for k in (result.get("outputs") or {}).keys()],
+        })
+    return str(result.get("output") or ""), ""
 
 
 engine = WorkflowEngine()

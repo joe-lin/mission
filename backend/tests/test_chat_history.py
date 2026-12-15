@@ -85,6 +85,40 @@ async def test_api_defaults_to_ungrouped_and_honors_limit(app_client, db_session
 
 
 @pytest.mark.asyncio
+async def test_assistant_restate_never_rendered_as_user(app_client, db_session):
+    """assistant 的 LLM 复述文本即便 role 缺失/为空，也绝不能被当成用户消息。
+
+    这是「聊天窗口发出的内容被改写」的根因回归：历史行 role 为空时，
+    旧逻辑 `role or "user"` 会把 assistant 文本渲染到用户气泡。
+    """
+    await _insert_turn(db_session, "g-role", "user", "把内容写入 resume.html")
+    # 直接写一行 role 为空、文本为 LLM 复述的 assistant 审计（模拟字段缺失）。
+    import json as _json
+    after = {
+        "at": "2026-12-10 10:00:01", "group_id": "g-role",
+        "agent_id": "", "agent_name": "Mission", "role": "",
+        "text": "我需要调用 frontend-design 技能把内容写入 resume.html，写完告诉我",
+    }
+    await audit_repo.insert_audit(db_session, {
+        "event_id": None, "action": "group_chat_turn",
+        "target_type": "group_chat", "target_id": "g-role",
+        "occurred_at": "2026-12-10 10:00:01",
+        "before_json": _json.dumps({}, ensure_ascii=False),
+        "after_json": _json.dumps(after, ensure_ascii=False),
+    })
+    # 带 agent 名的正常 assistant 行也应归为 assistant。
+    await _insert_turn(db_session, "g-role", "Mission", "已完成")
+    await db_session.commit()
+
+    r = await app_client.get("/api/v1/agents/chat/history", params={"group_id": "g-role"})
+    assert r.status_code == 200, r.text
+    msgs = r.json()["data"]["messages"]
+    assert [m["role"] for m in msgs] == ["user", "assistant", "assistant"]
+    assert msgs[1]["text"].startswith("我需要调用")  # 文本保留
+    assert msgs[1]["role"] == "assistant"  # 但绝不当成用户原文
+
+
+@pytest.mark.asyncio
 async def test_history_ignores_non_chat_audit(app_client, db_session):
     await audit_repo.insert_audit(db_session, {
         "event_id": "evt-1", "action": "chat_turn", "target_type": "event",

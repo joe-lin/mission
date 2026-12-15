@@ -42,7 +42,9 @@ def start_workflow(
     """启动一个工作流来处理用户的复杂任务（如股票投资分析、代码交付）。
 
     Args:
-        workflow_id: 工作流标识。股票投资分析用 stock-investment；代码交付用 code-delivery；通用任务用 default。
+        workflow_id: 工作流标识。只有明确合并/上线/发版才用 code-delivery；
+            股票投资分析用 stock-investment；公众号/头条文章用 wechat-article；
+            写文件/生成页面/报告等通用任务一律用 default。
         request: 用户的原始需求，务必保留具体对象与目标（如「分析洋河股份今天是否适合买入」）。
         symbol: 可选但股票分析强烈建议填：股票代码或名称（如 002304 / 洋河股份 / 600519）。
         group_id: 可选，当前群聊标识；不传时回推到主聊天。

@@ -7,10 +7,16 @@
 """
 from __future__ import annotations
 
+import json
 import re
 import time
 
 from agent.runtime import chat_agent
+# 规则层纯函数已下沉到 intent_rules（意图路由与主链路共用同一份规则）。
+# 此处保留 import 名，既有测试与调用方无需改动。
+from agent.runtime.intent_rules import (
+    _extract_symbol_fallback, _is_task_request, _pick_workflow_id, _task_fallback,
+)
 from app.schemas.agent_catalog import AgentChatIn, AgentChatOut
 from app.contracts import get_memory_provider
 
@@ -25,24 +31,64 @@ def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
 
 
-def _extract_symbol_fallback(text: str) -> str:
-    """从 Agent 回复里提取 6 位 A 股代码，补工具漏填的 symbol。"""
-    m = re.search(r"\b(\d{6})\b", str(text or ""))
-    return m.group(1) if m else ""
+_TASK_RE = re.compile(
+    r"<<WORKFLOW_TASK>>\s*(\{.*?\})\s*<</WORKFLOW_TASK>>", re.DOTALL
+)
+
+
+def _extract_workflow_task(text: str) -> tuple[str, list[dict]]:
+    """从 CLI agent 文本回复里提取任务提交标记，返回 (清理后文本, 启动意图列表)。
+
+    CLI 适配器不走 Mission SDK 工具循环，agent 无法调用 start_workflow 工具；
+    故用文本标记协议让 agent 提交任务型意图，服务端在此解析并转为工作流启动。
+    """
+    starts: list[dict] = []
+    matches = list(_TASK_RE.finditer(str(text or "")))
+    for m in matches:
+        try:
+            payload = json.loads(m.group(1))
+        except Exception:  # noqa: BLE001 - 非法标记忽略，不影响回复
+            continue
+        if not isinstance(payload, dict):
+            continue
+        request = str(payload.get("request") or "").strip()
+        if not request:
+            continue
+        starts.append({
+            "workflow_id": str(payload.get("workflow_id") or "default").strip() or "default",
+            "request": request[:2000],
+            "group_id": str(payload.get("group_id") or "").strip(),
+        })
+    cleaned = _TASK_RE.sub("", str(text or "")).strip()
+    return cleaned, starts
+
+
+def _normalize_chat_role(raw) -> str:
+    """把历史行的 role 归一到 user / assistant，杜绝空值被当成用户。
+
+    audit_log 里 assistant 行的 role 存的是 agent 名（如 Mission / stock-analyst），
+    历史读回时必须一律归为 assistant；只有显式等于 "user" 才是用户消息。
+    空 / 缺失 / 异常 role 不可默认为 user，否则 assistant 的复述文本会被
+    渲染到用户气泡，表现为「发出的内容被改写」。
+    """
+    value = str(raw or "").strip().lower()
+    return "user" if value == "user" else "assistant"
 
 
 def _window(body: AgentChatIn) -> list[dict]:
     out: list[dict] = []
     for m in (body.window or [])[-12:]:
-        role = str(m.get("role") or "user")
         text = str(m.get("text") or "")
         if text:
-            out.append({"role": role, "text": text})
+            out.append({"role": _normalize_chat_role(m.get("role")), "text": text})
     return out
 
 
-def _attachment_hint(body: AgentChatIn, *, image_path: str = "") -> str:
-    """附件标记：SDK 链路只给文字提示；CLI 链路额外给出已落盘的本地路径。"""
+def _attachment_hint(
+    body: AgentChatIn, *, image_path: str = "", file_path: str = "",
+    attachment_text: str = "",
+) -> str:
+    """附件标记：有本地路径时明确要求读取真实内容，而不是只报文件名。"""
     tags: list[str] = []
     if body.image:
         tags.append("一张图片")
@@ -50,12 +96,21 @@ def _attachment_hint(body: AgentChatIn, *, image_path: str = "") -> str:
         tags.append(f"文件「{body.file.name}」")
     if not tags:
         return ""
-    if image_path:
-        return (
-            f"\n（本条消息附带{'和'.join(tags)}；图片已保存到本地路径 {image_path}，"
-            "请直接使用可用工具读取并分析它，不要以无法查看为由拒绝；"
-            "工具确实不可用时请说明具体原因。）"
+    paths = [p for p in (image_path, file_path) if p]
+    if paths:
+        hint = (
+            f"\n（本条消息附带{'和'.join(tags)}；附件已保存到本地路径：{'、'.join(paths)}。"
         )
+        if attachment_text:
+            hint += (
+                "\n【附件正文（服务端已从文件提取，请直接据此任务，禁止编造其它履历）】\n"
+                + attachment_text[:20000]
+                + "\n（正文结束）"
+            )
+        else:
+            hint += "请直接使用可用工具读取并分析附件内容，据此完成任务；"
+        hint += "不要以“无法查看附件/内容未出现在上下文”为由拒绝或编造内容。）"
+        return hint
     return f"\n（本条消息附带{'和'.join(tags)}；你无法看到其具体内容，请结合文字自然回应，不要声称已查看内容。）"
 
 
@@ -69,7 +124,7 @@ def _stock_data_block(body: AgentChatIn) -> str:
     """
     if body.mode != "live":
         return ""
-    from roles.registry import STOCK_INVESTMENT_ROLES
+    from agent.roles.registry import STOCK_INVESTMENT_ROLES
     if body.agent_id not in STOCK_INVESTMENT_ROLES:
         return ""
     query = (body.message or "").strip()
@@ -121,11 +176,60 @@ async def chat(
     adapter_id, adapter_config = await agent_adapter_service.resolve(session, body.agent_id)
 
     image_path = ""
-    if adapter_id and body.image and body.mode == "live":
-        image_path = attachment_service.save_image(body.image)
+    file_path = ""
+    attachment_text = ""
+    if body.mode == "live":
+        if body.image and adapter_id:
+            image_path = attachment_service.save_image(body.image)
+        if body.file and body.file.data_url:
+            try:
+                file_path = attachment_service.save_file(body.file.data_url, body.file.name)
+                attachment_text = attachment_service.extract_text(file_path)
+                if not attachment_text:
+                    from app.core.logging import get_logger
+                    get_logger().warning(
+                        "attachment text extraction empty: name=%s path=%s",
+                        body.file.name, file_path,
+                    )
+            except Exception as exc:  # noqa: BLE001 - 附件落盘失败不阻断聊天
+                from app.core.logging import get_logger
+                get_logger().warning("attachment save failed: %s", exc)
+
+    # 阶段一：统一意图识别。默认 shadow 模式——结果只写 trace，不参与路由；
+    # 本层再兜一层异常，意图层任何故障都不能影响主对话。
+    # 阶段二：先只读 task_state 快照补 known_slots，解决「那海外呢？」这类指代。
+    try:
+        from agent.runtime.intent_router import classify as classify_intent
+        from app.services import task_state_service
+        task_key = task_state_service.chat_key(
+            str(body.group_id or ""), str(body.session_id or ""))
+        try:
+            task_state = await task_state_service.load(session, task_key)
+        except Exception:  # noqa: BLE001 - 状态读取失败按无状态处理
+            task_state = {}
+        intent = await classify_intent(
+            body.message, declared="", window=_window(body),
+            attachments={
+                "image": bool(body.image),
+                "file": {"name": body.file.name} if body.file else None,
+            },
+            skill=str(body.skill or ""), mode=str(body.mode or ""),
+            known_slots=task_state.get("known_slots") or None,
+        )
+    except Exception as exc:  # noqa: BLE001
+        from app.schemas.intent import IntentEnvelope
+        from app.services.task_state_service import chat_key as _chat_key
+        task_key = _chat_key(str(body.group_id or ""), str(body.session_id or ""))
+        task_state = {}
+        intent = IntentEnvelope(intent_name="unknown", reason=f"意图识别降级：{type(exc).__name__}")
+    intent_payload = intent.model_dump(mode="json")
+
     try:
         user_message = (
-            body.message + _attachment_hint(body, image_path=image_path)
+            body.message + _attachment_hint(
+                body, image_path=image_path, file_path=file_path,
+                attachment_text=attachment_text,
+            )
             + _stock_data_block(body)
         )
         if persona and body.roundtable:
@@ -153,19 +257,39 @@ async def chat(
 
         declared_tools = await agent_catalog_capabilities(session, body.agent_id)
         declared_skills = await agent_catalog_skills(session, body.agent_id)
-        # 聊天时临时选用的技能（如前端 slash 指令 /wechat-publisher）也纳入声明。
+        # 聊天时临时选用的技能（如前端 slash 指令 /frontend-design）也纳入声明。
         inline_skill = str(getattr(body, "skill", "") or "").strip()
-        if inline_skill and inline_skill not in declared_skills:
-            declared_skills = [*declared_skills, inline_skill]
+        # 用户当轮明确选中的技能：把 SKILL.md 正文直接注入 prompt。
+        # 这一步必须在 prompt 拼好之后、run() 之前做，才能同时覆盖 SDK 与 CLI(adapter)
+        # 两条分支——CLI 分支会绕过 chat_agent 的 capability_prompt 工具提示，
+        # 只有把规则写进 prompt 才能保证「agent 自己处理」时也真正按技能执行。
+        if inline_skill:
+            from agent.runtime.tool_registry import prompt_only_skill_prompt
+            skill_block = prompt_only_skill_prompt([inline_skill])
+            if skill_block:
+                prompt += "\n\n" + skill_block
+            if inline_skill not in declared_skills:
+                declared_skills = [*declared_skills, inline_skill]
+        # 内置角色用真实 PraisonAI 角色 Agent 驱动；自定义/CLI agent 沿用主 Agent 链路。
+        from agent.roles import registry as role_registry
+        role_id = str(body.agent_id or "") if body.agent_id in role_registry.ROLES else ""
         reply, _brief, usage = await chat_agent.run(
             prompt, body.mode, allow_brief=False, use_tools=True,
             declared_tools=declared_tools, declared_skills=declared_skills,
             adapter_id=adapter_id, adapter_config=adapter_config,
+            approval_context={
+                "actor_ref": actor_ref, "request_id": request_id,
+                "group_id": str(body.group_id or ""),
+                "chat_session_id": str(body.session_id or ""),
+            },
+            role_id=role_id, persona=persona,
         )
     finally:
         if image_path:
             attachment_service.remove(image_path)
     usage = dict(usage or {})
+    # 统一意图 trace：无论 shadow 还是 active 都随响应回传，供前端/评估对比。
+    usage["intent_trace"] = intent_payload
 
     # Plan A · SDK 即时写入补丁（Plan B 第 2 层）：模型主动 memory_write 的意图
     # 由本层真正落库；CLI adapter 路径无 capture，靠下方 enqueue 的 Dreaming 补。
@@ -186,9 +310,116 @@ async def chat(
                     "memory_write persist failed: %s: %s", type(exc).__name__, exc
                 )
 
-    # 工作流启动意图：工具只捕获；实际创建 run 延后到 user/agent 审计写入之后，
-    # 保证聊天历史顺序为「用户 → 回复 → 工作流卡片」。
-    workflow_starts = usage.get("workflow_starts") or []
+    # 工作流启动意图：SDK 工具捕获 + CLI 文本标记解析（CLI 无工具循环）。
+    # 实际创建 run 延后到 user/agent 审计写入之后，保证历史顺序「用户→回复→卡片」。
+    # 服务端校正工作流路由：对所有派发路径生效（SDK start_workflow 工具 / CLI 文本标记）。
+    # agent 的 workflow_id 只作为弱信号，防止模型把写脚本/写页面误判成代码交付上线。
+    attachment_meta: dict = {}
+    if image_path:
+        attachment_meta["image"] = image_path
+    if file_path and body.file:
+        attachment_meta["file"] = {
+            "name": body.file.name,
+            "type": getattr(body.file, "type", "") or getattr(body.file, "mime", ""),
+            "size": getattr(body.file, "size", 0),
+            "path": file_path,
+            "text": attachment_text,
+        }
+    workflow_starts = [
+        {
+            **s,
+            "workflow_id": _pick_workflow_id(
+                s.get("request") or body.message,
+                str(s.get("workflow_id") or ""),
+            ),
+        }
+        for s in (usage.get("workflow_starts") or [])
+    ]
+    if adapter_id:  # CLI 无工具循环，靠文本标记提交任务型意图
+        cleaned_reply, marked_starts = _extract_workflow_task(reply)
+        marked_starts = [
+            {
+                **s,
+                "workflow_id": _pick_workflow_id(
+                    s.get("request") or body.message,
+                    str(s.get("workflow_id") or ""),
+                ),
+            }
+            for s in marked_starts
+        ]
+        if marked_starts:
+            reply = cleaned_reply
+            workflow_starts.extend(marked_starts)
+
+    # 服务端兜底：对所有路径生效，不只 CLI。
+    # 主聊天窗口（agent_id 空）走 SDK 默认模型、没有 CLI 标记通道，模型可能直接在
+    # 聊天里吐出完整产物（如整段 HTML）而不走闭环；CLI 模型也可能忽略标记协议、
+    # 口头承诺"我来写"却不落盘。两种情况下统一交由 _task_fallback 兜住。
+    explicit_starts = bool(workflow_starts)
+    workflow_starts, ack = _task_fallback(body.message, workflow_starts)
+    if ack:
+        reply = ack
+
+    # 阶段一兼容桥接：IntentEnvelope → 既有 workflow_starts 契约。
+    # 默认 shadow（开关关闭）时完全不改动上面的任何路由决策；开启后仅在
+    # 「没有显式工具/CLI 派发」时让统一意图决定工作流，规则兜底保留为最后防线。
+    import settings as app_settings
+    intent_active = bool(getattr(app_settings, "intent_router_enabled", False))
+    if intent_active and intent.target_workflow and not explicit_starts:
+        filled = intent.filled_slots()
+        primary = {
+            "workflow_id": intent.target_workflow,
+            "request": str(body.message)[:2000],
+            "symbol": str(filled.get("symbol") or "") or _extract_symbol_fallback(reply),
+            "group_id": "",
+        }
+        if intent.confirmation_required:
+            primary["confirmation_required"] = True
+        if ack and workflow_starts:          # 替换兜底生成的那一条，避免重复派发
+            workflow_starts[0] = primary
+        else:
+            workflow_starts.append(primary)
+        # 多意图：主子意图展开为多条 start；parent_id/depends_on 是可选扩展字段，
+        # 下游执行层忽略即可，保持契约兼容。
+        from agent.runtime.intent_catalog import get_intent as _get_intent
+        for sub in intent.sub_intents:
+            sub_def = _get_intent(sub.name)
+            if not sub_def or not sub_def.target_workflow:
+                continue
+            workflow_starts.append({
+                "workflow_id": sub_def.target_workflow,
+                "request": str(body.message)[:2000],
+                "group_id": "",
+                "parent_id": intent.intent_name,
+                "depends_on": list(sub.depends_on),
+            })
+    if intent_active and intent.need_clarification and intent.clarification:
+        # 缺槽澄清：不启动工作流，直接返回一次问完的话术。
+        workflow_starts = []
+        reply = intent.clarification
+    elif intent_active and intent.intent_name == "unknown" and not workflow_starts and not ack:
+        # unknown 兜底：列出理解并请用户选择，不强行分类、不静默直答。
+        reply = (
+            "我没能准确识别这是一个具体任务。目前可处理：代码交付、股票分析、"
+            "公众号文章、绘本创作、通用文件/页面生成；也可以继续当作普通问答。"
+            "请直接说明你想做哪一项。"
+        )
+
+    # 关键：所有派发路径（SDK 工具 / CLI 标记 / _task_fallback 兜底）统一注入附件。
+    # 之前只在 SDK 工具分支合并 attachments，_task_fallback 新建的 start 完全没有
+    # 附件，导致用户上传的简历正文无法进入工作流，Agent 只能凭空编造占位内容
+    # （如「林知远 / example.com」模板）。必须在此处对全部 starts 兜底合并。
+    if attachment_meta and workflow_starts:
+        workflow_starts = [
+            {
+                **s,
+                "attachments": {
+                    **(s.get("attachments") if isinstance(s.get("attachments"), dict) else {}),
+                    **attachment_meta,
+                },
+            }
+            for s in workflow_starts
+        ]
 
     at = _now()
     base = {
@@ -205,6 +436,39 @@ async def chat(
     import json
 
     gid = body.group_id or "ungrouped"
+    # 统一意图 trace：独立 action（list_group_chat_history 只认 group_chat_turn，
+    # 不会污染前端历史），零新增表，供一周 shadow 对比与后续评估集持续扩充。
+    trace = {
+        **base,
+        "phase": "active" if intent_active else "shadow",
+        "message": body.message,
+        "intent_name": intent.intent_name,
+        "confidence": intent.confidence,
+        "target_workflow": intent.target_workflow,
+        "domain": intent.domain, "action": intent.action,
+        "slots": intent_payload.get("slots") or {},
+        "missing_slots": intent.missing_slots,
+        "risk_level": intent.risk_level,
+        "confirmation_required": intent.confirmation_required,
+        "need_clarification": intent.need_clarification,
+        "allowed_tools": intent.allowed_tools,
+        "sub_intents": intent_payload.get("sub_intents") or [],
+        "reason": intent.reason,
+        "final_route": [str(s.get("workflow_id") or "") for s in workflow_starts],
+        "declared_skill": str(body.skill or ""),
+    }
+    await audit_repo.insert_audit(session, {
+        "event_id": None,
+        "action": "intent_trace",
+        "target_type": "group_chat",
+        "target_id": gid,
+        "occurred_at": at,
+        "before_json": json.dumps({}, ensure_ascii=False),
+        "after_json": json.dumps(trace, ensure_ascii=False),
+        "actor_ref": actor_ref,
+        "request_id": request_id,
+    })
+
     for role, text in (("user", body.message), (agent_name, reply)):
         after = {**base, "role": role, "text": text}
         if role == "user":
@@ -224,6 +488,14 @@ async def chat(
     # 对话已落账：此时再启动工作流并回推卡片，历史顺序才是 user → agent → card。
     if workflow_starts and str(body.mode or "") == "live":
         from app.services import workflow_chat_service
+        from agent.runtime.tool_registry import detect_requested_skills
+        # 意图识别的结构化产物：从用户当轮原话确定性提取明确要求的技能，
+        # 并并入前端 slash 显式传入的 skill。下游执行节点据此把 SKILL.md 正文
+        # 真正注入 prompt，不靠模型自行解读文本。
+        detected_skills = detect_requested_skills(body.message)
+        inline_skill = str(getattr(body, "skill", "") or "").strip()
+        if inline_skill and inline_skill not in detected_skills:
+            detected_skills.append(inline_skill)
         # 兜底：LLM 常在回复里写出股票代码却漏填工具的 symbol 参数；
         # 从 Agent 回复中提取 6 位 A 股代码补齐（仅当工具未填时）。
         symbol_fallback = _extract_symbol_fallback(reply)
@@ -234,6 +506,9 @@ async def chat(
                     workflow_id=str(raw.get("workflow_id") or ""),
                     request=str(raw.get("request") or ""),
                     symbol=str(raw.get("symbol") or "") or symbol_fallback,
+                    skills=detected_skills,
+                    intent=intent_payload,
+                    attachments=raw.get("attachments") if isinstance(raw.get("attachments"), dict) else None,
                     group_id=str(raw.get("group_id") or body.group_id or ""),
                     chat_session_id=str(body.session_id or ""),
                     actor_ref=actor_ref, request_id=request_id,
@@ -246,19 +521,47 @@ async def chat(
 
     from agent.runtime import tool_registry
     from app.repositories import chat_repo
-    for call in usage.get("tool_calls") or []:
+    for raw_call in usage.get("tool_calls") or []:
+        call = raw_call if isinstance(raw_call, dict) else {
+            "name": getattr(raw_call, "name", ""),
+            "arguments": getattr(raw_call, "args", {}) or {},
+            "duration_ms": getattr(raw_call, "duration_ms", 0),
+            "error": getattr(raw_call, "error", ""),
+        }
         name = str(call.get("name") or call.get("tool_name") or "")
         if not name:
             continue
         manifest = tool_registry.get_manifest(name, "tool")
+        error = str(call.get("error") or "")
+        arguments = call.get("arguments")
+        if not isinstance(arguments, dict):
+            arguments = {}
         await chat_repo.insert_tool_call_audit(
             session, event_id=None, run_id="", agent_id=body.agent_id or "main",
             tool_name=name, version=manifest.version if manifest else "",
             request_id=request_id, actor_ref=actor_ref,
             invocation_id=str(call.get("id") or ""),
-            status="failed" if call.get("error") else "succeeded",
-            error=str(call.get("error") or ""),
+            status="failed" if error or call.get("ok") is False else "succeeded",
+            duration_ms=int(call.get("duration_ms") or 0),
+            error=error,
+            arguments=arguments,
         )
+
+    from app.repositories import audit_repo
+    for log in usage.get("process_logs") or []:
+        detail = dict(log) if isinstance(log, dict) else {"value": str(log)}
+        await audit_repo.insert_audit(session, {
+            "event_id": None,
+            "action": "agent_process",
+            "target_type": "agent",
+            "target_id": body.agent_id or "main",
+            "occurred_at": _now(),
+            "before_json": "{}",
+            "after_json": json.dumps(detail, ensure_ascii=False),
+            "actor_ref": actor_ref,
+            "request_id": request_id,
+        })
+
     # Plan A · 对话落库后自动触发 Dreaming（仅 live + worker enabled）。
     # 用 outbox 而非裸 create_task：失败可重试、有审计；测试环境 worker disabled 故零污染。
     # dry_run 不 enqueue，守住「不联网」约束。
@@ -278,10 +581,37 @@ async def chat(
             from app.core.logging import get_logger
             get_logger().warning("dreaming enqueue failed: %s: %s", type(exc).__name__, exc)
 
+    # 阶段二：生效模式下把对话级任务状态写成 audit_log 快照（与 chat 同事务）。
+    if intent_active:
+        try:
+            from app.services import task_state_service
+            filled = intent.filled_slots()
+            topic = str(
+                filled.get("target_file") or filled.get("theme")
+                or filled.get("title") or filled.get("symbol")
+                or body.message[:80]
+            )
+            await task_state_service.save(
+                session, task_key, active_task=intent.intent_name,
+                current_topic=topic, known_slots=filled,
+                pending_slots=intent.missing_slots,
+                actor_ref=actor_ref, request_id=request_id,
+            )
+        except Exception as exc:  # noqa: BLE001 - 状态落账失败不影响主对话
+            from app.core.logging import get_logger
+            get_logger().warning("task_state save failed: %s: %s", type(exc).__name__, exc)
+
     await session.commit()
     return AgentChatOut(
         reply=reply, agent_id=body.agent_id, agent_name=agent_name, token_usage=usage,
         workflow_starts=workflow_starts,
+        intent={
+            "intent_name": intent.intent_name,
+            "confidence": intent.confidence,
+            "target_workflow": intent.target_workflow,
+            "risk_level": intent.risk_level,
+            "phase": "active" if intent_active else "shadow",
+        },
     )
 
 
@@ -303,14 +633,17 @@ async def get_history(
     # 同一 run 的卡片会随状态推进多次 append（待审批→进行中→完成）；
     # 读回时只保留每个 run 最新的一张，避免历史里残留过期的"待审批"。
     card_index_by_run: dict[str, int] = {}
+    approval_index: dict[str, int] = {}
     for row in rows:
         raw = audit_repo.chat_message_payload(row)
         if chat_session_id and str(raw.get("session_id") or "") != chat_session_id:
             continue  # 单聊会话隔离：不展示其它 session 的消息/卡片
-        role = str(raw.get("role") or "user")
+        role = _normalize_chat_role(raw.get("role"))
         is_user = role == "user"
         card = raw.get("workflow_card")
         card = card if isinstance(card, dict) else None
+        approval = raw.get("approval_card")
+        approval = approval if isinstance(approval, dict) else None
         msg = AgentChatMessageOut(
             role="user" if is_user else "assistant",
             text=str(raw.get("text") or ""),
@@ -320,13 +653,20 @@ async def get_history(
             image=str(raw.get("image") or "") if is_user else None,
             file=raw.get("file") if is_user else None,
             workflow_card=card,
+            approval_card=approval,
         )
         run_id = str((card or {}).get("run_id") or "")
+        approval_id = str((approval or {}).get("approval_id") or "")
         if run_id and run_id in card_index_by_run:
             messages[card_index_by_run[run_id]] = msg  # 原位替换为最新状态
             continue
+        if approval_id and approval_id in approval_index:
+            messages[approval_index[approval_id]] = msg
+            continue
         if run_id:
             card_index_by_run[run_id] = len(messages)
+        if approval_id:
+            approval_index[approval_id] = len(messages)
         messages.append(msg)
     return AgentChatHistoryOut(group_id=gid, messages=messages, total=len(messages))
 

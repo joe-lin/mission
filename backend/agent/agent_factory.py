@@ -31,9 +31,27 @@ from utils.prompt_loader import load_product_expert_prompt,load_data_analyst_pro
     ,load_senior_engineer_prompt,load_senior_reviewer_prompt,load_ui_designer_prompt,load_researcher_prompt
 
 from utils.trace import RunResult, begin, end
-from tools.agent_tools import rag_summarize
-from tools.wechat_publisher import publish_wechat_oa
-from tools.grill_me import grill_me_round, load_grill_me_skill
+
+# 旁支 RAG/发布工具依赖较重（sklearn/numpy），且仅旧评测/讨论脚本使用。
+# 生产主链路已由 agent.production_factory 统一驱动，不应被这些旁支依赖拖垮；
+# 这里做保护性 import，缺失/版本冲突时用 no-op 占位，保证模块可被安全 import。
+try:
+    from tools.agent_tools import rag_summarize
+except Exception:  # noqa: BLE001
+    def rag_summarize(query: str) -> str:
+        return "RAG 工具不可用（依赖缺失）"
+try:
+    from tools.wechat_publisher import publish_wechat_oa
+except Exception:  # noqa: BLE001
+    def publish_wechat_oa(*args, **kwargs):
+        return "公众号发布工具不可用（依赖缺失）"
+try:
+    from tools.grill_me import grill_me_round, load_grill_me_skill
+except Exception:  # noqa: BLE001
+    def grill_me_round(*args, **kwargs):
+        return "{}"
+    def load_grill_me_skill() -> str:
+        return ""
 
 # 说明：tavily_search 原先 import 了却没挂进 tools，属于"看起来能联网、实际不能"的
 # 假能力，会诱发 Agent 编造库外信息。要用时显式挂进 build_agent 的 tools 列表。

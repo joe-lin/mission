@@ -231,11 +231,17 @@ function agentName(id) {
   return a ? `${a.avatar || ''} ${a.name}`.trim() : id
 }
 const toolOptions = computed(() => {
-  const names = (store.capabilityManifests?.tools || []).map((m) => m.name)
+  const names = (store.capabilityManifests?.tools || [])
+    .filter((m) => m?.enabled !== false)
+    .map((m) => m.name)
   return names.length ? names : ['web_search', 'stock_data_search']
 })
+// 只列出真正可用的 skill（enabled !== false）。已停用的 skill 勾选后保存会被
+// 服务端 validate_declared 拒绝、也不会注入 prompt，展示出来只会误导用户。
 const skillOptions = computed(() => {
-  const names = (store.capabilityManifests?.skills || []).map((m) => m.name)
+  const names = (store.capabilityManifests?.skills || [])
+    .filter((m) => m?.enabled !== false)
+    .map((m) => m.name)
   return names.length ? names : ['grill-me']
 })
 const configOpen = ref(false)

@@ -78,7 +78,7 @@ Mission 是一个**单议题、多角色、受控执行**的决策控制台：�
 | 路由 | **不引入 vue-router** | — | `topView` + `stage` 状态切换；刷新由服务端复原 |
 | 图表 | **不引入图表库** | — | 进度条用 CSS；工作流画布自研 DOM + SVG |
 | 测试 | Vitest + `@vue/test-utils` + jsdom | `^5.1.0` | 15 个 spec 文件 |
-| 运行时 | Node | `>=20.11` | `package.json engines` |
+| 运行时 | Node | `^20.19.0` 或 `>=22.12.0` | Vite 8 / Rolldown 要求；`.nvmrc` 固定 24 |
 
 ### 2.2 后端
 

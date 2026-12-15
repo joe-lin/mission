@@ -29,7 +29,8 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
 from app.api.v1 import (
-    auth, memory, agents, workflow, runtime_ops, timers, sources, agent_adapters, connectors, event_inbox, chat, cli,
+    approvals, auth, memory, agents, workflow, runtime_ops, timers, sources,
+    agent_adapters, connectors, event_inbox, chat, cli,
 )
 from agent.runtime.contracts import AgentRateLimitError, AgentRunError
 from dependencies import get_current_user, require_agent_token
@@ -44,12 +45,14 @@ logger = get_logger()
 @asynccontextmanager
 async def lifespan(application: FastAPI):
     """后台常驻任务生命周期：MCP 连接池 + Event Worker + 钉钉 Stream。"""
-    # 技能库：扫描 agent/skills/ 目录登记为受控技能（默认 disabled，需显式启用）。
+    # 技能库：扫描 agent/skills/ 目录登记为受控技能。
+    # enabled 由 SKILL.md frontmatter 决定（默认启用，写 enabled:false 可停用），
+    # 保证面板可见 / 保存校验 / prompt 注入三处一致。
     try:
         from agent.runtime.tool_registry import register_discovered_skills
-        added = register_discovered_skills(enabled=False)
+        added = register_discovered_skills()
         if added:
-            logger.info("skills discovered (disabled by default): %s", ", ".join(added))
+            logger.info("skills discovered: %s", ", ".join(added))
     except Exception as exc:  # noqa: BLE001
         logger.warning("skill discovery skipped: %s", exc)
 
@@ -161,6 +164,7 @@ app.include_router(sources.router, prefix="/api/v1")
 app.include_router(agent_adapters.router, prefix="/api/v1", dependencies=_auth_deps)
 app.include_router(connectors.router, prefix="/api/v1", dependencies=_auth_deps)
 app.include_router(event_inbox.router, prefix="/api/v1", dependencies=_auth_deps)
+app.include_router(approvals.router, prefix="/api/v1", dependencies=_auth_deps)
 # CLI/脚本：只用 X-Agent-Token 鉴权（配置时），不要求浏览器 BFF 会话。
 app.include_router(cli.router, prefix="/api/v1", dependencies=[Depends(require_agent_token)])
 

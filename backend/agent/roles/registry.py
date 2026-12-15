@@ -18,6 +18,7 @@ model 当前统一走全局 settings（与现状一致），RoleSpec.model 预�
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 import settings as app_settings
@@ -275,6 +276,23 @@ def role_agent_name(role_id: str) -> str:
     return get_role(role_id).agent_name
 
 
+def resolve_role_id(identifier: str) -> str:
+    """把 role_id 或显示名（agent_name）解析为稳定 role_id；找不到返回空串。
+
+    RunSpec.agent_name 存的是显示名（如 engineer），而 ROLES 的 key 是 role_id
+    （如 senior_engineer）。这里做一次确定性映射，供工作流节点/团队复用。
+    """
+    key = str(identifier or "").strip()
+    if not key:
+        return ""
+    if key in ROLES:
+        return key
+    for rid, spec in ROLES.items():
+        if spec.agent_name == key:
+            return rid
+    return ""
+
+
 def role_code(role_id: str) -> str:
     return get_role(role_id).role_code
 
@@ -282,3 +300,39 @@ def role_code(role_id: str) -> str:
 def role_model(role_id: str) -> str:
     """模型覆盖位；空表示沿用全局 settings（调用方回退）。"""
     return get_role(role_id).model
+
+
+def role_to_praison_fields(role_id: str, *, persona: str = "") -> dict:
+    """把内置角色映射为 PraisonAI Agent 的身份字段。
+
+    这是「每个智能体都用 PraisonAI Agent 框架重构」的纯函数落点：
+    不改 ROLES 结构、不碰前端/审计契约，只把 RoleSpec + 运行时 persona
+    转成 Agent(name/role/goal/backstory/instructions) 的构造参数。
+
+    - name：审计/轨迹里用的显示名（agent_name）
+    - role：议事角色用 role_code，其余用稳定 role_id
+    - goal/backstory：从人设首句稳定拆出，避免每个角色手写
+    - instructions：优先用调用方已解析好的 persona（含 capabilities/配置覆盖），
+      否则回退到 role_prompt()；人设原文始终完整保留。
+    """
+    role = get_role(role_id)
+    instructions = (persona or "").strip() or role_prompt(role_id)
+
+    # goal 取人设第一句（到句号/换行为止），去掉 markdown 标题符号等前导噪音。
+    flat = " ".join(instructions.split())
+    flat = re.sub(r"^[#*\s]+", "", flat).strip()
+    first_sentence = re.split(r"[。！？.!?]", flat, maxsplit=1)[0].strip()
+    goal = first_sentence[:200] if first_sentence else f"以{role.agent_name}身份完成本轮任务"
+    backstory = (
+        f"你是 Mission 工作台的{role.agent_name}（角色 id：{role_id}"
+        + (f"，议事角色代码：{role.role_code}" if role.role_code else "")
+        + "）。严格遵循下方人设与输出约定履行职责。"
+    )
+    return {
+        "name": role.agent_name,
+        "role": role.role_code or role_id,
+        "goal": goal,
+        "backstory": backstory,
+        "instructions": instructions,
+        "model": role.model,
+    }

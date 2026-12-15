@@ -37,7 +37,7 @@ def stock_investment_workflow() -> WorkflowDefinition:
         dry_run 只预览脚本内容。未安装 akshare 时脚本输出提示文本，不阻断工作流。
       - social-data：仍为确定性占位（AKShare 不覆盖社媒情绪，由调用方在
         input.materials 提供或后续接入其它源）。
-    agent 节点复用 roles.registry 中已有的 8 个股票投资角色（零新增表）。
+    agent 节点复用 agent.roles.registry 中已有的 8 个股票投资角色（零新增表）。
     """
     DATA = ["market-data", "social-data", "news-data", "fundamentals-data"]
     # (id, 显示名, kind, 角色id, auth_scope, 依赖, prompt, column, row, dry_run模板)

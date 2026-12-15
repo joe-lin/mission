@@ -1,0 +1,20 @@
+{"text":"把分支合并到 main 并上线","intent":"code_delivery","slots":{},"need_clarification":false,"risk_level":"high","note":"明确交付动词"}
+{"text":"帮我部署到生产环境","intent":"code_delivery","slots":{},"need_clarification":false,"risk_level":"high","note":"同义表达"}
+{"text":"merge 之后发版","intent":"code_delivery","slots":{},"need_clarification":false,"risk_level":"high","note":"中英混合"}
+{"text":"合代码到主分支然后上线","intent":"code_delivery","slots":{},"need_clarification":false,"risk_level":"high","note":"口语缩写"}
+{"text":"分析洋河股份今天是否适合买入","intent":"stock_analysis","slots":{},"need_clarification":true,"risk_level":"high","note":"缺 symbol"}
+{"text":"600519 现在能买吗","intent":"stock_analysis","slots":{"symbol":"600519"},"need_clarification":false,"risk_level":"high","note":"显式代码"}
+{"text":"茅台行情怎么看","intent":"stock_analysis","slots":{},"need_clarification":true,"risk_level":"high","note":"公司名无代码"}
+{"text":"写一篇公众号文章","intent":"wechat_publish","slots":{},"need_clarification":false,"risk_level":"high","note":"发布意图"}
+{"text":"把文章放进草稿箱","intent":"wechat_publish","slots":{},"need_clarification":false,"risk_level":"high","note":"发布渠道 synonyms"}
+{"text":"做一个关于小熊的绘本","intent":"picture_book","slots":{"theme":"小熊"},"need_clarification":false,"risk_level":"medium","note":"主题槽位"}
+{"text":"画一本绘本","intent":"picture_book","slots":{},"need_clarification":true,"risk_level":"medium","note":"缺主题"}
+{"text":"根据附件简历把内容写入 resume.html","intent":"artifact_task","slots":{"target_file":"resume.html"},"need_clarification":false,"risk_level":"low","note":"附件+目标文件"}
+{"text":"写一个登录页面","intent":"artifact_task","slots":{},"need_clarification":false,"risk_level":"low","note":"缺文件名可先执行再补"}
+{"text":"用 frontend-design 技能重写 dashboard.vue","intent":"artifact_task","slots":{"target_file":"dashboard.vue"},"need_clarification":false,"risk_level":"low","note":"slash 技能"}
+{"text":"什么是微服务架构？","intent":"chat","slots":{},"need_clarification":false,"risk_level":"low","note":"纯咨询不触发任务"}
+{"text":"解释一下这段代码为什么报错","intent":"chat","slots":{},"need_clarification":false,"risk_level":"low","note":"咨询优先排除"}
+{"text":"聊聊你的看法","intent":"chat","slots":{},"need_clarification":false,"risk_level":"low","note":"闲聊"}
+{"text":"先分析洋河股份 600519，再把结论写成报告","intent":"stock_analysis","slots":{"symbol":"600519"},"need_clarification":false,"risk_level":"high","note":"多意图，主意图优先"}
+{"text":"那海外呢？","intent":"chat","slots":{},"need_clarification":false,"risk_level":"low","note":"指代依赖 task_state，单轮无信号"}
+{"text":"不要发布到线上","intent":"code_delivery","slots":{},"need_clarification":false,"risk_level":"high","note":"否定表达，规则层已知风险样本"}

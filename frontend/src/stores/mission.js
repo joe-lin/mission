@@ -281,6 +281,8 @@ export const useMissionStore = defineStore('mission', {
       const session = await this.newChatSession()
       session.name = `与 ${name} 对话`
       session.title = session.name
+      // 消息气泡旁显示的是 agent 名称本身，而不是会话标题「与 X 对话」。
+      session.agentName = name
       session.agent_id = id
       this.topic = id
       this.chatScope = 'assistant'
@@ -318,6 +320,8 @@ export const useMissionStore = defineStore('mission', {
         this.chatMessages.push({
           role: 'assistant', text: reply, at: new Date().toISOString(),
           agent_id: out?.agent_id || agentId,
+          agent_name: out?.agent_name || 'Mission',
+          agentName: out?.agent_name || 'Mission',
         })
         if (session) {
           session.messages = this.chatMessages.slice()
@@ -325,7 +329,10 @@ export const useMissionStore = defineStore('mission', {
           session.updatedAt = Date.now()
         }
         if (Array.isArray(out?.workflow_starts) && out.workflow_starts.length) {
-          await this.loadChatHistory(
+          // 只从后端历史补充工作流卡片；绝不用历史整份覆盖本地消息。
+          // 本地刚入列的用户原文 / 回复是权威值，历史仅用于补异步落账的卡片，
+          // 否则LLM 复述文本可能借历史重载被显示到用户气泡，表现为「发出内容被改写」。
+          await this.pullWorkflowCardsFromHistory(
             this.currentGroupId || 'ungrouped', this.currentChatSessionId || ''
           )
         }
@@ -382,10 +389,12 @@ export const useMissionStore = defineStore('mission', {
           at: m.at || '',
           agent_id: m.agent_id || '',
           agent_name: m.agent_name || '',
+          agentName: m.agent_name || '',  // 消息气泡旁显示 agent 名称（驼峰，渲染实际取用）
           name: m.agent_name || '',
           ...(m.image ? { image: m.image } : {}),
           ...(m.file ? { file: m.file } : {}),
           ...(m.workflow_card ? { workflow_card: m.workflow_card } : {}),
+          ...(m.workflow_result_for ? { workflow_result_for: m.workflow_result_for } : {}),
         }))
         const g = this.groupSessions.find(x => x.id === gid)
         if (g) g.messages = normalized
@@ -394,6 +403,60 @@ export const useMissionStore = defineStore('mission', {
       } catch (e) {
         this.chatError = e.message || '加载聊天历史失败'
         return []
+      }
+    },
+    // 从后端历史只把「工作流卡片 / 终态结论」补进本地消息，绝不覆盖用户原文与回复。
+    // 用 workflow_result_for / run_id 做幂等去重，避免历史重载产生重复卡片。
+    async pullWorkflowCardsFromHistory(groupId = 'ungrouped', sessionId = '') {
+      const gid = groupId || 'ungrouped'
+      try {
+        const out = await MissionRepository.getAgentChatHistory(gid, 500, sessionId)
+        const incoming = Array.isArray(out?.messages) ? out.messages : []
+        const have = new Set(this.chatMessages.map(m => String(m?.workflow_result_for || '')))
+        const haveRun = new Set(
+          this.chatMessages.map(m => String(m?.workflow_card?.run_id || '')).filter(Boolean)
+        )
+        let added = 0
+        for (const m of incoming) {
+          // 只补带卡片/结论的助手消息；普通 user/assistant 文本一律以本地为准。
+          const isCard = !!m?.workflow_card || !!m?.approval_card || !!m?.workflow_result_for
+          if (!isCard) continue
+          const key = String(m.workflow_result_for || m?.workflow_card?.run_id || '')
+          if (key && have.has(key)) continue
+          const runId = String(m?.workflow_card?.run_id || '')
+          if (runId && haveRun.has(runId)) {
+            // 同一 run 的卡片状态更新：原位替换，避免过期「进行中」残留。
+            const idx = this.chatMessages.findIndex(x => String(x?.workflow_card?.run_id || '') === runId)
+            if (idx >= 0) {
+              this.chatMessages.splice(idx, 1, {
+                ...this.chatMessages[idx],
+                workflow_card: m.workflow_card,
+                text: m.text || this.chatMessages[idx].text,
+              })
+            }
+            continue
+          }
+          this.chatMessages.push({
+            role: 'assistant', text: m.text || '', at: m.at || '',
+            agent_name: m.agent_name || 'Mission',
+            agentName: m.agent_name || 'Mission',
+            name: m.agent_name || 'Mission',
+            ...(m.workflow_card ? { workflow_card: m.workflow_card } : {}),
+            ...(m.approval_card ? { approval_card: m.approval_card } : {}),
+            ...(m.workflow_result_for ? { workflow_result_for: m.workflow_result_for } : {}),
+          })
+          if (key) have.add(key)
+          if (runId) haveRun.add(runId)
+          added += 1
+        }
+        if (added) {
+          const session = this.aiSessions.find(s => s.id === (sessionId || this.currentChatSessionId))
+          if (session) session.messages = this.chatMessages.slice()
+        }
+        return added
+      } catch (e) {
+        // 卡片补充失败不影响主对话（本地消息已完整）。
+        return 0
       }
     },
     async refreshWorkflowCard(index) {
@@ -426,19 +489,37 @@ export const useMissionStore = defineStore('mission', {
         return null
       }
     },
-    async decideWorkflowCard(index, decision) {
+    async decideWorkflowCard(index, decision, reason = '') {
       const card = this.chatMessages[index]?.workflow_card
       if (!card?.workflow_id || !card?.run_id || !card?.node_id) return false
       try {
-        await MissionRepository.decideWorkflowGate(
-          card.workflow_id, card.run_id, card.node_id, decision
-        )
+        if (reason) {
+          await MissionRepository.decideWorkflowGate(
+            card.workflow_id, card.run_id, card.node_id, decision, reason
+          )
+        } else {
+          await MissionRepository.decideWorkflowGate(
+            card.workflow_id, card.run_id, card.node_id, decision
+          )
+        }
         await MissionRepository.continueWorkflowRun(card.workflow_id, card.run_id)
         await this.refreshWorkflowCard(index)
         this.showToast(decision === 'approve' ? '已通过' : '已驳回', 'info')
         return true
       } catch (e) {
         this.showToast(e.message || '审批失败', 'error')
+        return false
+      }
+    },
+    async decideToolApprovalCard(index, decision, reason = '', scope = 'once') {
+      const card = this.chatMessages[index]?.approval_card
+      if (!card?.approval_id) return false
+      try {
+        await MissionRepository.decideToolApproval(card.approval_id, decision, reason, scope)
+        this.showToast(decision === 'approve' ? '工具审批已通过' : '工具审批已拒绝', 'info')
+        return true
+      } catch (e) {
+        this.showToast(e.message || '工具审批失败', 'error')
         return false
       }
     },
@@ -454,13 +535,13 @@ export const useMissionStore = defineStore('mission', {
       const g = this.currentGroup
       if (g) g.members = (g.members || []).filter(m => m.id !== memberId)
     },
-    async sendGroupMessage(text, agentId = '', attachments = null, agentIds = null) {
+    async sendGroupMessage(text, agentId = '', attachments = null, agentIds = null, skill = '') {
       if (!text) return
       this.groupSending = true
       const g = this.currentGroup
       if (g) {
         g.messages = g.messages || []
-        g.messages.push({ role: 'user', text, at: new Date().toISOString() })
+        g.messages.push({ role: 'user', text, skill: skill || undefined, at: new Date().toISOString() })
       }
       const ids = Array.isArray(agentIds) && agentIds.length
         ? agentIds : (agentId ? [agentId] : [])
@@ -468,12 +549,15 @@ export const useMissionStore = defineStore('mission', {
       const window = (g?.messages || []).slice(-12).map(m => ({
         role: m.role === 'assistant' ? 'assistant' : 'user', text: m.text || '',
       }))
+      const image = attachments?.image || null
+      const file = attachments?.file || null
       try {
         if (targets.length) {
           const replies = await Promise.all(targets.map(agent_id =>
             MissionRepository.agentChat({
               message: text, agent_id, window, group_id: this.currentGroupId,
               roundtable: targets.length > 1, mode: 'live',
+              skill: skill || '', image, file,
             })
           ))
           replies.forEach((out, i) => {
@@ -487,6 +571,7 @@ export const useMissionStore = defineStore('mission', {
         } else {
           const out = await MissionRepository.agentChat({
             message: text, window, group_id: this.currentGroupId, mode: 'live',
+            skill: skill || '', image, file,
           })
           g.messages.push({
             role: 'assistant', text: out?.reply || '', at: new Date().toISOString(),
@@ -699,8 +784,12 @@ export const useMissionStore = defineStore('mission', {
       this.showToast('授权票据已在事件驱动架构中自动处理', 'info')
       return { kind, targetId, roles }
     },
-    async decideWorkflowGate(workflowId, runId, nodeId, decision) {
-      await MissionRepository.decideWorkflowGate(workflowId, runId, nodeId, decision)
+    async decideWorkflowGate(workflowId, runId, nodeId, decision, reason = '') {
+      if (reason) {
+        await MissionRepository.decideWorkflowGate(workflowId, runId, nodeId, decision, reason)
+      } else {
+        await MissionRepository.decideWorkflowGate(workflowId, runId, nodeId, decision)
+      }
       await this.loadWorkflowRun(workflowId, runId)
     },
     appendWorkflowChatMessages(workflowId, messages) {
@@ -708,10 +797,11 @@ export const useMissionStore = defineStore('mission', {
       this.chatMessages.push(...list)
     },
     async launchWorkflowFromChat(command, context = {}, workflowId = 'code-delivery') {
-      return this.startWorkflowRun({
-        workflow_id: workflowId,
-        input: { request: command, context },
-      })
+      const { skill = '', ...rest } = context || {}
+      const input = { request: command, context: rest }
+      // 显式选中技能时，作为结构化 skills 随工作流启动传递，供执行节点注入技能规则。
+      if (skill) input.skills = Array.isArray(skill) ? skill : [skill]
+      return this.startWorkflowRun({ workflow_id: workflowId, input })
     },
 
     // ===== 定时器 =====

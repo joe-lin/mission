@@ -56,9 +56,24 @@ class AgentRunner:
                 adapter_id=spec.adapter_id, config=spec.adapter_config,
                 session_id=spec.session_id, mode=RunMode.LIVE,
             )
-        return self.llm.invoke_with_usage(
-            f"{_READONLY_INSTRUCTIONS}\n\n{spec.prompt}", RunMode.LIVE
-        )
+        # 工作流 agent 节点统一由 PraisonAI Agent 驱动（production_factory）。
+        # 只读边界由 _READONLY_INSTRUCTIONS 注入 instructions；无工具、无副作用。
+        from agent.production_factory import factory as agent_factory
+        from agent.roles.registry import resolve_role_id
+
+        instructions = f"{_READONLY_INSTRUCTIONS}\n\n{spec.prompt}"
+        role_id = resolve_role_id(spec.agent_name)
+        if role_id:
+            # 内置角色节点用真实角色 Agent 身份（name/role/goal/backstory）。
+            agent = agent_factory.build_role_agent(role_id, persona=instructions, tools=[])
+        else:
+            agent = agent_factory.build_agent(
+                name=spec.agent_name or "WorkflowAgent",
+                instructions=instructions,
+                tools=[],
+            )
+        result = agent_factory.run(spec.prompt, agent)
+        return result.answer, {}
 
     async def run(self, session: AsyncSession, spec: RunSpec) -> RunOutcome:
         from app.contracts import get_permission_provider

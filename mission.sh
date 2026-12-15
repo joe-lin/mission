@@ -6,6 +6,7 @@ BACKEND_DIR="$ROOT_DIR/backend"
 FRONTEND_DIR="$ROOT_DIR/frontend"
 RUN_DIR="$ROOT_DIR/.mission"
 PYTHON_BIN="${PYTHON_BIN:-}"
+NODE_BIN="${NODE_BIN:-}"
 NPM_BIN="${NPM_BIN:-npm}"
 # 后端端口：与 backend/app/main.py 的 uvicorn.run(port=...) 保持一致。
 MISSION_PORT="${MISSION_PORT:-8003}"
@@ -63,6 +64,37 @@ port_listener() {
   # set -o pipefail 下端口空闲时 lsof 返回 1 会让整个脚本提前退出，
   # 用 `|| true` 吞掉该状态，让调用方拿到空字符串继续走启动流程。
   { lsof -nP -iTCP:"$port" -sTCP:LISTEN 2>/dev/null || true; } | awk 'NR==2 {print $2}'
+}
+
+node_supported() {
+  local bin="$1" version major minor
+  [[ -x "$bin" ]] || return 1
+  version="$("$bin" -p 'process.versions.node' 2>/dev/null)" || return 1
+  IFS=. read -r major minor _ <<< "$version"
+  [[ "$major" =~ ^[0-9]+$ && "$minor" =~ ^[0-9]+$ ]] || return 1
+  if (( major > 22 )); then return 0; fi
+  if (( major == 22 && minor >= 12 )); then return 0; fi
+  if (( major == 20 && minor >= 19 )); then return 0; fi
+  return 1
+}
+
+resolve_node() {
+  local nvmrc candidate
+  nvmrc="$(tr -d '[:space:]' < "$FRONTEND_DIR/.nvmrc" 2>/dev/null || true)"
+  for candidate in \
+    "${NODE_BIN:-}" \
+    "$(command -v node 2>/dev/null || true)" \
+    "$HOME/.nvm/versions/node/v${nvmrc}/bin/node" \
+    "$HOME"/.nvm/versions/node/*/bin/node \
+    /opt/homebrew/bin/node \
+    /usr/local/bin/node; do
+    if node_supported "$candidate"; then
+      NODE_BIN="$candidate"
+      return 0
+    fi
+  done
+  NODE_BIN=""
+  return 1
 }
 
 stop_one() {
@@ -160,11 +192,15 @@ asyncio.run(_run())
 ' >> "$(log_file dingtalk)" 2>&1 &
       ;;
     frontend)
+      if [[ -z "$NODE_BIN" ]]; then
+        echo "frontend: 未找到满足 Vite 8 的 Node（需 ^20.19 或 >=22.12）；请用 NODE_BIN=/path/to/node 指定"
+        return 1
+      fi
       if ! command -v "$NPM_BIN" >/dev/null 2>&1; then
         echo "frontend: npm not found; set NPM_BIN=/path/to/npm and retry"
         return 1
       fi
-      nohup bash -c "cd '$FRONTEND_DIR' && exec '$NPM_BIN' run dev -- --host 127.0.0.1" >> "$(log_file frontend)" 2>&1 &
+      PATH="$(dirname "$NODE_BIN"):$PATH" nohup bash -c "cd '$FRONTEND_DIR' && exec '$NPM_BIN' run dev -- --host 127.0.0.1" >> "$(log_file frontend)" 2>&1 &
       ;;
   esac
 
@@ -240,7 +276,12 @@ resolve_targets() {
 }
 
 start_targets() {
+  resolve_node || true
+  if [[ "$NPM_BIN" == "npm" && -n "$NODE_BIN" && -x "$(dirname "$NODE_BIN")/npm" ]]; then
+    NPM_BIN="$(dirname "$NODE_BIN")/npm"
+  fi
   echo "PYTHON_BIN=$PYTHON_BIN"
+  echo "NODE_BIN=${NODE_BIN:-<none>}"
   echo "NPM_BIN=$NPM_BIN"
   echo "MISSION_PORT=$MISSION_PORT FRONTEND_PORT=$FRONTEND_PORT"
   cd "$BACKEND_DIR"

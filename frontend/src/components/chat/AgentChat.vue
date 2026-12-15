@@ -35,10 +35,10 @@
             </span>
             <div class="msg-content-wrap">
               <div class="msg-meta">
-                <span>{{ m.role === 'user' ? '我' : (m.agentName || agentName || 'Mission') }}</span>
+                <span>{{ m.role === 'user' ? '我' : (displayAgentName(m.agentName || '') || agentName) }}</span>
                 <time v-if="m.at" class="msg-time">{{ formatTime(m.at) }}</time>
               </div>
-              <div class="bubble left-bubble" :class="{ 'has-card': !!m.workflow_card }">
+              <div class="bubble left-bubble" :class="{ 'has-card': !!(m.workflow_card || m.approval_card) }">
                 <div v-if="m.workflow_card" class="wf-card">
                   <div class="wf-card-head">
                     <button type="button" class="wf-card-title wf-card-link"
@@ -50,6 +50,15 @@
                     <span class="wf-card-status" :class="'is-' + m.workflow_card.status">{{ cardStatus(m.workflow_card.status) }}</span>
                   </div>
                   <div class="wf-card-summary">{{ m.workflow_card.summary }}</div>
+                  <div v-if="m.workflow_card.review?.prompt" class="wf-review">
+                    <div class="wf-review-head">
+                      审核要求
+                      <span v-if="m.workflow_card.review.risk_level" class="wf-risk">风险：{{ m.workflow_card.review.risk_level }}</span>
+                    </div>
+                    <div class="wf-review-prompt">{{ m.workflow_card.review.prompt }}</div>
+                    <div v-if="m.workflow_card.review.preview" class="wf-review-preview">{{ m.workflow_card.review.preview }}</div>
+                  </div>
+                  <div v-if="m.workflow_card.feedback" class="wf-review-feedback">上次驳回：{{ m.workflow_card.feedback }}</div>
                   <button v-if="m.workflow_card.run_id" type="button" class="wf-card-run mono wf-card-link"
                           title="打开工作流实例"
                           @click="store.openWorkflowRun(m.workflow_card.workflow_id, m.workflow_card.run_id)">
@@ -57,13 +66,42 @@
                   </button>
                   <div v-if="m.workflow_card.status === 'waiting' && m.workflow_card.node_id" class="wf-card-actions">
                     <button type="button" class="wf-card-btn is-approve" :disabled="cardBusy === i" @click="decideCard(i, 'approve')">通过</button>
-                    <button type="button" class="wf-card-btn is-reject" :disabled="cardBusy === i" @click="decideCard(i, 'reject')">驳回</button>
+                    <div class="wf-reject-row">
+                      <input v-model="cardReasons[i]" type="text" class="wf-reason-input"
+                             placeholder="驳回原因（可选，支持带原因重跑）"
+                             :disabled="cardBusy === i" @keyup.enter="decideCard(i, 'reject')" />
+                      <button type="button" class="wf-card-btn is-reject" :disabled="cardBusy === i" @click="decideCard(i, 'reject')">驳回</button>
+                    </div>
                   </div>
                 </div>
-                <template v-if="!m.workflow_card">
+                <div v-if="m.approval_card" class="wf-card approval-card">
+                  <div class="wf-card-head">
+                    <span class="wf-card-title">工具审批</span>
+                    <span class="wf-card-status" :class="'is-' + m.approval_card.status">{{ approvalStatus(m.approval_card.status) }}</span>
+                  </div>
+                  <div class="wf-card-summary">
+                    {{ m.approval_card.tool_name }}
+                    <span v-if="m.approval_card.risk_level" class="wf-risk">风险：{{ m.approval_card.risk_level }}</span>
+                  </div>
+                  <div v-if="m.approval_card.arguments" class="wf-review-preview">{{ formatToolArgs(m.approval_card.arguments) }}</div>
+                  <div v-if="m.approval_card.status === 'waiting'" class="wf-card-actions">
+                    <select v-model="toolScopes[i]" class="wf-scope-select" :disabled="toolBusy === i">
+                      <option value="once">仅本次</option>
+                      <option value="session">本会话</option>
+                      <option value="always">始终允许</option>
+                    </select>
+                    <input v-model="toolReasons[i]" type="text" class="wf-reason-input"
+                           placeholder="拒绝原因（可选）" :disabled="toolBusy === i" />
+                    <button type="button" class="wf-card-btn is-approve" :disabled="toolBusy === i" @click="decideToolCard(i, 'approve')">通过</button>
+                    <button type="button" class="wf-card-btn is-reject" :disabled="toolBusy === i" @click="decideToolCard(i, 'reject')">拒绝</button>
+                  </div>
+                </div>
+                <template v-if="!m.workflow_card && !m.approval_card">
                   <img v-if="m.image" :src="m.image" class="msg-image" alt="AI 返回图片" @click="previewSrc = m.image" />
                   <a v-if="m.file" :href="m.file.url" :download="m.file.name" class="msg-file">📎 {{ m.file.name }} <small v-if="m.file.size">{{ formatSize(m.file.size) }}</small></a>
-                  <div v-if="m.text" class="md-content">
+                </template>
+                <!-- 终态结论消息（workflow_result_for）也要显示正文；进度卡只显示卡片，不重复状态文本 -->
+                <div v-if="m.text && (!m.workflow_card && !m.approval_card || m.workflow_result_for)" class="md-content">
                     <template v-for="(b, bi) in view(m).blocks" :key="bi">
                       <h4 v-if="b.type === 'h'" class="md-h">
                         <span v-for="(seg, si) in b.segments" :key="si" :class="{ 'is-bold': seg.bold }">{{ seg.text }}</span>
@@ -93,8 +131,7 @@
                         </tr>
                       </tbody>
                     </table>
-                  </div>
-                </template>
+                </div>
               </div>
             </div>
           </div>
@@ -157,52 +194,48 @@
 
     <!-- 底部输入栏：与群聊窗口同一套三工具按钮 + 弹出面板 + 附件预览 -->
     <div class="input-bar">
-      <!-- 附件预览：与群聊一致 -->
-      <div v-if="pendingImage || pendingFile" class="gm-attach-preview">
-        <div v-if="pendingImage" class="gm-preview-thumb">
-          <img :src="pendingImage" alt="待发送图片" />
-          <button type="button" class="gm-preview-remove" title="移除图片" @click="pendingImage = ''">×</button>
-        </div>
-        <div v-if="pendingFile" class="gm-preview-file">
-          📎 {{ pendingFile.name }} <small>{{ formatSize(pendingFile.size) }}</small>
-          <button type="button" class="gm-preview-remove" title="移除文件" @click="pendingFile = null">×</button>
-        </div>
-      </div>
-
       <!-- 三个工具面板（互斥）：上传附件 / 技能 / 连接，与群聊同款结构与样式 -->
       <div v-if="attachMenuOpen" class="gm-tool-menu" role="group" aria-label="添加附件">
         <button type="button" class="gam-item" @click="triggerImageUpload"><span>🖼️</span>上传图片</button>
         <button type="button" class="gam-item" @click="triggerFileUpload"><span>📎</span>上传文件</button>
       </div>
       <div v-if="skillMenuOpen" class="gm-tool-menu" role="group" aria-label="技能列表">
-        <div class="gam-head">技能 <small>点击插入到输入框</small></div>
-        <button v-for="s in skills" :key="s.id" type="button" class="gam-item" @click="insertSkill(s.id)">
-          <span>{{ s.id === 'grill-me' ? '🔥' : '⚡' }}</span>
+        <div class="gam-head">技能 <small>点击插入到光标位置</small></div>
+        <input v-model="skillQuery" class="gam-search" type="search" placeholder="搜索技能名称" aria-label="搜索技能" />
+        <button v-for="s in filteredSkills" :key="s.id" type="button" class="gam-item" @click="toggleSkill(s.id)">
+          <span>{{ skillIcon(s.id) }}</span>
           <span class="gam-item-body"><b>{{ s.label }}</b><small>{{ s.desc }}</small></span>
         </button>
+        <div v-if="!filteredSkills.length" class="gam-empty">无匹配技能</div>
       </div>
       <div v-if="connectMenuOpen" class="gm-tool-menu" role="group" aria-label="已连接的能力">
         <div class="gam-head">连接 <small>当前已挂载的能力</small></div>
-        <div class="gam-static"><span>🔍</span><span class="gam-item-body"><b>联网搜索</b><small>web_search · 按需自动调用</small></span><em>已连接</em></div>
-        <div class="gam-static"><span>📈</span><span class="gam-item-body"><b>股票数据检索</b><small>stock_data_search · 网页检索非实时行情 · 按需自动调用</small></span><em>已连接</em></div>
+        <input v-model="connectQuery" class="gam-search" type="search" placeholder="搜索连接名称" aria-label="搜索连接" />
+        <div v-for="c in filteredConnections" :key="c.id" class="gam-static">
+          <span>{{ c.icon }}</span><span class="gam-item-body"><b>{{ c.label }}</b><small>{{ c.desc }}</small></span><em>已连接</em>
+        </div>
+        <div v-if="!filteredConnections.length" class="gam-empty">无匹配连接</div>
       </div>
 
       <div class="input-wrap">
         <input ref="imageInputRef" type="file" accept="image/*" class="hidden-file" @change="onImageSelected" />
         <input ref="fileInputRef" type="file" class="hidden-file" @change="onFileSelected" />
-        <textarea
-          ref="inputRef"
-          v-model="draft"
-          rows="3"
-          class="chat-input"
-          maxlength="2000"
-          :placeholder="agentMode ? '与该智能体一对一对话…（可直接粘贴图片）' : '输入 / 唤起技能；Enter 发送（可粘贴图片）'"
-          :disabled="store.chatLoading"
+        <!-- 富文本输入区：技能 chip 直接嵌入光标位置（workbuddy 同款） -->
+        <div
+          ref="editorRef"
+          class="chat-input skill-editor"
+          contenteditable="true"
+          role="textbox"
+          aria-multiline="true"
+          :data-placeholder="agentMode ? '与该智能体一对一对话…（可直接粘贴图片）' : '输入消息，或用技能按钮在光标处插入技能；Enter 发送'"
+          :class="{ disabled: store.chatLoading }"
+          @input="draft = onInput()"
+          @click="onEditorClickWrap"
           @keydown="onKeydown"
           @paste="onPaste"
           @compositionstart="isComposing = true"
           @compositionend="onCompositionEnd"
-        ></textarea>
+        ></div>
         <div class="gm-input-actions">
           <div class="gm-tools">
             <button type="button" class="tool-btn plus-btn" :class="{ open: attachMenuOpen }" title="上传附件" @click="toggleToolMenu('attach')">
@@ -221,7 +254,7 @@
               type="button"
               class="send-btn"
               title="发送"
-              :disabled="(!draft.trim() && !pendingImage && !pendingFile) || store.chatLoading"
+              :disabled="(!draft.trim() && !hasAttachmentChips) || store.chatLoading"
               @click="submit()"
             >
               <svg viewBox="0 0 1024 1024" width="16" height="16" aria-hidden="true">
@@ -246,6 +279,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { answerView } from '@/domain/flowArtifact.js'
 import { useMissionStore } from '@/stores/mission.js'
+import { useSkillEditor } from '@/composables/useSkillEditor.js'
 
 defineProps({
   workspace: { type: Boolean, default: false }
@@ -255,13 +289,15 @@ const store = useMissionStore()
 const draft = ref('')
 const msgScrollRef = ref(null)
 const msgBottomRef = ref(null)
-const inputRef = ref(null)
-const pendingImage = ref('')
-const pendingFile = ref(null)
+const hasAttachmentChips = ref(false)
 const imageInputRef = ref(null)
 const fileInputRef = ref(null)
 const previewSrc = ref('')
 const cardBusy = ref(-1)
+const cardReasons = ref({})
+const toolBusy = ref(-1)
+const toolReasons = ref({})
+const toolScopes = ref({})
 let cardTimer = null
 const TERMINAL_CARD_STATUSES = ['succeeded', 'failed', 'cancelled', 'rejected']
 
@@ -274,8 +310,30 @@ function cardStatus(status) {
 
 async function decideCard(index, decision) {
   cardBusy.value = index
-  try { await store.decideWorkflowCard(index, decision) }
-  finally { cardBusy.value = -1 }
+  const reason = decision === 'reject' ? String(cardReasons.value[index] || '').trim() : ''
+  try {
+    await store.decideWorkflowCard(index, decision, reason)
+    if (decision === 'reject') cardReasons.value[index] = ''
+  } finally { cardBusy.value = -1 }
+}
+
+function approvalStatus(status) {
+  return ({ waiting: '待审批', approved: '已通过', rejected: '已拒绝' })[status] || status || ''
+}
+
+function formatToolArgs(args) {
+  try { return JSON.stringify(args || {}, null, 2) }
+  catch (e) { return String(args || '') }
+}
+
+async function decideToolCard(index, decision) {
+  toolBusy.value = index
+  const reason = String(toolReasons.value[index] || '').trim()
+  const scope = String(toolScopes.value[index] || 'once')
+  try {
+    await store.decideToolApprovalCard(index, decision, reason, scope)
+    toolReasons.value[index] = ''
+  } finally { toolBusy.value = -1 }
 }
 
 function refreshWorkflowCards() {
@@ -291,16 +349,25 @@ function refreshWorkflowCards() {
 // 避免「首条重复」和「请求返回后用户消息消失」两类问题。
 const visibleMessages = computed(() => store.chatMessages)
 
-// 输入法组词中：此时按 Enter 是"选字/确认候选"，不能当作发送（与群聊一致的三重保险）。
-const isComposing = ref(false)
-
 // 输入区左下角三个工具面板（上传附件 / 技能 / 连接），互斥打开（与群聊一致）。
 const attachMenuOpen = ref(false)
 const skillMenuOpen = ref(false)
 const connectMenuOpen = ref(false)
+// 技能/连接面板的按名称搜索词；每次关闭面板时清空，避免下次打开残留过滤。
+const skillQuery = ref('')
+const connectQuery = ref('')
 function closeToolMenus() {
   attachMenuOpen.value = false; skillMenuOpen.value = false; connectMenuOpen.value = false
+  skillQuery.value = ''; connectQuery.value = ''
 }
+// 点击工具面板与按钮之外的任意位置，关闭已打开的面板（含技能列表）。
+function onDocClick(e) {
+  if (!attachMenuOpen.value && !skillMenuOpen.value && !connectMenuOpen.value) return
+  if (e.target?.closest?.('.gm-tool-menu, .gm-tools')) return
+  closeToolMenus()
+}
+onMounted(() => document.addEventListener('click', onDocClick))
+onUnmounted(() => document.removeEventListener('click', onDocClick))
 function toggleToolMenu(which) {
   const map = { attach: attachMenuOpen, skill: skillMenuOpen, connect: connectMenuOpen }
   const target = map[which]
@@ -312,18 +379,45 @@ function toggleToolMenu(which) {
 
 const skills = [
   { id: 'grill-me', label: 'grill-me', desc: '深度需求访谈，层层追问厘清目标与约束' },
-  { id: 'workflow', label: 'workflow', desc: '把共识交给工作流推进落地（/workflow -name 工作流ID -text "需求"）' }
+  { id: 'workflow', label: 'workflow', desc: '把共识交给工作流推进落地（/workflow -name 工作流ID -text "需求"）' },
+  { id: 'skill-creator', label: 'skill-creator', desc: '创建新技能或更新现有技能，扩展 agent 的专用知识、工作流与工具' },
+  { id: 'frontend-design', label: 'frontend-design', desc: '生成有设计感、生产级的前端界面，避免千篇一律的 AI 风格' }
 ]
-// 技能是把 slash 指令插入输入框（与群聊一致），用户确认后再发送。
-function insertSkill(id) {
+const filteredSkills = computed(() => {
+  const q = skillQuery.value.trim().toLowerCase()
+  return q ? skills.filter(s => s.label.toLowerCase().includes(q) || s.id.toLowerCase().includes(q)) : skills
+})
+const connections = [
+  { id: 'web_search', icon: '🔍', label: '联网搜索', desc: 'web_search · 按需自动调用' },
+  { id: 'stock_data_search', icon: '📈', label: '股票数据检索', desc: 'stock_data_search · 网页检索非实时行情 · 按需自动调用' },
+]
+const filteredConnections = computed(() => {
+  const q = connectQuery.value.trim().toLowerCase()
+  return q ? connections.filter(c => c.label.toLowerCase().includes(q) || c.id.toLowerCase().includes(q)) : connections
+})
+function skillIcon(id) {
+  return ({ 'grill-me': '🔥', workflow: '⚡', 'skill-creator': '◇', 'frontend-design': '🎨' })[id] || '⚡'
+}
+// 富文本技能编辑器：chip 嵌入光标位置，发送时提取结构化 skills。
+const {
+  editorRef, isComposing, getText: editorText, getSkills: editorSkills,
+  insertChip, getAttachments: editorAttachments, insertAttachmentChip,
+  onEditorClick, clear: clearEditor, onInput,
+} = useSkillEditor(skillIcon)
+function toggleSkill(id) {
   closeToolMenus()
-  const token = `/${id} `
-  const live = inputRef.value?.value ?? draft.value
-  draft.value = `${live}${live && !/\s$/.test(live) ? ' ' : ''}${token}`
-  nextTick(() => {
-    const el = inputRef.value
-    if (el) { el.focus(); const caret = el.value.length; el.setSelectionRange(caret, caret) }
-  })
+  insertChip(id)
+}
+function syncAttachState() {
+  hasAttachmentChips.value = !!editorRef.value?.querySelector?.('[data-attachment]')
+}
+async function addAttachment(payload) {
+  await insertAttachmentChip(payload)
+  syncAttachState()
+}
+function onEditorClickWrap(e) {
+  onEditorClick(e)
+  nextTick(syncAttachState)
 }
 
 let abortController = null
@@ -340,7 +434,7 @@ function displayAgentName(name) {
 }
 const agentName = computed(() => {
   const cur = store.aiSessions.find((s) => s.id === store.currentChatSessionId)
-  return displayAgentName(cur?.agentName || cur?.name) || '智能体'
+  return displayAgentName(cur?.agentName || cur?.name) || 'Mission'
 })
 
 const phaseWord = computed(() => ({
@@ -407,15 +501,17 @@ function onImageSelected(e) {
   const file = e?.target?.files?.[0]
   if (e?.target) e.target.value = ''
   if (!file || !file.type.startsWith('image/')) return
-  readAsDataURL(file, (url) => { pendingImage.value = url; pendingFile.value = null })
+  readAsDataURL(file, (url) => addAttachment({ kind: 'image', url }))
 }
 function onFileSelected(e) {
   const file = e?.target?.files?.[0]
   if (e?.target) e.target.value = ''
   if (!file) return
   readAsDataURL(file, (url) => {
-    pendingFile.value = { name: file.name, type: file.type || 'application/octet-stream', size: file.size, url }
-    pendingImage.value = ''
+    addAttachment({
+      kind: 'file',
+      file: { name: file.name, type: file.type || 'application/octet-stream', size: file.size, url },
+    })
   })
 }
 // 直接粘贴剪贴板图片（Ctrl/⌘+V）：只拦截图片项，普通文本粘贴保持原行为。
@@ -427,56 +523,57 @@ function onPaste(e) {
   if (!file) return
   e.preventDefault?.()
   readAsDataURL(file, (url) => {
-    pendingImage.value = url
-    pendingFile.value = null
-    store.showToast?.('已添加剪贴板图片')
+    addAttachment({ kind: 'image', url })
+    store.showToast?.('已在光标处插入图片')
   })
 }
 
 async function submit() {
   if (store.chatLoading) return
-  // 以 DOM 实时值为准：composition 结束时 v-model 可能还没同步（与群聊一致）。
-  const live = inputRef.value?.value ?? draft.value
-  const raw = live.trim()
+  // 以富文本 DOM 实时值为准：正文含 chip 的技能名，结构化 skills 单独提取。
+  const raw = editorText()
   let text = raw
-  let skill = null
-  // 解析 /grill-me 前缀：命中则显式唤起技能，前缀本身不作为正文发送。
+  const chips = editorSkills()
+  let skill = chips[0] || null // 单轮主技能；多个 chip 时第一个作为主 skill 传给 agent
+  // 兼容行首 /xxx 文本写法（旧习惯）：命中则作为技能，前缀不作为正文发送。
   const skillMatch = raw.match(/^\/([\w-]+)\b\s*([\s\S]*)$/)
   if (skillMatch && skills.some((s) => s.id === skillMatch[1])) {
-    skill = skillMatch[1]
+    if (!skill) skill = skillMatch[1]
     text = skillMatch[2].trim()
+  } else if (chips.length) {
+    // 去掉 chip 文本后若只剩空白，保留技能占位，避免空消息
+    text = text.trim()
   }
-  // 智能体单聊：不承载主 Agent 的 grill-me / workflow 技能，斜杠前缀按普通文本处理。
-  if (agentMode.value) skill = null
-  if (!text && !pendingImage.value && !pendingFile.value) {
-    if (!agentMode.value && skill === 'workflow') {
-      const msg = '请在 /workflow 后填写要交给工作流的需求/共识'
+  const attachments = editorAttachments()
+  if (!text && !attachments.image && !attachments.file && !skill) return
+  if (!agentMode.value && skill === 'workflow') {
+    if (!text) {
+      const msg = '请在工作流技能旁填写要交给工作流的需求/共识'
       store.appendWorkflowChatMessages(null, [
         { role: 'user', text: raw },
         { role: 'assistant', agentName: '工作流', text: msg }
       ])
       store.showToast(msg)
-      draft.value = ''
+      clearEditor(); draft.value = ''; syncAttachState()
+      return
     }
-    return
-  }
-  if (!agentMode.value && skill === 'workflow') {
     const context = (store.chatMessages || []).slice(-12)
       .map((m) => `${m.role === 'user' ? '用户' : 'Agent'}：${m.text || ''}`).join('\n')
-    draft.value = ''
-    await store.launchWorkflowFromChat(`/workflow ${text}`, { context })
+    clearEditor(); draft.value = ''; syncAttachState()
+    await store.launchWorkflowFromChat(`/workflow ${text}`, { context, skill })
     return
   }
-  const message = text || (pendingImage.value ? '[图片]' : '[文件]')
+  // chip 的技能名拼进正文：聊天记录可读，后端 detect_requested_skills 也能从文本识别。
+  const skillText = chips.length ? `利用技能/${chips.join('、')} ` : ''
+  const bodyText = `${skillText}${text}`.trim()
+  const message = bodyText || (attachments.image ? '[图片]' : attachments.file ? '[文件]' : '')
   lastPayload = {
     message,
-    image: pendingImage.value || null,
-    file: pendingFile.value || null,
+    image: attachments.image || null,
+    file: attachments.file || null,
     skill
   }
-  draft.value = ''
-  pendingImage.value = ''
-  pendingFile.value = null
+  clearEditor(); draft.value = ''; syncAttachState()
   closeToolMenus()
   abortController = new AbortController()
   // store.sendChat 会同步把用户消息与回复写入 chatMessages，这里无需本地乐观副本。
@@ -549,9 +646,36 @@ onUnmounted(() => {
   text-align: left; padding: 0 12px 8px; font-size: 10px; color: #9aa4b2;
   font-family: var(--mono, monospace); word-break: break-all;
 }
+.wf-review {
+  margin: 0 12px 8px; padding: 8px 10px; border-radius: 6px;
+  background: var(--chat-hover, #f7f9fc); border: 1px solid var(--chat-line, #e6eaf0);
+}
+.wf-review-head {
+  display: flex; justify-content: space-between; gap: 8px;
+  font-size: 11px; font-weight: 700; color: #92400e;
+}
+.wf-risk { font-weight: 500; color: #b45309; }
+.wf-review-prompt { margin-top: 4px; font-size: 12px; color: #374151; line-height: 1.5; }
+.wf-review-preview {
+  margin-top: 6px; max-height: 88px; overflow: auto;
+  font-size: 11px; color: #6b7280; white-space: pre-wrap; word-break: break-word;
+}
+.wf-review-feedback {
+  margin: 0 12px 8px; padding: 6px 10px; border-left: 3px solid #c53030;
+  background: #fdecec; color: #9b2c2c; font-size: 11px; line-height: 1.5;
+}
 .wf-card-actions {
   display: flex; gap: 8px; padding: 10px 12px;
   border-top: 1px solid var(--chat-line, #e6eaf0);
+}
+.wf-reject-row { flex: 2; display: flex; gap: 6px; min-width: 0; }
+.wf-scope-select {
+  flex: 0 0 82px; padding: 5px 4px; border: 1px solid var(--line, #e2e8f0);
+  border-radius: 6px; font-size: 11px; background: var(--surface); color: var(--text);
+}
+.wf-reason-input {
+  flex: 1; min-width: 0; padding: 5px 8px; border: 1px solid var(--line, #e2e8f0);
+  border-radius: 6px; font-size: 11px; background: var(--surface); color: var(--text);
 }
 .wf-card-btn {
   flex: 1; padding: 6px 10px; border-radius: 6px; border: 1px solid transparent;
@@ -599,7 +723,7 @@ onUnmounted(() => {
 .welcome-brand { font-size: var(--fs-16); font-weight: var(--fw-700); color: var(--ink); }
 .welcome-desc { margin-top: var(--s2); font-size: var(--fs-11); color: var(--muted); }
 .msg-scroll { flex: 1; overflow-y: auto; padding: var(--s3); background: var(--chat-bg, var(--paper-2)); }
-.msg-list { max-width: 900px; margin: 0 auto; }
+.msg-list { max-width: none; margin: 0; }
 .msg-wrap { margin-bottom: var(--s3); }
 .msg-left-inner, .msg-right-inner { display: flex; align-items: flex-start; gap: 8px; }
 .msg-right-inner { justify-content: flex-end; }
@@ -615,7 +739,7 @@ onUnmounted(() => {
 .msg-meta { font-size: var(--fs-10); color: var(--muted); margin-bottom: 3px; display: flex; align-items: baseline; gap: 6px; }
 .msg-meta.is-right { justify-content: flex-end; }
 .msg-time { font-size: var(--fs-10); color: var(--muted); opacity: .75; font-variant-numeric: tabular-nums; }
-.msg-content-wrap { max-width: 72%; min-width: 0; }
+.msg-content-wrap { max-width: calc(100% - 40px); min-width: 0; }
 .bubble {
   padding: 8px 12px;
   border-radius: 10px; font-size: var(--fs-12); line-height: 1.6;
@@ -661,7 +785,7 @@ onUnmounted(() => {
 .bottom-spacer { height: var(--s2); }
 .input-bar { flex: 0 0 auto; padding: var(--s3) var(--s4) var(--s4); border-top: 1px solid var(--line); background: var(--surface); position: relative; }
 .input-wrap {
-  position: relative; max-width: 900px; margin: 0 auto;
+  position: relative; max-width: none; margin: 0;
   display: flex; flex-direction: column; gap: var(--s2);
   padding: var(--s3);
   background: var(--paper-2); border: 1px solid var(--line); border-radius: var(--r-lg);
@@ -669,11 +793,47 @@ onUnmounted(() => {
 }
 .input-wrap:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--focus-ring-wash); }
 .chat-input {
-  width: 100%; box-sizing: border-box; min-height: 84px; max-height: 200px; resize: vertical;
+  width: 100%; box-sizing: border-box; min-height: 84px; max-height: 200px; overflow-y: auto;
   background: transparent; color: var(--ink); border: none; outline: none;
   font-family: var(--sans); font-size: var(--fs-13); line-height: 1.6; padding: 4px 2px;
+  white-space: pre-wrap; word-break: break-word;
 }
-.chat-input::placeholder { color: var(--muted); }
+.chat-input.disabled { opacity: .6; }
+.chat-input:empty::before { content: attr(data-placeholder); color: var(--muted); pointer-events: none; }
+/* 技能/附件 chip 由 document.createElement 动态插入，没有 scoped 的 data-v 属性，
+   必须用 :deep 穿透 scoped，否则背景 / 隐藏关闭按钮 / hover 全部不生效。 */
+:deep(.skill-chip-inline) {
+  display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; margin: 0 2px 0 0;
+  border: 1px solid #cfe6d6; border-radius: var(--r-full);
+  background: #eef7f1; color: #3f6b52;
+  font-size: var(--fs-11); line-height: 1.5; vertical-align: baseline; user-select: none;
+}
+:deep(.sci-icon) { font-size: 11px; line-height: 1; }
+:deep(.sci-name) { font-family: var(--mono, monospace); font-weight: 600; }
+:deep(.sci-x) {
+  width: 14px; height: 14px; display: none; align-items: center; justify-content: center;
+  margin-right: 2px; border-radius: 50%; background: transparent; color: #6f8c79;
+  font-size: 13px; font-weight: 400; line-height: 1; cursor: pointer;
+}
+:deep(.skill-chip-inline:hover .sci-icon) { display: none; }
+:deep(.skill-chip-inline:hover .sci-x) { display: inline-flex; }
+:deep(.sci-x:hover) { background: transparent; color: var(--bad, #F56C6C); }
+/* 附件 chip：与技能 chip 同款光标插入交互 */
+:deep(.attachment-chip-inline) {
+  display: inline-flex; align-items: center; gap: 4px; padding: 1px 5px 1px 4px; margin: 0 1px;
+  border: 1px solid var(--chat-line, #e6eaf0); border-radius: var(--r-full);
+  background: var(--paper-2); color: var(--text); font-size: var(--fs-11);
+  line-height: 1.5; vertical-align: baseline; user-select: none; max-width: 220px;
+}
+:deep(.aci-icon) { width: 15px; height: 15px; display: inline-flex; align-items: center; justify-content: center; font-size: 11px; }
+:deep(.aci-icon img) { width: 15px; height: 15px; object-fit: cover; border-radius: 3px; }
+:deep(.aci-name) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:deep(.aci-x) {
+  width: 14px; height: 14px; display: inline-flex; align-items: center; justify-content: center;
+  margin-left: 2px; border-radius: 50%; background: transparent; color: var(--muted);
+  font-size: 13px; font-weight: 400; line-height: 1; cursor: pointer;
+}
+:deep(.aci-x:hover) { background: var(--bad, #F56C6C); color: #fff; }
 .gm-input-actions { display: flex; align-items: center; justify-content: space-between; }
 .gm-input-actions-right { display: flex; align-items: center; gap: var(--s3); }
 .gm-tools { flex: 0 0 auto; display: flex; align-items: center; gap: 4px; }
@@ -688,8 +848,8 @@ onUnmounted(() => {
 .plus-btn:hover, .plus-btn.open { background: var(--chat-brand, #8DB89E); color: #fff; filter: brightness(1.05); }
 .plus-btn.open svg { transform: rotate(45deg); }
 .plus-btn svg { transition: transform .15s; }
-.skill-btn { color: var(--chat-brand-strong, #6F9C82); }
-.connect-btn { color: var(--chat-brand-strong, #6F9C82); }
+.skill-btn, .connect-btn { background: var(--paper-2); color: var(--chat-brand-strong, #6F9C82); }
+.skill-btn:hover, .skill-btn.open, .connect-btn:hover, .connect-btn.open { background: var(--chat-brand, #8DB89E); color: #fff; }
 .word-limit { flex: 0 0 auto; font-size: var(--fs-11); color: var(--muted); align-self: center; }
 .send-btn {
   flex: 0 0 auto; width: 36px; height: 36px; border: none; border-radius: var(--r-full);
@@ -699,7 +859,7 @@ onUnmounted(() => {
 .send-btn:hover { filter: brightness(1.05); }
 .send-btn:disabled { opacity: .45; cursor: not-allowed; }
 /* 附件预览：与群聊窗口一致 */
-.gm-attach-preview { display: flex; flex-wrap: wrap; gap: var(--s2); max-width: 900px; margin: 0 auto var(--s2); }
+.gm-attach-preview { display: flex; flex-wrap: wrap; gap: var(--s2); max-width: none; margin: 0 0 var(--s2); }
 .gm-preview-thumb { position: relative; }
 .gm-preview-thumb img { width: 64px; height: 64px; object-fit: cover; border-radius: 8px; border: 1px solid var(--line); }
 .gm-preview-file {
@@ -722,6 +882,9 @@ onUnmounted(() => {
 }
 .gam-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 6px 10px; font-size: var(--fs-12); font-weight: 700; color: var(--ink); }
 .gam-head small { font-size: var(--fs-10); font-weight: 400; color: var(--muted); }
+.gam-search { width: calc(100% - 16px); margin: 2px 8px 6px; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--ink); font-family: var(--sans); font-size: var(--fs-12); outline: none; }
+.gam-search:focus { border-color: var(--chat-brand-strong, #6F9C82); }
+.gam-empty { padding: 8px 10px; font-size: var(--fs-11, 11px); color: var(--muted); }
 .gam-item {
   display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 10px;
   border: none; border-radius: 6px; background: transparent; color: var(--ink);

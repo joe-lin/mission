@@ -83,6 +83,14 @@ def build_card(state: WorkflowRunState, *, title: str = "") -> dict:
     summary = _STATUS_TEXT.get(state.status, f"状态：{state.status}")
     if node_id:
         summary += f"（节点 {node_id}）"
+    review = {}
+    for ev in reversed(events):
+        if ev.get("event") == "gate_waiting" and (not node_id or ev.get("node_id") == node_id):
+            data = ev.get("review")
+            if isinstance(data, dict):
+                review = data
+            break
+    feedback = str((state.approval_feedback or {}).get(node_id) or "") if node_id else ""
     return {
         "workflow_id": state.workflow_id,
         "run_id": state.run_id,
@@ -93,6 +101,8 @@ def build_card(state: WorkflowRunState, *, title: str = "") -> dict:
         "last_event": last_event,
         "approved": list(state.approved or []),
         "rejected": list(state.rejected or []),
+        "review": review,
+        "feedback": feedback,
     }
 
 
@@ -126,8 +136,96 @@ async def post_card(
     return card
 
 
+async def _result_already_posted(session: AsyncSession, run_id: str) -> bool:
+    """判断该 run 的最终结论是否已经回推到聊天（幂等去重）。
+
+    注意 after_json 是 JSONText 类型，其 bind 守卫会校验查询参数是否为合法 JSON，
+    因此不能用 LIKE/contains 传局部字符串；改为取出聊天行在 Python 侧解析判断。
+    """
+    rows = (await session.execute(
+        select(AuditLog.after_json)
+        .where(AuditLog.action == "group_chat_turn")
+        .where(AuditLog.target_type == "group_chat")
+    )).scalars().all()
+    for raw in rows:
+        try:
+            data = json.loads(raw) if isinstance(raw, str) else (raw or {})
+        except (ValueError, TypeError):
+            continue
+        if str((data or {}).get("workflow_result_for") or "") == run_id:
+            return True
+    return False
+
+
+def _final_result_text(state: WorkflowRunState) -> str:
+    """取终态可回推文本：优先 feedback 节点，其次最后一个成功 agent 节点。"""
+    nodes = _dicts(state.node_states)
+    feedback = next(
+        (n for n in nodes if n.get("node_id") == "feedback" and n.get("status") == "succeeded"),
+        None,
+    )
+    target = feedback
+    if target is None:
+        succeeded = [n for n in nodes if n.get("status") == "succeeded" and n.get("output")]
+        target = succeeded[-1] if succeeded else None
+    return str((target or {}).get("output") or "").strip()
+
+
+async def post_final_result(
+    session: AsyncSession, state: WorkflowRunState, *, group_id: str = "",
+    chat_session_id: str = "", actor_ref: str = "", request_id: str = "",
+    title: str = "",
+) -> bool:
+    """工作流终态时把结论正文回推到聊天（带卡片），幂等；返回是否实际写入。"""
+    if state.status not in TERMINAL_STATUSES:
+        return False
+    if await _result_already_posted(session, state.run_id):
+        return False
+    result_text = _final_result_text(state)
+    if state.status == "succeeded" and not result_text:
+        return False  # 成功但无可回推正文，不写空消息
+    card = build_card(state, title=title)
+    at = _now()
+    summary = _STATUS_TEXT.get(state.status, f"状态：{state.status}")
+    # 成功时正文即结论；失败时正文前仍带状态说明，便于用户一眼识别。
+    text = result_text if state.status == "succeeded" else f"{summary}\n\n{result_text}".strip()
+    after = {
+        "at": at, "group_id": str(group_id or state.session_id or "ungrouped"),
+        "agent_id": "", "agent_name": "Mission",
+        "session_id": str(chat_session_id or ""),
+        "role": "assistant", "text": text,
+        "workflow_card": card, "workflow_result_for": state.run_id,
+    }
+    await audit_repo.insert_audit(session, {
+        "event_id": state.event_id or None,
+        "action": "group_chat_turn", "target_type": "group_chat",
+        "target_id": str(group_id or state.session_id or "ungrouped"),
+        "occurred_at": at,
+        "before_json": json.dumps({}, ensure_ascii=False),
+        "after_json": json.dumps(after, ensure_ascii=False),
+        "actor_ref": actor_ref, "request_id": request_id,
+    })
+    await session.commit()
+    return True
+
+
+async def _post_status_if_needed(
+    session: AsyncSession, state: WorkflowRunState, *, group_id: str = "",
+    chat_session_id: str = "", actor_ref: str = "", request_id: str = "",
+) -> bool:
+    """终态但结论正文未回推时，补一张状态卡，保证聊天里终态可见（幂等）。"""
+    if await _result_already_posted(session, state.run_id):
+        return False
+    await post_card(session, state, group_id=group_id, chat_session_id=chat_session_id,
+                    actor_ref=actor_ref, request_id=request_id)
+    return True
+
+
 async def launch(
-    session: AsyncSession, *, workflow_id: str, request: str, symbol: str = "",
+    session: AsyncSession, *,     workflow_id: str, request: str, symbol: str = "",
+    skills: list[str] | None = None, intent: dict | None = None,
+    attachments: dict | None = None,
+
     group_id: str = "", chat_session_id: str = "", actor_ref: str = "",
     request_id: str = "", mode: str = "live",
 ) -> dict:
@@ -137,13 +235,23 @@ async def launch(
 
     definition = await _resolve_definition(session, workflow_id, prefer_builtin=True)
     run_id = uuid.uuid4().hex[:16]
+    clean_skills = [str(s).strip() for s in (skills or []) if str(s or "").strip()]
     payload_data = {
         "request": str(request or ""),
         "chat_session_id": str(chat_session_id or ""),
         CHAT_SOURCE_KEY: CHAT_SOURCE_VALUE,
     }
+    if clean_skills:
+        # 结构化技能意图随 run 持久化：worker 按波次推进时复用 state.inputs，
+        # 执行节点据此把技能正文注入 prompt（见 _real_agent_handler）。
+        payload_data["skills"] = clean_skills
+    if isinstance(intent, dict) and intent:
+        # 统一意图信封随 run 持久化，default 工作流 intent 节点据此补全执行细节。
+        payload_data["intent"] = intent
     if str(symbol or "").strip():
         payload_data["symbol"] = str(symbol).strip()
+    if isinstance(attachments, dict) and attachments:
+        payload_data["attachments"] = attachments
     state = await engine.start(
         session, definition, workflow_id, inputs=payload_data,
         actor_ref=actor_ref, request_id=request_id, run_id=run_id,
@@ -192,9 +300,20 @@ async def advance(
     chat_source = is_chat_source(run_inputs) or is_chat_source(state.inputs)
     if state.status in TERMINAL_STATUSES or state.status == "waiting":
         if chat_source:
-            await post_card(session, state, group_id=group_id,
-                            chat_session_id=chat_session_id,
-                            actor_ref=actor_ref, request_id=request_id)
+            if state.status in TERMINAL_STATUSES:
+                posted = await post_final_result(
+                    session, state, group_id=group_id, chat_session_id=chat_session_id,
+                    actor_ref=actor_ref, request_id=request_id,
+                )
+                card_posted = posted or await _post_status_if_needed(
+                    session, state, group_id=group_id, chat_session_id=chat_session_id,
+                    actor_ref=actor_ref, request_id=request_id,
+                )
+            else:
+                await post_card(session, state, group_id=group_id,
+                                chat_session_id=chat_session_id,
+                                actor_ref=actor_ref, request_id=request_id)
+                card_posted = True
         return {"status": state.status, "advanced": False, "card_posted": bool(chat_source)}
     definition = await _resolve_definition(session, workflow_id, prefer_builtin=True)
     state = await engine.run(
@@ -202,8 +321,19 @@ async def advance(
         inputs=run_inputs or {}, actor_ref=actor_ref, request_id=request_id,
     )
     if chat_source:
-        await post_card(
-            session, state, group_id=group_id, chat_session_id=chat_session_id,
-            actor_ref=actor_ref, request_id=request_id, title=definition.name,
-        )
+        if state.status in TERMINAL_STATUSES:
+            posted = await post_final_result(
+                session, state, group_id=group_id, chat_session_id=chat_session_id,
+                actor_ref=actor_ref, request_id=request_id, title=definition.name,
+            )
+            if not posted:
+                await _post_status_if_needed(
+                    session, state, group_id=group_id, chat_session_id=chat_session_id,
+                    actor_ref=actor_ref, request_id=request_id,
+                )
+        else:
+            await post_card(
+                session, state, group_id=group_id, chat_session_id=chat_session_id,
+                actor_ref=actor_ref, request_id=request_id, title=definition.name,
+            )
     return {"status": state.status, "advanced": True, "card_posted": bool(chat_source)}

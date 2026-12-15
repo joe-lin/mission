@@ -11,7 +11,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-ALLOWED_KINDS = ("agent", "script", "human_gate", "echo")
+ALLOWED_KINDS = ("agent", "agent_flow", "script", "human_gate", "echo")
 ACTIVE_STATUSES = ("running", "waiting")
 TERMINAL_STATUSES = ("succeeded", "failed", "cancelled", "rejected")
 
@@ -183,6 +183,10 @@ class WorkflowRunState(BaseModel):
     events: list[dict[str, Any]] = Field(default_factory=list)
     approved: list[str] = Field(default_factory=list)
     rejected: list[str] = Field(default_factory=list)
+    # 人工审核反馈：key 为 human_gate / 目标节点 id；reject 时保存原因，
+    # 带原因重跑时由 agent 节点读取并写入 prompt。
+    approval_feedback: dict[str, str] = Field(default_factory=dict)
+    approval_retries: dict[str, int] = Field(default_factory=dict)
     history: list[dict[str, Any]] = Field(default_factory=list)
 
     def transition(
@@ -228,6 +232,9 @@ class WorkflowApproveIn(BaseModel):
     run_id: str
     node_id: str
     decision: str = "approve"
+    reason: str = Field(default="", max_length=1000)
+    scope: str = "once"
+    modified_args: dict[str, Any] | None = None
     idempotency_key: str = Field(default="", max_length=120)
 
     @field_validator("decision")
@@ -235,4 +242,11 @@ class WorkflowApproveIn(BaseModel):
     def _decision(cls, v: str) -> str:
         if v not in ("approve", "reject"):
             raise ValueError("decision 必须是 approve 或 reject")
+        return v
+
+    @field_validator("scope")
+    @classmethod
+    def _scope(cls, v: str) -> str:
+        if v not in ("once", "session", "always"):
+            raise ValueError("scope 必须是 once / session / always")
         return v

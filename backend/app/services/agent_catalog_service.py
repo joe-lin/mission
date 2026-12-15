@@ -12,7 +12,7 @@ from app.schemas.agent_catalog import (
     AgentConfigIn, AgentListOut, AgentOut, CustomAgentIn, CustomTeamIn,
     TeamListOut, TeamMemberOut, TeamOut,
 )
-from roles import registry as role_registry
+from agent.roles import registry as role_registry
 
 _CATEGORY_LABEL = {
     "deliberation": "议事专家", "flow": "职能执行", "research": "研究支持",

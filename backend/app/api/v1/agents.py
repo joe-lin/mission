@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Query, Request
+from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agent.runtime import tool_registry
@@ -149,3 +150,34 @@ async def agent_chat(
         session, body, actor_ref=actor_ref, request_id=request_id
     )
     return success(out.model_dump())
+
+
+# ── 多智能体协作（PraisonAI AgentTeam） ──────────────────────────────────────
+
+class TeamMemberBody(BaseModel):
+    agent_id: str
+    role: str = ""
+    goal: str = ""
+
+
+class TeamTaskBody(BaseModel):
+    description: str
+    expected_output: str = ""
+
+
+class AgentTeamRunIn(BaseModel):
+    members: list[TeamMemberBody] = Field(default_factory=list, min_length=1)
+    tasks: list[TeamTaskBody] = Field(default_factory=list, min_length=1)
+    process: str = "hierarchical"  # sequential | hierarchical
+
+
+@router.post("/team/run")
+async def run_agent_team(body: AgentTeamRunIn, session: AsyncSession = Depends(get_session)):
+    """用 PraisonAI AgentTeam 驱动多角色协作（圆桌/方案评审等）。"""
+    from app.services import agent_team_service
+    from dataclasses import asdict
+
+    members = [agent_team_service.TeamMemberIn(**m.model_dump()) for m in body.members]
+    tasks = [agent_team_service.TeamTaskIn(**t.model_dump()) for t in body.tasks]
+    out = await agent_team_service.run_team(session, members, tasks, process=body.process)
+    return success(asdict(out))

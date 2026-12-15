@@ -122,7 +122,15 @@
         <div v-for="(field, index) in formFields" :key="field.key" class="wf-form-field-row">
           <input :value="field.key" class="wf-form-key" readonly title="参数 key" />
           <input :value="field.label || ''" placeholder="显示名" @change="setFormField(index, 'label', $event.target.value)" />
+          <select
+            v-if="fieldOptions(field).length"
+            :value="String(field.default ?? '')"
+            @change="setFormField(index, 'default', $event.target.value)"
+          >
+            <option v-for="opt in fieldOptions(field)" :key="opt" :value="opt">{{ opt }}</option>
+          </select>
           <input
+            v-else
             :value="field.default ?? ''"
             :type="field.type === 'number' ? 'number' : 'text'"
             placeholder="默认值"
@@ -321,6 +329,14 @@ function setNodeMeta(key, value) {
 function setEnvAllowlist(value) {
   const names = String(value || '').split(',').map(s => s.trim()).filter(Boolean)
   setNodeMeta('env_allowlist', names)
+}
+function fieldOptions(field) {
+  const options = Array.isArray(field?.options) ? field.options.map(v => String(v)) : []
+  if (options.length) return options
+  if (field?.type === 'boolean' || ['true', 'false'].includes(String(field?.default))) {
+    return ['true', 'false']
+  }
+  return []
 }
 function setFormField(index, key, value) {
   if (!selectedNode.value?.meta?.form_fields?.[index]) return
@@ -838,7 +854,7 @@ watch(() => props.definition, async () => {
 .wf-props-form-fields summary { font-size: 10px; color: var(--muted); cursor: pointer; }
 .wf-form-hint { margin: 0; font-size: 9px; line-height: 1.4; color: var(--muted); }
 .wf-form-field-row { display: grid; grid-template-columns: 80px 1fr 1fr; gap: 4px; align-items: center; }
-.wf-form-field-row input { width: 100%; box-sizing: border-box; padding: 4px 5px; border: 1px solid var(--line); border-radius: 4px; font-size: 9px; font-family: var(--sans); color: var(--ink); background: var(--surface); }
+.wf-form-field-row input, .wf-form-field-row select { width: 100%; box-sizing: border-box; padding: 4px 5px; border: 1px solid var(--line); border-radius: 4px; font-size: 9px; font-family: var(--sans); color: var(--ink); background: var(--surface); }
 .wf-form-field-row .wf-form-key { color: var(--muted); background: var(--paper-2); }
 .wf-props-advanced { display: flex; flex-direction: column; gap: 8px; }
 .wf-props-advanced summary { font-size: 10px; color: var(--muted); cursor: pointer; }

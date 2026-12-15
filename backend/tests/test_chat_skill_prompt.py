@@ -1,0 +1,416 @@
+"""聊天自处理路径的技能注入测试。
+
+用户选中技能（body.skill）后，无论 agent 走 SDK 还是 CLI adapter，
+回答用户的 agent 都应在 prompt 里真正拿到 SKILL.md 规则正文。
+"""
+import json
+
+import pytest
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import async_sessionmaker
+
+from app.schemas.agent_catalog import AgentChatIn
+
+
+@pytest.fixture
+async def db_session(migrated_engine):
+    Session = async_sessionmaker(migrated_engine, expire_on_commit=False)
+    async with Session() as s:
+        await s.execute(text(
+            "DELETE FROM audit_log WHERE action='group_chat_turn' "
+            "AND target_type='group_chat'"
+        ))
+        await s.commit()
+        yield s
+
+
+def test_agent_chat_in_accepts_skill_field():
+    """schema 必须接收前端传来的 skill，不能被静默丢弃。"""
+    body = AgentChatIn(message="重写简历", skill="frontend-design")
+    assert body.skill == "frontend-design"
+
+
+async def _fake_catalog_prompt(session, agent_id):
+    return "", ""
+
+
+async def _fake_empty_list(session, agent_id):
+    return []
+
+
+@pytest.mark.asyncio
+async def test_chat_injects_skill_body_for_direct_answer(db_session, monkeypatch):
+    """agent 自己处理时，prompt 含技能正文（覆盖 CLI adapter 绕过的断点）。"""
+    from app.services import agent_chat_service, agent_adapter_service
+
+    captured: dict = {}
+
+    async def fake_run(prompt, mode, **kwargs):
+        captured["prompt"] = prompt
+        return "回答完毕", None, {"tool_calls": []}
+
+    monkeypatch.setattr(agent_chat_service.chat_agent, "run", fake_run)
+    monkeypatch.setattr(agent_chat_service, "agent_catalog_prompt", _fake_catalog_prompt)
+    monkeypatch.setattr(agent_chat_service, "agent_catalog_capabilities", _fake_empty_list)
+    monkeypatch.setattr(agent_chat_service, "agent_catalog_skills", _fake_empty_list)
+    # 强制走 CLI adapter 路径：即便 CLI 分支绕过 capability_prompt，
+    # 预先注入到 prompt 的技能正文依然生效。
+    async def fake_resolve(session, agent_id):
+        return "fake-cli", {}
+    monkeypatch.setattr(agent_adapter_service, "resolve", fake_resolve)
+
+    body = AgentChatIn(
+        message="介绍一下设计原则", skill="frontend-design",
+        mode="dry_run", group_id="skill-test",
+    )
+    out = await agent_chat_service.chat(
+        db_session, body, actor_ref="tester", request_id="skill-1"
+    )
+    assert out.reply == "回答完毕"
+    assert "frontend-design" in captured["prompt"]
+    assert "Design Thinking" in captured["prompt"]
+    assert "必须严格遵循" in captured["prompt"]
+
+
+@pytest.mark.asyncio
+async def test_chat_no_skill_no_injection(db_session, monkeypatch):
+    from app.services import agent_chat_service, agent_adapter_service
+
+    captured: dict = {}
+
+    async def fake_run(prompt, mode, **kwargs):
+        captured["prompt"] = prompt
+        return "回答完毕", None, {"tool_calls": []}
+
+    monkeypatch.setattr(agent_chat_service.chat_agent, "run", fake_run)
+    monkeypatch.setattr(agent_chat_service, "agent_catalog_prompt", _fake_catalog_prompt)
+    monkeypatch.setattr(agent_chat_service, "agent_catalog_capabilities", _fake_empty_list)
+    monkeypatch.setattr(agent_chat_service, "agent_catalog_skills", _fake_empty_list)
+
+    async def fake_resolve(session, agent_id):
+        return "", {}
+    monkeypatch.setattr(agent_adapter_service, "resolve", fake_resolve)
+
+    body = AgentChatIn(message="什么是微服务", mode="dry_run", group_id="skill-test-2")
+    await agent_chat_service.chat(
+        db_session, body, actor_ref="tester", request_id="skill-2"
+    )
+    assert "技能规则" not in captured["prompt"]
+
+
+@pytest.mark.asyncio
+async def test_chat_persists_tool_call_audit_details(db_session, monkeypatch):
+    """PraisonAI 内捕的工具调用应逐条落库，并保留参数摘要/耗时/错误状态。"""
+    from app.services import agent_chat_service, agent_adapter_service
+
+    async def fake_run(prompt, mode, **kwargs):
+        return "回答完毕", None, {
+            "tool_calls": [{
+                "id": "tc-praison-1",
+                "name": "web_search",
+                "arguments": {"query": "mission praisonai"},
+                "duration_ms": 12,
+                "ok": True,
+                "error": "",
+            }]
+        }
+
+    monkeypatch.setattr(agent_chat_service.chat_agent, "run", fake_run)
+    monkeypatch.setattr(agent_chat_service, "agent_catalog_prompt", _fake_catalog_prompt)
+    monkeypatch.setattr(agent_chat_service, "agent_catalog_capabilities", _fake_empty_list)
+    monkeypatch.setattr(agent_chat_service, "agent_catalog_skills", _fake_empty_list)
+
+    async def fake_resolve(session, agent_id):
+        return "", {}
+
+    monkeypatch.setattr(agent_adapter_service, "resolve", fake_resolve)
+
+    body = AgentChatIn(message="搜一下", mode="live", group_id="tool-audit")
+    await agent_chat_service.chat(
+        db_session, body, actor_ref="tester", request_id="tool-audit-1"
+    )
+
+    row = (await db_session.execute(text(
+        "SELECT after_json FROM audit_log "
+        "WHERE action='agent_tool_call' AND request_id='tool-audit-1' "
+        "ORDER BY id DESC LIMIT 1"
+    ))).scalar_one()
+    data = json.loads(row)
+    assert data["tool_name"] == "web_search"
+    assert data["invocation_id"] == "tc-praison-1"
+    assert data["arguments"]["query"] == "mission praisonai"
+    assert data["duration_ms"] == 12
+    assert data["status"] == "succeeded"
+
+
+@pytest.mark.asyncio
+async def test_chat_persists_process_logs(db_session, monkeypatch):
+    """PraisonAI Hooks 捕获的过程日志应落到 event_action_log。"""
+    from app.services import agent_chat_service, agent_adapter_service
+
+    async def fake_run(prompt, mode, **kwargs):
+        return "回答完毕", None, {
+            "process_logs": [
+                {"event": "after_llm", "model": "gpt-4o-mini", "tokens": 12},
+                {"event": "before_tool", "tool_name": "start_workflow"},
+            ]
+        }
+
+    monkeypatch.setattr(agent_chat_service.chat_agent, "run", fake_run)
+    monkeypatch.setattr(agent_chat_service, "agent_catalog_prompt", _fake_catalog_prompt)
+    monkeypatch.setattr(agent_chat_service, "agent_catalog_capabilities", _fake_empty_list)
+    monkeypatch.setattr(agent_chat_service, "agent_catalog_skills", _fake_empty_list)
+
+    async def fake_resolve(session, agent_id):
+        return "", {}
+
+    monkeypatch.setattr(agent_adapter_service, "resolve", fake_resolve)
+
+    body = AgentChatIn(message="处理任务", mode="live", group_id="process-log")
+    await agent_chat_service.chat(
+        db_session, body, actor_ref="tester", request_id="process-log-1"
+    )
+
+    rows = (await db_session.execute(text(
+        "SELECT after_json FROM audit_log "
+        "WHERE action='agent_process' AND request_id='process-log-1' ORDER BY id"
+    ))).scalars().all()
+    details = [json.loads(row) for row in rows]
+    assert [d["event"] for d in details] == ["after_llm", "before_tool"]
+    assert details[0]["model"] == "gpt-4o-mini"
+    assert details[1]["tool_name"] == "start_workflow"
+
+
+@pytest.mark.asyncio
+async def test_chat_overrides_sdk_workflow_route(db_session, monkeypatch):
+    """SDK 工具误报 code-delivery 时，服务端必须按内容路由到 default。"""
+    from app.services import (
+        agent_adapter_service, agent_chat_service, workflow_chat_service,
+    )
+
+    launched: dict = {}
+
+    async def fake_run(prompt, mode, **kwargs):
+        return "已提交后台工作流", None, {
+            "workflow_starts": [{
+                "workflow_id": "code-delivery",
+                "request": "根据附件简历把内容写入 resume.html",
+            }]
+        }
+
+    async def fake_resolve(session, agent_id):
+        return "", {}
+
+    async def fake_launch(session, *, workflow_id, request, **kwargs):
+        launched.update({"workflow_id": workflow_id, "request": request})
+        return {"run_id": "route-run-1"}
+
+    monkeypatch.setattr(agent_chat_service.chat_agent, "run", fake_run)
+    monkeypatch.setattr(agent_chat_service, "agent_catalog_prompt", _fake_catalog_prompt)
+    monkeypatch.setattr(agent_chat_service, "agent_catalog_capabilities", _fake_empty_list)
+    monkeypatch.setattr(agent_chat_service, "agent_catalog_skills", _fake_empty_list)
+    monkeypatch.setattr(agent_adapter_service, "resolve", fake_resolve)
+    monkeypatch.setattr(workflow_chat_service, "launch", fake_launch)
+
+    body = AgentChatIn(
+        message="根据附件简历把内容写入 resume.html",
+        mode="live", group_id="route-test",
+    )
+    await agent_chat_service.chat(
+        db_session, body, actor_ref="tester", request_id="route-1"
+    )
+
+    assert launched["workflow_id"] == "default"
+
+
+@pytest.mark.asyncio
+async def test_chat_passes_file_attachment_into_workflow(db_session, monkeypatch):
+    """前端上传的文件必须落盘并把路径注入 prompt 与工作流输入。"""
+    from app.services import (
+        agent_adapter_service, agent_chat_service, attachment_service,
+        workflow_chat_service,
+    )
+
+    captured: dict = {}
+
+    async def fake_run(prompt, mode, **kwargs):
+        captured["prompt"] = prompt
+        return "已提交", None, {
+            "workflow_starts": [{
+                "workflow_id": "default", "request": "根据附件写 resume.html"
+            }]
+        }
+
+    async def fake_resolve(session, agent_id):
+        return "", {}
+
+    def fake_save_file(data_url, filename=""):
+        captured["data_url"] = data_url
+        return "/workspace/.mission-attachments/cv.docx"
+
+    def fake_extract_text(path):
+        captured["extract_path"] = path
+        return "林海舟 数据仓库 实时数仓 数据治理"
+
+    async def fake_launch(session, *, workflow_id, request, attachments=None, **kwargs):
+        captured["attachments"] = attachments
+        return {"run_id": "attach-run-1"}
+
+    monkeypatch.setattr(agent_chat_service.chat_agent, "run", fake_run)
+    monkeypatch.setattr(agent_chat_service, "agent_catalog_prompt", _fake_catalog_prompt)
+    monkeypatch.setattr(agent_chat_service, "agent_catalog_capabilities", _fake_empty_list)
+    monkeypatch.setattr(agent_chat_service, "agent_catalog_skills", _fake_empty_list)
+    monkeypatch.setattr(agent_adapter_service, "resolve", fake_resolve)
+    monkeypatch.setattr(attachment_service, "save_file", fake_save_file)
+    monkeypatch.setattr(attachment_service, "extract_text", fake_extract_text)
+    monkeypatch.setattr(workflow_chat_service, "launch", fake_launch)
+
+    body = AgentChatIn(
+        message="根据附件写 resume.html",
+        mode="live", group_id="attach-test",
+        file={
+            "name": "简历.docx", "type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "size": 123, "url": "data:application/docx;base64,aGVsbG8=",
+        },
+    )
+    await agent_chat_service.chat(
+        db_session, body, actor_ref="tester", request_id="attach-1"
+    )
+
+    assert captured["data_url"] == "data:application/docx;base64,aGVsbG8="
+    assert "/workspace/.mission-attachments/cv.docx" in captured["prompt"]
+    assert "林海舟 数据仓库 实时数仓 数据治理" in captured["prompt"]
+    assert "禁止编造其它履历" in captured["prompt"]
+    assert captured["attachments"]["file"]["name"] == "简历.docx"
+    assert captured["attachments"]["file"]["text"] == "林海舟 数据仓库 实时数仓 数据治理"
+    assert captured["attachments"]["file"]["path"] == "/workspace/.mission-attachments/cv.docx"
+
+
+@pytest.mark.asyncio
+async def test_task_fallback_also_carries_attachment(db_session, monkeypatch):
+    """LLM 未发起 start_workflow 时，_task_fallback 兜底的启动意图也必须携带附件正文。
+
+    这是「word 内容写入简历没跑通」的根因回归：之前附件只在 SDK 工具分支合并，
+    兜底分支新建的 start 没有 attachments，导致执行节点拿不到简历正文，
+    Agent 只能凭空编造「林知远 / example.com」占位内容。
+    """
+    from app.services import (
+        agent_adapter_service, agent_chat_service, attachment_service,
+        workflow_chat_service,
+    )
+
+    captured: dict = {}
+
+    async def fake_run(prompt, mode, **kwargs):
+        # 模型没有调用工具，返回纯文本回复 → 走 _task_fallback。
+        return "我来帮你写", None, {"workflow_starts": []}
+
+    async def fake_resolve(session, agent_id):
+        return "", {}
+
+    def fake_save_file(data_url, filename=""):
+        return "/workspace/.mission-attachments/cv.docx"
+
+    def fake_extract_text(path):
+        return "林海舟 阿里集团 实时数仓 数据仓库"
+
+    async def fake_launch(session, *, workflow_id, request, attachments=None, **kwargs):
+        captured["attachments"] = attachments
+        return {"run_id": "fallback-run-1"}
+
+    monkeypatch.setattr(agent_chat_service.chat_agent, "run", fake_run)
+    monkeypatch.setattr(agent_chat_service, "agent_catalog_prompt", _fake_catalog_prompt)
+    monkeypatch.setattr(agent_chat_service, "agent_catalog_capabilities", _fake_empty_list)
+    monkeypatch.setattr(agent_chat_service, "agent_catalog_skills", _fake_empty_list)
+    monkeypatch.setattr(agent_adapter_service, "resolve", fake_resolve)
+    monkeypatch.setattr(attachment_service, "save_file", fake_save_file)
+    monkeypatch.setattr(attachment_service, "extract_text", fake_extract_text)
+    monkeypatch.setattr(workflow_chat_service, "launch", fake_launch)
+
+    body = AgentChatIn(
+        message="根据附件简历把内容写入 resume.html",
+        mode="live", group_id="attach-fallback-test",
+        file={
+            "name": "林海舟.docx", "type": "application/docx",
+            "size": 123, "url": "data:application/docx;base64,aGVsbG8=",
+        },
+    )
+    await agent_chat_service.chat(
+        db_session, body, actor_ref="tester", request_id="attach-fallback-1"
+    )
+
+    assert captured.get("attachments"), "兜底启动意图必须携带附件"
+    assert captured["attachments"]["file"]["text"] == "林海舟 阿里集团 实时数仓 数据仓库"
+    assert captured["attachments"]["file"]["name"] == "林海舟.docx"
+
+
+def test_extract_text_reads_docx_textboxes(tmp_path):
+    import zipfile
+
+    from app.services.attachment_service import extract_text
+
+    ns = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    paragraph = (
+        f'<w:p><w:r><w:txbxContent><w:p><w:r><w:t>林海舟</w:t></w:r></w:p>'
+        f'</w:txbxContent></w:r></w:p>'
+    )
+    xml = (
+        f'<w:document xmlns:w="{ns}"><w:body>'
+        f'{paragraph}{paragraph}'
+        f'</w:body></w:document>'
+    )
+    path = tmp_path / "textbox.docx"
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("word/document.xml", xml)
+
+    text = extract_text(str(path))
+    assert text.count("林海舟") == 1
+
+
+def test_extract_text_from_docx(tmp_path):
+    from docx import Document
+
+    from app.services.attachment_service import extract_text
+
+    doc = Document()
+    doc.add_paragraph("林海舟")
+    doc.add_heading("自我评价")
+    doc.add_paragraph("多年数据仓库与实时数仓经验")
+    table = doc.add_table(rows=1, cols=2)
+    table.cell(0, 0).text = "杭州海康威视"
+    table.cell(0, 1).text = "数字化部"
+    path = tmp_path / "cv.docx"
+    doc.save(path)
+
+    extracted = extract_text(str(path))
+    assert "林海舟" in extracted
+    assert "数据仓库" in extracted
+    assert "杭州海康威视" in extracted
+    assert "数字化部" in extracted
+
+
+def test_plain_chat_prompt_forbids_parroting_user_message():
+    """普通聊天 prompt 必须明确禁止复述/改写用户消息与注入的附件说明。
+
+    否则 LLM 会把「我需要…技能…把…写入…写完告诉我」当作回复，
+    在历史重载后表现为用户消息被改写。
+    """
+    from agent.runtime.chat_agent import build_plain_chat_prompt
+
+    prompt = build_plain_chat_prompt(
+        "根据附件简历，利用 frontend-design 技能把内容写入 resume.html",
+        model_name="glm-4",
+    )
+    assert "严禁复述" in prompt or "不要复述" in prompt
+    assert "附件" in prompt
+    assert "作答依据" in prompt
+    # 用户消息本身仍在，作为作答依据注入。
+    assert "frontend-design" in prompt
+
+
+def test_mission_instructions_forbid_restating_request():
+    """MissionAgent 指令必须禁止以「我需要…调用…技能…」措辞复述用户请求。"""
+    from agent.production_factory import _MISSION_INSTRUCTIONS
+
+    assert "不复述用户请求" in _MISSION_INSTRUCTIONS
+    assert "我需要" in _MISSION_INSTRUCTIONS

@@ -230,17 +230,23 @@ async def test_repeated_background_node_rerun_enqueues_each_time(app_client):
 def test_builtin_workflows_registered_from_app_workflows():
     from app.api.v1.workflow import _BUILTIN
     from app.workflows import (
-        CODE_DELIVERY_ID, DEFAULT_ID, PICTURE_BOOK_ID, STOCK_INVESTMENT_ID,
-        WECHAT_ARTICLE_ID,
+        CODE_DELIVERY_ID, DEFAULT_ID, DEFAULT_TASK_ID, PICTURE_BOOK_ID,
+        STOCK_INVESTMENT_ID, WECHAT_ARTICLE_ID,
     )
 
     assert set(_BUILTIN) == {
-        DEFAULT_ID, STOCK_INVESTMENT_ID, CODE_DELIVERY_ID, PICTURE_BOOK_ID,
-        WECHAT_ARTICLE_ID,
+        DEFAULT_ID, DEFAULT_TASK_ID, STOCK_INVESTMENT_ID, CODE_DELIVERY_ID,
+        PICTURE_BOOK_ID, WECHAT_ARTICLE_ID,
     }
-    for factory in _BUILTIN.values():
+    for workflow_id, factory in _BUILTIN.items():
         definition = factory()
-        assert definition.nodes and definition.version == 1
+        assert definition.nodes
+        # default v3 / wechat-article v2 已升级到 AgentFlow；其余内置保持 v1。
+        expected_version = {
+            DEFAULT_TASK_ID: 3,
+            WECHAT_ARTICLE_ID: 2,
+        }.get(workflow_id, 1)
+        assert definition.version == expected_version
 
 
 @pytest.mark.asyncio

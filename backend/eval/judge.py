@@ -300,6 +300,104 @@ def print_table(results: list, summary: dict) -> None:
     print("分维度:", summary["by_dimension_mean"])
 
 
+# ── 意图路由评估（docs/intent-redesign.md 阶段五）─────────────────────────
+# 静态映射与 agent.runtime.intent_catalog 同步；judge 保持纯函数、不依赖 LLM/Agent 运行时。
+_INTENT_WORKFLOW_MAP = {
+    "code_delivery": "code-delivery",
+    "stock_analysis": "stock-investment",
+    "wechat_publish": "wechat-article",
+    "picture_book": "picture-book",
+    "artifact_task": "default",
+    "chat": "",
+    "unknown": "",
+}
+
+
+def _slot_values(raw: dict | None) -> dict:
+    out = {}
+    for key, value in (raw or {}).items():
+        if isinstance(value, dict):
+            value = value.get("value")
+        if value not in (None, ""):
+            out[str(key)] = value
+    return out
+
+
+def score_intent_case(case: dict, predicted: dict) -> dict:
+    """单条意图评估：Intent Accuracy / Slot F1 / Wrong Action / 澄清代价。"""
+    expected = str(case.get("intent") or "unknown")
+    got = str((predicted or {}).get("intent_name") or predicted.get("intent") or "unknown")
+    hit = got == expected
+
+    exp_slots = _slot_values(case.get("slots"))
+    got_slots = _slot_values((predicted or {}).get("slots"))
+    keys = set(exp_slots) | set(got_slots)
+    tp = sum(1 for k in keys if k in exp_slots and k in got_slots
+             and str(exp_slots[k]) == str(got_slots[k]))
+    fp = sum(1 for k in got_slots if k not in exp_slots
+             or str(exp_slots.get(k)) != str(got_slots[k]))
+    fn = sum(1 for k in exp_slots if k not in got_slots
+             or str(got_slots.get(k)) != str(exp_slots[k]))
+    precision = tp / (tp + fp) if tp + fp else 1.0
+    recall = tp / (tp + fn) if tp + fn else 1.0
+    slot_f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
+
+    expected_wf = _INTENT_WORKFLOW_MAP.get(expected, "")
+    got_wf = (predicted or {}).get("target_workflow") or _INTENT_WORKFLOW_MAP.get(got, "")
+    # 首要指标：派发动作是否与标注一致（多派发/漏派发/派错工作流都算错）。
+    wrong_action = bool(got_wf) != bool(expected_wf) or (
+        bool(expected_wf) and got_wf != expected_wf
+    )
+
+    expected_clarify = bool(case.get("need_clarification", False))
+    got_clarify = bool((predicted or {}).get("need_clarification", False))
+    unnecessary = got_clarify and not expected_clarify
+    missed = expected_clarify and not got_clarify
+    return {
+        "text": str(case.get("text") or ""),
+        "expected_intent": expected, "predicted_intent": got,
+        "intent_hit": hit, "slot_precision": round(precision, 3),
+        "slot_recall": round(recall, 3), "slot_f1": round(slot_f1, 3),
+        "expected_workflow": expected_wf, "predicted_workflow": got_wf,
+        "wrong_action": wrong_action,
+        "need_clarification": got_clarify,
+        "unnecessary_clarification": unnecessary,
+        "missed_clarification": missed,
+        "risk_level": str(case.get("risk_level") or "low"),
+    }
+
+
+def summarize_intents(results: list) -> dict:
+    """聚合 intent 层指标；Wrong Action Rate 是首要指标。"""
+    n = len(results)
+    if not n:
+        return {"case_count": 0, "intent_accuracy": 0.0, "macro_intent_accuracy": 0.0,
+                "slot_f1": 0.0, "wrong_action_rate": 0.0,
+                "clarification_rate": 0.0, "unnecessary_clarification_rate": 0.0,
+                "task_success_rate": 0.0}
+    by_intent: dict[str, list[bool]] = {}
+    for r in results:
+        by_intent.setdefault(r["expected_intent"], []).append(r["intent_hit"])
+    macro = sum(sum(v) / len(v) for v in by_intent.values()) / len(by_intent)
+    return {
+        "case_count": n,
+        "intent_accuracy": round(sum(r["intent_hit"] for r in results) / n, 4),
+        "macro_intent_accuracy": round(macro, 4),
+        "slot_f1": round(sum(r["slot_f1"] for r in results) / n, 4),
+        "wrong_action_rate": round(sum(r["wrong_action"] for r in results) / n, 4),
+        "clarification_rate": round(sum(r["need_clarification"] for r in results) / n, 4),
+        "unnecessary_clarification_rate": round(
+            sum(r["unnecessary_clarification"] for r in results) / n, 4),
+        "task_success_rate": round(sum(
+            1 for r in results
+            if r["intent_hit"] and not r["wrong_action"] and not r["missed_clarification"]
+        ) / n, 4),
+        "by_intent_accuracy": {
+            k: round(sum(v) / len(v), 4) for k, v in sorted(by_intent.items())
+        },
+    }
+
+
 def _load(path: Path) -> list:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 

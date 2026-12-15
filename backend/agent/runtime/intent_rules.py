@@ -1,0 +1,124 @@
+"""意图规则层：从 agent_chat_service 下沉的确定性纯函数（行为保持不变）。
+
+这些规则是高确定性场景的最后防线：代码交付、股票、公众号、绘本关键词，以及
+「明确任务动词 + 产物名词」的通用产物任务。`intent_router` 的规则层复用它们，
+`agent_chat_service` 继续 import 同名函数，回归测试不改。
+"""
+from __future__ import annotations
+
+import re
+
+# 服务端兜底：CLI agent 不输出 WORKFLOW_TASK 标记时，从用户消息保守识别任务型请求。
+# 只在「明确任务动词 + 产物名词」同时出现时触发，避免误伤咨询/讨论类对话。
+_TASK_VERB_RE = re.compile(
+    r"(写|编写|生成|创建|实现|开发|重写|重构|修改|做一个|做个|搭建|发布|部署|修复|改造"
+    r"|合并|合代码|上线|发版|交付)"
+)
+_TASK_NOUN_RE = re.compile(
+    r"(脚本|代码|文件|页面|网页|网站|程序|功能|接口|报告|文档|工具|组件|应用|系统|\.py|\.html|\.js|\.ts|\.md)"
+)
+_CONSULT_RE = re.compile(r"(什么是|为什么|解释一下|讲讲|聊聊|区别是|原理是|介绍一下)")
+
+_DELIVERY_RE = re.compile(r"(合并|合代码|merge|上线|发版|部署|deploy|发\s*PR|发布到线上|灰度)")
+_STOCK_RE = re.compile(
+    r"(股票|股价|A股|港股|美股|买入|卖出|投资|行情|K线|基金|仓位|股吧|"
+    r"洋河|茅台|宁德|比亚迪)"
+)
+_WECHAT_RE = re.compile(r"(公众号|微信文章|微信公号|wechat|草稿箱|头条)")
+_PICTURE_RE = re.compile(r"(绘本|图画书|picture[\s-]?book)", re.IGNORECASE)
+# 规则层新增信号（不动历史 _is_task_request / _pick_workflow_id 的行为）：
+# 1) 纯 6 位代码 + 交易语境；2) 任务动词 + 任意白名单扩展名文件。
+_STOCK_CONTEXT_RE = re.compile(r"(买|卖|股|行情|投资|分析|涨|跌|基金)")
+_FILE_TASK_RE = re.compile(
+    r"[A-Za-z0-9_.-]+\.(?:html?|css|jsx?|tsx?|vue|py|md|json|ya?ml|txt|sh|sql|csv|xml|svg)"
+    r"(?![A-Za-z0-9_-])", re.IGNORECASE,
+)
+
+_TASK_ACK = (
+    "收到，这是一项需要产出交付物的任务，我已提交后台工作流处理；"
+    "执行完成后会把结论和产物回推到群里。"
+)
+
+
+def _pick_workflow_id(request: str, declared: str = "") -> str:
+    """服务端决定任务型请求用哪个工作流，agent 的选择只作为弱信号。
+
+    只有明确涉及代码仓库合并/上线/发版的才走 code-delivery（含人工 gate）；
+    股票分析与公众号/头条内容分别走专用工作流；其余写脚本/生成页面/报告
+    一律走 default（AgentFlow 意图→执行→落盘→反馈，自动闭环）。
+    """
+    text = str(request or "")
+    chosen = str(declared or "").strip()
+    if _DELIVERY_RE.search(text):
+        return "code-delivery"
+    if _STOCK_RE.search(text) or chosen == "stock-investment":
+        return "stock-investment"
+    if _WECHAT_RE.search(text) or chosen == "wechat-article":
+        return "wechat-article"
+    return "default"
+
+
+def _is_task_request(message: str) -> bool:
+    """保守判断用户消息是否为「需要产出可交付产物」的任务型请求。"""
+    text = str(message or "")
+    if not text:
+        return False
+    # 纯咨询优先排除（除非同时含明确任务动词）
+    if _CONSULT_RE.search(text) and not _TASK_VERB_RE.search(text):
+        return False
+    return bool(_TASK_VERB_RE.search(text) and _TASK_NOUN_RE.search(text))
+
+
+def _task_fallback(message: str, starts: list[dict]) -> tuple[list[dict], str]:
+    """无任何工作流启动意图时，为明确任务型请求补一个启动意图并给出确认回复。
+
+    对 SDK 主对话与 CLI agent 一视同仁：两者都可能直接在聊天里吐出完整产物而
+    不走闭环。返回 (starts, ack)，未命中时 ack 为空串且不改动 starts。
+    """
+    if starts or not _is_task_request(message):
+        return starts, ""
+    return ([{
+        "workflow_id": _pick_workflow_id(message),
+        "request": str(message)[:2000],
+        "group_id": "",
+    }], _TASK_ACK)
+
+
+def _extract_symbol_fallback(text: str) -> str:
+    """从 Agent 回复里提取 6 位 A 股代码，补工具漏填的 symbol。"""
+    m = re.search(r"\b(\d{6})\b", str(text or ""))
+    return m.group(1) if m else ""
+
+
+def match_workflow(request: str, declared: str = "") -> tuple[str, float, str]:
+    """规则层的统一工作流匹配。
+
+    与 `_pick_workflow_id` 的区别：后者对任何消息都返回 "default"（历史兜底语义），
+    本函数只在有明确信号时返回工作流 id，否则返回空串，避免把闲聊误派发。
+    """
+    text = str(request or "")
+    chosen = str(declared or "").strip()
+    if _DELIVERY_RE.search(text):
+        return "code-delivery", 0.95, "代码交付关键词"
+    pure_code = re.search(r"\b\d{6}\b", text)
+    if (_STOCK_RE.search(text) or chosen == "stock-investment"
+            or (pure_code and _STOCK_CONTEXT_RE.search(text))):
+        return "stock-investment", 0.9, "股票投资关键词/声明"
+    if _WECHAT_RE.search(text) or chosen == "wechat-article":
+        return "wechat-article", 0.9, "公众号/头条关键词"
+    if _PICTURE_RE.search(text):
+        return "picture-book", 0.9, "绘本关键词"
+    if _is_task_request(text) or (_TASK_VERB_RE.search(text) and _FILE_TASK_RE.search(text)):
+        return "default", 0.85, "明确任务动词+产物名词"
+    return "", 0.0, "无确定性信号"
+
+
+def intent_name_for_workflow(workflow_id: str) -> str:
+    """工作流 id → 规则层意图名（目录未命中时回落到 chat）。"""
+    return {
+        "code-delivery": "code_delivery",
+        "stock-investment": "stock_analysis",
+        "wechat-article": "wechat_publish",
+        "picture-book": "picture_book",
+        "default": "artifact_task",
+    }.get(str(workflow_id or "").strip(), "chat")

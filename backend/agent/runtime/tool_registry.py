@@ -61,6 +61,13 @@ MANIFESTS: dict[str, CapabilityManifest] = {
             permissions=["network_write"], enabled=True,
             executor_binding="agent.tools.wechat_publisher.publish_wechat_oa",
             timeout_s=600, retry=0,
+            risk_level="high", approval_required=True,
+        ),
+        CapabilityManifest(
+            name="frontend-design", kind="skill", version="1.0",
+            description="创建高设计质量的前端页面/组件，遵循独特字体、配色与动效等设计原则",
+            permissions=[], enabled=True,
+            executor_binding="prompt_only", timeout_s=1, retry=0,
         ),
     ]
 }
@@ -85,11 +92,13 @@ def _parse_frontmatter(text: str) -> dict[str, str]:
     return out
 
 
-def scan_skill_directory(*, enabled: bool = False) -> list[CapabilityManifest]:
+def scan_skill_directory(*, enabled: bool | None = None) -> list[CapabilityManifest]:
     """扫描 agent/skills/*/SKILL.md，生成受控登记的 skill manifest。
 
-    默认 enabled=False：目录里有 SKILL.md 只是"可登记"，仍需显式启用才能被 agent 引用，
-    保持 Mission 的受控技能基线（不做开放市场）。
+    enabled 取值优先级：显式参数 > SKILL.md frontmatter `enabled` > 默认 True。
+    把 SKILL.md 放进 skills 目录即表示要使用它，故默认启用；如需停用可在
+    frontmatter 写 `enabled: false`。这样「面板可见」「保存校验」「prompt 注入」
+    三处对同一个 skill 的 enabled 判断一致，避免勾选了却不可用/不注入。
     """
     if not _SKILLS_DIR.is_dir():
         return []
@@ -107,16 +116,21 @@ def scan_skill_directory(*, enabled: bool = False) -> list[CapabilityManifest]:
         name = fm.get("name") or d.name
         if name in MANIFESTS:  # 已由内置常量登记（如 grill-me），不重复
             continue
+        if enabled is not None:
+            is_enabled = enabled
+        else:
+            raw_enabled = str(fm.get("enabled", "true")).strip().lower()
+            is_enabled = raw_enabled not in ("false", "0", "no", "off")
         found.append(CapabilityManifest(
             name=name, kind="skill", version=fm.get("version", "0.1"),
             description=(fm.get("description") or f"目录技能 {name}")[:200],
-            permissions=[], enabled=enabled,
+            permissions=[], enabled=is_enabled,
             executor_binding="prompt_only", timeout_s=1, retry=0,
         ))
     return found
 
 
-def register_discovered_skills(*, enabled: bool = False) -> list[str]:
+def register_discovered_skills(*, enabled: bool | None = None) -> list[str]:
     """把扫描到的技能登记进 MANIFESTS，返回本次新增的名称。"""
     added = []
     for m in scan_skill_directory(enabled=enabled):
@@ -165,6 +179,26 @@ def validate_declared(tools: list[str], skills: list[str]) -> list[str]:
     return errors
 
 
+def _prompt_only_skill_body(name: str) -> str:
+    """读取 prompt_only 技能的 SKILL.md 正文（剥 frontmatter），供 prompt 注入。
+
+    grill-me 走专门的 load_grill_me_skill()；这里服务 frontend-design 这类
+    纯提示词技能，让 agent 真正拿到设计规则而非只有一句 description。
+    """
+    skill_file = _SKILLS_DIR / str(name or "").strip() / "SKILL.md"
+    if not skill_file.is_file():
+        return ""
+    try:
+        text = skill_file.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    if text.startswith("---"):
+        parts = text.split("---", 2)
+        if len(parts) >= 3:
+            text = parts[2]
+    return text.strip()
+
+
 def capability_prompt(tools: list[str], skills: list[str]) -> str:
     parts: list[str] = []
     for kind, names in (("tool", tools or []), ("skill", skills or [])):
@@ -175,7 +209,65 @@ def capability_prompt(tools: list[str], skills: list[str]) -> str:
         parts.append(f"【已配置{kind.upper()}】" + "；".join(
             f"{m.name}@{m.version}：{m.description}" for m in enabled
         ))
+        if kind == "skill":
+            for m in enabled:
+                # 纯提示词技能注入完整规则，使 agent 真按技能执行。
+                # grill-me 另有专用全文加载，避免重复注入。
+                if m.executor_binding == "prompt_only" and m.name != "grill-me":
+                    body = _prompt_only_skill_body(m.name)
+                    if body:
+                        parts.append(f"\n【技能规则：{m.name}（请严格遵循）】\n{body}\n")
     return "\n".join(parts)
+
+
+def detect_requested_skills(text: str) -> list[str]:
+    """从用户消息里确定性识别「明确要求使用的技能」，返回已启用的技能名列表。
+
+    只认 manifest 里已启用的技能，且必须在文本中完整出现技能名（大小写不敏感），
+    避免把普通词或模型臆造的技能名当成技能意图。覆盖三种常见表达：
+      - 利用技能/frontend-design、使用 skill frontend-design
+      - 用 frontend-design 技能、frontend-design 技能
+      - /frontend-design（slash 形式，前端常把命令原文留在消息里）
+
+    这是意图识别的结构化产物：下游据此把 SKILL.md 正文真正注入执行节点 prompt，
+    而不是靠模型在自由文本里"读懂"技能意图后自行发挥。
+    """
+    body = str(text or "")
+    if not body:
+        return []
+    lowered = body.lower()
+    found: list[str] = []
+    for m in iter_manifests("skill"):
+        if not m.enabled:
+            continue
+        name = m.name
+        if name.lower() in lowered:
+            found.append(name)
+    return found
+
+
+def prompt_only_skill_prompt(skills: list[str]) -> str:
+    """生成「指定技能规则」提示块：只包含 prompt_only 技能，注入完整 SKILL.md 正文。
+
+    工作流 agent 节点用它把用户当轮指定的技能真正变成 prompt 规则。有外部副作用
+    的技能（如 wechat-publisher）会被排除，避免仅凭文本注入就诱导模型宣称执行副作用。
+    """
+    names: list[str] = []
+    for raw in (skills or []):
+        name = str(raw or "").strip()
+        m = get_manifest(name, "skill")
+        if m and m.enabled and m.executor_binding == "prompt_only" and name not in names:
+            names.append(name)
+    if not names:
+        return ""
+    blocks: list[str] = []
+    for name in names:
+        body = _prompt_only_skill_body(name)
+        if body:
+            blocks.append(f"【技能规则：{name}（用户明确要求，必须严格遵循）】\n{body}")
+    if not blocks:
+        return ""
+    return "\n\n".join(blocks)
 
 
 async def invoke_tool(

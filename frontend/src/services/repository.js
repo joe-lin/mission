@@ -131,9 +131,13 @@ export const MissionRepository = {
   continueWorkflowRun: (id, runId) => post(`/workflows/${encodeURIComponent(id)}/runs/${encodeURIComponent(runId)}/continue`, {}),
   cancelWorkflowRun: (id, runId) => post(`/workflows/${encodeURIComponent(id)}/runs/${encodeURIComponent(runId)}/cancel`, {}),
   rerunWorkflowNode: (id, runId, nodeId, body = {}) => post(`/workflows/${encodeURIComponent(id)}/runs/${encodeURIComponent(runId)}/nodes/${encodeURIComponent(nodeId)}/rerun`, body),
-  decideWorkflowGate: (id, runId, nodeId, decision) => post(
+  decideWorkflowGate: (id, runId, nodeId, decision, reason = '', scope = 'once') => post(
     `/workflows/${encodeURIComponent(id)}/runs/${encodeURIComponent(runId)}/decision`,
-    { run_id: runId, node_id: nodeId, decision },
+    { run_id: runId, node_id: nodeId, decision, reason, scope },
+  ),
+  decideToolApproval: (approvalId, decision, reason = '', scope = 'once') => post(
+    `/approvals/${encodeURIComponent(approvalId)}/decision`,
+    { decision, reason, scope },
   ),
 
   // 定时器

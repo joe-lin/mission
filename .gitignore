@@ -13,6 +13,7 @@ sql/
 .vscode/
 output/
 .mission/
+.mission-attachments/
 # PRD/设计/架构/评审基线已由 frontend/docs/ 迁至仓库根 docs/（2026-11-16），
 # 属必须入库的基线文档，不再忽略。
 # backend/docs/ 由 backend/.gitignore 单独继续忽略（含业务草稿，不入库）。
