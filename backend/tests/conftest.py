@@ -11,6 +11,19 @@ os.environ["MISSION_DB_URL"] = ""
 os.environ["DB_URL"] = ""
 os.environ["DB_DRIVER"] = "sqlite"
 os.environ["ALEMBIC_DB_URL"] = ""
+# CI 无 backend/.env：LLM / Embedding 客户端在 import 期就要校验 api_key 非空。
+# 测试全程 dry_run，绝不发起外部请求；注入占位 key 让工厂模块可以安全导入。
+for _key in ("EMBEDDING_API_KEY", "CHAT_API_KEY", "PRAISON_API_KEY"):
+    os.environ[_key] = "test-placeholder"
+for _key, _value in (
+    ("EMBEDDING_MODEL", "text-embedding-3-small"),
+    ("CHAT_MODEL", "gpt-4o-mini"),
+    ("PRAISON_CHAT_MODEL", "gpt-4o-mini"),
+    ("EMBEDDING_BASE_URL", "http://127.0.0.1:1"),
+    ("CHAT_BASE_URL", "http://127.0.0.1:1"),
+    ("PRAISON_BASE_URL", "http://127.0.0.1:1"),
+):
+    os.environ.setdefault(_key, _value)
 
 import asyncio  # noqa: E402
 import pytest  # noqa: E402
