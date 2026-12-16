@@ -202,9 +202,7 @@ jobs:
           username: ${{ secrets.SSH_USER }}
           port: ${{ secrets.SSH_PORT }}
           key: ${{ secrets.SSH_PRIVATE_KEY }}
-          source: |
-            deploy.sh
-            frontend-dist-*.tar.gz
+          source: "deploy.sh,frontend-dist-*.tar.gz"
           target: /home/ubuntu/mission
 
       - name: Deploy over SSH
