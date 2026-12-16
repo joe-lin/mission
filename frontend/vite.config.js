@@ -35,7 +35,7 @@ export default defineConfig({
   ],
   server: {
     port: 5173,
-    // v2 后端（FastAPI）挂 /api/v1；dev 期把 /api 反代到后端 8000，不加 rewrite（保留 /api 前缀）。
+    // v2 后端（FastAPI）挂 /api/v1；dev 期把 /api 反代到后端 8003，不加 rewrite（保留 /api 前缀）。
     proxy: {
       '/api': {
         // Node 18+ 可能把 localhost 先解析为 ::1，而后端只监听 0.0.0.0(IPv4)，

@@ -59,16 +59,30 @@ async def test_callback_awaits_access_token(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_me_without_cookie_is_unauthenticated():
+async def test_me_without_cookie_is_unauthenticated(monkeypatch):
+    monkeypatch.setattr(auth_module, "AUTH_ENABLED", False)
+
     class _Request:
         cookies = {}
 
     result = await auth_module.me(_Request())
     assert result == {
         "code": 0,
-        "data": {"authenticated": False, "user": None},
+        "data": {"authenticated": False, "user": None, "auth_enabled": False},
         "message": "ok",
     }
+
+
+@pytest.mark.asyncio
+async def test_me_reports_auth_enabled(monkeypatch):
+    monkeypatch.setattr(auth_module, "AUTH_ENABLED", True)
+
+    class _Request:
+        cookies = {}
+
+    result = await auth_module.me(_Request())
+    assert result["data"]["auth_enabled"] is True
+    assert result["data"]["authenticated"] is False
 
 
 @pytest.mark.asyncio

@@ -26,14 +26,7 @@ const views = {
 const currentView = computed(() => views[store.topView] || EventInboxView)
 const currentProps = computed(() => ['teams', 'skills', 'tools'].includes(store.topView) ? { mode: store.topView } : {})
 
-onMounted(() => {
-  store.loadAuthUser()
-  store.fetchEvents()
-  store.fetchRules()
-  store.loadCatalogs()
-  store.loadAgentAdapters()
-  store.loadWorkflows()
-})
+onMounted(() => store.bootstrap())
 </script>
 
 <template>

@@ -27,7 +27,7 @@ export const useMissionStore = defineStore('mission', {
     workflowDeepLink: null,
     toast: null,
     // ===== Logto 登录态（BFF Cookie 会话）=====
-    authUser: null, authReady: false,
+    authUser: null, authReady: false, authRequired: false,
     // ===== 议题兼容（新架构用 event_id 替代）=====
     missionId: 0,
     topic: '',
@@ -71,11 +71,23 @@ export const useMissionStore = defineStore('mission', {
       try {
         const me = await MissionRepository.authMe()
         this.authUser = me?.authenticated ? me.user : null
+        this.authRequired = me?.auth_enabled !== false
       } catch {
         this.authUser = null
       } finally {
         this.authReady = true
       }
+    },
+    async bootstrap() {
+      await this.loadAuthUser()
+      if (this.authRequired && !this.authUser) return
+      await Promise.allSettled([
+        this.fetchEvents(),
+        this.fetchRules(),
+        this.loadCatalogs(),
+        this.loadAgentAdapters(),
+        this.loadWorkflows(),
+      ])
     },
     showToast(message, kind = 'info') {
       const id = uid()
@@ -93,6 +105,7 @@ export const useMissionStore = defineStore('mission', {
     },
     setTopView(view) {
       this.topView = view
+      if (this.authRequired && !this.authUser) return
       if (view === 'event-inbox') this.fetchEvents()
       if (view === 'connectors') this.loadConnectors()
     },
@@ -748,13 +761,15 @@ export const useMissionStore = defineStore('mission', {
       try { this.workflowRuns = await MissionRepository.listWorkflowRuns(id, version) }
       catch (e) { this.workflowError = e.message }
     },
-    async loadWorkflowRun(workflowId, runId) {
+    async loadWorkflowRun(workflowId, runId, { silent = false } = {}) {
       try {
         this.workflowRun = await MissionRepository.getWorkflowRun(workflowId, runId)
         this.workflowEvents = this.workflowRun?.events || []
         return this.workflowRun
       } catch (e) {
-        this.workflowError = e.message
+        // silent：自动选中历史 run / SSE 补拉等后台加载失败不污染页面级错误位，
+        // 避免「资源不存在」残留在顶部（DAG 本身已正常显示）。
+        if (!silent) this.workflowError = e.message
         return null
       }
     },

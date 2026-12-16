@@ -89,6 +89,26 @@ jobs:
           npm ci
           npm run test
 
+      # 同域部署：API_BASE 固定 /api/v1，VITE_API_BASE 是构建期变量
+      - name: Frontend build
+        working-directory: frontend
+        env:
+          VITE_API_BASE: /api/v1
+        run: npm run build
+
+      - name: Package frontend dist
+        if: github.event_name != 'pull_request'
+        working-directory: frontend
+        run: tar -czf "frontend-dist-${GITHUB_SHA}.tar.gz" -C dist .
+
+      - name: Upload frontend artifact
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/frontend-dist-*.tar.gz
+          retention-days: 1
+
       # Install the cosign tool except on PR
       # https://github.com/sigstore/cosign-installer
       - name: Install cosign
@@ -169,11 +189,29 @@ jobs:
       name: production
       url: https://www.datastory.chat
     steps:
+      - name: Download frontend artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend-dist
+
+      - name: Upload frontend dist over SSH
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.SSH_HOST }}
+          username: ${{ secrets.SSH_USER }}
+          port: ${{ secrets.SSH_PORT }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          source: frontend-dist/frontend-dist-*.tar.gz
+          target: /home/ubuntu/mission
+
       - name: Deploy over SSH
         uses: appleboy/ssh-action@v1
-        env:                                  # ← 新增，与 with 同级
+        env:
           GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
           GHCR_USER: ${{ secrets.GHCR_USER }}
+          FRONTEND_VERSION: ${{ github.sha }}
+          FRONTEND_REQUIRED: '1'
         with:
           host: ${{ secrets.SSH_HOST }}
           username: ${{ secrets.SSH_USER }}
@@ -182,7 +220,7 @@ jobs:
           # known_hosts: ${{ secrets.SSH_KNOWN_HOSTS }}
           # 多阶段构建后镜像层 ID 全变，生产端首次需全量拉取；留足超时，且失效层一次预热后转增量
           command_timeout: 60m
-          envs: GHCR_TOKEN,GHCR_USER
+          envs: GHCR_TOKEN,GHCR_USER,FRONTEND_VERSION,FRONTEND_REQUIRED
           script: bash /home/ubuntu/mission/deploy.sh
 
 

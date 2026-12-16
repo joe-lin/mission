@@ -15,7 +15,7 @@ from app.core.auth_session import (
 )
 from app.core.responses import success
 from settings import (
-    LOGTO_APP_ID, LOGTO_APP_SECRET, LOGTO_BASE_URL, LOGTO_ENDPOINT,
+    AUTH_ENABLED, LOGTO_APP_ID, LOGTO_APP_SECRET, LOGTO_BASE_URL, LOGTO_ENDPOINT,
     LOGTO_POST_LOGOUT_REDIRECT_URI, LOGTO_RESOURCE_INDICATOR,
 )
 
@@ -149,4 +149,5 @@ async def me(request: Request):
     return success({
         "authenticated": bool(user),
         "user": user,
+        "auth_enabled": AUTH_ENABLED,
     })

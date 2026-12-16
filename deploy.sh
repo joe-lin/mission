@@ -56,3 +56,32 @@ echo "==> 验证 codebuddy 可用性"
 # 用 compose exec -T（非 TTY）：CI 经 SSH 调用无交互终端，不能用 -it。
 docker compose --env-file .env exec -T mission sh -c \
   "which node && node --version && which codebuddy && cd /app/backend && python -c 'from agent.adapters.registry import check; r=check(\"codebuddy-json\"); print(\"adapter_check=\", r); assert r is None'"
+
+echo "==> 部署前端静态资源"
+FRONTEND_VERSION="${FRONTEND_VERSION:-unknown}"
+FRONTEND_ROOT="${FRONTEND_ROOT:-/home/ubuntu/mission/frontend}"
+FRONTEND_ARCHIVE="${FRONTEND_ARCHIVE:-/home/ubuntu/mission/frontend-dist-${FRONTEND_VERSION}.tar.gz}"
+
+if [[ ! -f "$FRONTEND_ARCHIVE" ]]; then
+  if [[ "${FRONTEND_REQUIRED:-0}" == "1" ]]; then
+    echo "未找到前端产物: $FRONTEND_ARCHIVE" >&2
+    exit 1
+  fi
+  echo "未找到前端产物，跳过前端部署（手动模式）"
+else
+  mkdir -p "$FRONTEND_ROOT"
+  stage="$(mktemp -d "${FRONTEND_ROOT}/.dist.XXXXXX")"
+  trap 'rm -rf "$stage"' EXIT
+  tar -xzf "$FRONTEND_ARCHIVE" -C "$stage"
+  [[ -f "$stage/index.html" ]] || { echo "前端产物缺少 index.html: $FRONTEND_ARCHIVE" >&2; exit 1; }
+
+  rm -rf "${FRONTEND_ROOT}/dist.old"
+  if [[ -d "${FRONTEND_ROOT}/dist" ]]; then
+    mv "${FRONTEND_ROOT}/dist" "${FRONTEND_ROOT}/dist.old"
+  fi
+  mv "$stage" "${FRONTEND_ROOT}/dist"
+  rm -rf "${FRONTEND_ROOT}/dist.old"
+  trap - EXIT
+  rm -f "$FRONTEND_ARCHIVE"
+  echo "前端已部署: ${FRONTEND_ROOT}/dist (${FRONTEND_VERSION})"
+fi

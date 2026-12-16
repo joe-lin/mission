@@ -624,6 +624,10 @@ async function load(version = null) {
     store.workflowDeepLink = null
     page.value = 'instances'
   }
+  // workflowError 是所有工作流操作的共享错误位，成功路径不清空。
+  // 每次加载前统一清一次，避免上一次操作（如打开已删除的 run / 不存在的版本）
+  // 的「资源不存在」在本次 DAG 已正常加载后仍残留在顶部。
+  store.workflowError = null
   await Promise.all([
     store.loadWorkflow(workflowId.value, version),
     store.loadWorkflowVersions(workflowId.value),
@@ -671,7 +675,8 @@ async function copyOutput() {
 function selectRun(id) {
   runId.value = id
   expandedOutput.value = ''
-  store.loadWorkflowRun(workflowId.value, id)
+  // 后台自动选中（页面加载/SSE 补拉）：失败不写页面级错误位。
+  store.loadWorkflowRun(workflowId.value, id, { silent: true })
   subscribe()
 }
 async function openRunOutput(r, nodeId) {
@@ -959,7 +964,7 @@ function subscribe() {
       }
       if (evt.event === 'run_end') {
         closeStream()
-        store.loadWorkflowRun(workflowId.value, runId.value)
+        store.loadWorkflowRun(workflowId.value, runId.value, { silent: true })
       }
     } catch { /* 忽略非法事件 */ }
   }

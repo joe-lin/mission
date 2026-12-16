@@ -113,10 +113,11 @@ CI（`.github/workflows/main.yml`）在 push 到 `main` / 打 `v*.*.*` tag / 手
 1. **后端测试门禁**：安装完整 extras → `python -m pytest -q`
 2. **部署冒烟**：`python scripts/deploy_smoke.py`（提示词文件 / litellm / alembic / DB_URI）
 3. **前端测试**：`npm test`
-4. **构建镜像**：Buildx 构建根目录 `Dockerfile`，推送 GHCR（`ghcr.io/joe-lin/mission`），cosign 签名
-5. **部署**：SSH 到生产机执行 `deploy.sh`（登录 GHCR → 拉 mission 镜像 → alembic 迁移 → `up -d --force-recreate` → 验收）
+4. **前端构建与打包**：构建时注入 `VITE_API_BASE=/api/v1` → `npm run build` → 产物打成 `frontend-dist-<sha>.tar.gz` 并上传为 artifact
+5. **构建镜像**：Buildx 构建根目录 `Dockerfile`，推送 GHCR（`ghcr.io/joe-lin/mission`），cosign 签名
+6. **部署**：先把前端 artifact SCP 到生产机 `/home/ubuntu/mission/`，再 SSH 执行 `deploy.sh`（登录 GHCR → 拉 mission 镜像 → alembic 迁移 → `up -d --force-recreate` → 验收 → 前端 `dist` 原子替换）
 
-生产环境由 `docker-compose.yml` 编排 `mission` / `logto` / `postgres` 三服务，mission 监听 `8003`。部署机上的 `docker-compose.yml`、`.env` 与 GHCR 凭据独立维护，不在本仓库内。
+生产环境由 `docker-compose.yml` 编排 `mission` / `logto` / `postgres` 三服务，mission 监听 `8003`。前端静态目录由 `deploy.sh` 自动维护在 `/home/ubuntu/mission/frontend/dist`；Nginx 需一次性把 root 指向该目录，并把 `/api/` 反代到 `127.0.0.1:8003`（保留前缀）。因目录名固定，前端替换后无需 reload Nginx。手动执行 `deploy.sh` 且未上传前端产物时会跳过前端步骤，仅部署后端。部署机上的 `docker-compose.yml`、`.env` 与 GHCR 凭据独立维护，不在本仓库内。
 
 手动构建：
 

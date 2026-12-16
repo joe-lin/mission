@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { setActivePinia, createPinia } from 'pinia'
 import { useMissionStore } from '../src/stores/mission'
 import MissionRepository from '../src/services/repository'
@@ -164,6 +164,23 @@ describe('事件工作台 store', () => {
     expect(store.workflowEvents).toEqual(run.events)
   })
 
+  it('silent 模式加载 run 失败不写页面级 workflowError', async () => {
+    vi.spyOn(MissionRepository, 'getWorkflowRun').mockRejectedValue(new Error('资源不存在'))
+    const store = useMissionStore()
+    store.workflowError = null
+    const out = await store.loadWorkflowRun('wf-1', 'r1', { silent: true })
+    expect(out).toBeNull()
+    expect(store.workflowError).toBeNull()  // 后台自动加载失败不污染顶部错误位
+  })
+
+  it('非 silent 模式加载 run 失败仍写入 workflowError', async () => {
+    vi.spyOn(MissionRepository, 'getWorkflowRun').mockRejectedValue(new Error('资源不存在'))
+    const store = useMissionStore()
+    const out = await store.loadWorkflowRun('wf-1', 'r1')
+    expect(out).toBeNull()
+    expect(store.workflowError).toBe('资源不存在')
+  })
+
   it('工作流审批决策传 node_id', async () => {
     const spy = vi.spyOn(MissionRepository, 'decideWorkflowGate').mockResolvedValue({})
     vi.spyOn(MissionRepository, 'getWorkflowRun').mockResolvedValue({})
@@ -200,5 +217,54 @@ describe('事件工作台 store', () => {
     expect(a).toHaveBeenCalledWith('e4')
     expect(t).toHaveBeenCalledWith('e4')
     expect(e).toHaveBeenCalled()
+  })
+})
+
+describe('鉴权态下的启动加载', () => {
+  beforeEach(() => setActivePinia(createPinia()))
+  afterEach(() => vi.restoreAllMocks())
+
+  const bootstrapTargets = ['fetchEvents', 'fetchRules', 'loadCatalogs', 'loadAgentAdapters', 'loadWorkflows']
+
+  it('认证开启且未登录时跳过受保护业务请求', async () => {
+    vi.spyOn(MissionRepository, 'authMe').mockResolvedValue({
+      authenticated: false, user: null, auth_enabled: true,
+    })
+    const store = useMissionStore()
+    const spies = bootstrapTargets.map(name => vi.spyOn(store, name).mockResolvedValue())
+
+    await store.bootstrap()
+
+    expect(store.authRequired).toBe(true)
+    expect(store.authReady).toBe(true)
+    spies.forEach(spy => expect(spy).not.toHaveBeenCalled())
+  })
+
+  it('认证关闭时仍加载业务数据', async () => {
+    vi.spyOn(MissionRepository, 'authMe').mockResolvedValue({
+      authenticated: false, user: null, auth_enabled: false,
+    })
+    const store = useMissionStore()
+    const spies = bootstrapTargets.map(name => vi.spyOn(store, name).mockResolvedValue())
+
+    await store.bootstrap()
+
+    expect(store.authRequired).toBe(false)
+    spies.forEach(spy => expect(spy).toHaveBeenCalledOnce())
+  })
+
+  it('未登录切换视图时不触发受保护接口', () => {
+    const store = useMissionStore()
+    store.authRequired = true
+    store.authUser = null
+    const events = vi.spyOn(store, 'fetchEvents').mockResolvedValue()
+    const connectors = vi.spyOn(store, 'loadConnectors').mockResolvedValue()
+
+    store.setTopView('event-inbox')
+    store.setTopView('connectors')
+
+    expect(store.topView).toBe('connectors')
+    expect(events).not.toHaveBeenCalled()
+    expect(connectors).not.toHaveBeenCalled()
   })
 })
