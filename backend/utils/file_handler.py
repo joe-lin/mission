@@ -6,7 +6,7 @@ import os,hashlib
 from utils.logger_handler import logger
 
 from langchain_core.documents import Document
-from langchain_community.document_loaders import PyPDFLoader,TextLoader
+from pypdf import PdfReader
 
 def get_file_md5_hex(filepath:str):         # 获取文件的md5的十六进制字符串
     if not os.path.exists(filepath):
@@ -41,9 +41,28 @@ def listdir_with_allowed_type(path:str,allowed_types:tuple[str]):   # 返回文�
     return tuple(files)
 
 def pdf_loader(filepath:str,passwd=None)->list[Document]:
-
-    return PyPDFLoader(filepath,passwd).load()
+    documents: list[Document] = []
+    with open(filepath, "rb") as f:
+        reader = PdfReader(f)
+        if passwd:
+            reader.decrypt(passwd)
+        for i, page in enumerate(reader.pages):
+            text = page.extract_text() or ""
+            if text.strip():
+                documents.append(
+                    Document(
+                        page_content=text,
+                        metadata={"source": filepath, "page": i},
+                    )
+                )
+    return documents
 
 def txt_loader(filepath:str)->list[Document]:
 
-    return TextLoader(filepath,encoding="utf-8").load()
+    with open(filepath, "r", encoding="utf-8") as f:
+        return [
+            Document(
+                page_content=f.read(),
+                metadata={"source": filepath},
+            )
+        ]

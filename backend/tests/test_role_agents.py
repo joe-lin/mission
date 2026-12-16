@@ -46,7 +46,7 @@ def test_resolve_role_id_by_id_and_display_name():
 
 
 def test_build_role_agent_configures_praison_identity():
-    from agent.production_factory import build_role_agent
+    from agent.agent_factory import build_role_agent
 
     agent = build_role_agent("senior_engineer", persona="你是 engineer，评估技术可行性", user_id="tester")
     assert agent.name == "engineer"
@@ -61,7 +61,7 @@ def test_build_role_agent_configures_praison_identity():
 
 
 def test_factory_exposes_build_role_agent():
-    from agent.production_factory import factory
+    from agent.agent_factory import factory
 
     assert hasattr(factory, "build_role_agent")
     agent = factory.build_role_agent("ui_designer", persona="聚焦用户体验")
@@ -72,7 +72,7 @@ def test_factory_exposes_build_role_agent():
 async def test_chat_run_routes_role_to_role_agent(monkeypatch):
     """chat_agent.run 带 role_id 时必须用角色 Agent，而非 Mission 主 Agent。"""
     from agent.runtime import chat_agent
-    from agent.production_factory import factory as agent_factory
+    from agent.agent_factory import factory as agent_factory
 
     captured: dict = {}
 

@@ -63,7 +63,7 @@ def run_pipeline(
             if mode == "dry_run":
                 out = _substitute(template or prompt, scope)
             else:
-                from agent.production_factory import factory as agent_factory
+                from agent.agent_factory import factory as agent_factory
                 from agent.runtime.tool_registry import prompt_only_skill_prompt
 
                 raw_skills = list(inputs.get("skills") or []) + list(spec.get("skills") or [])

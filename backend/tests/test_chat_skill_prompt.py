@@ -410,7 +410,7 @@ def test_plain_chat_prompt_forbids_parroting_user_message():
 
 def test_mission_instructions_forbid_restating_request():
     """MissionAgent 指令必须禁止以「我需要…调用…技能…」措辞复述用户请求。"""
-    from agent.production_factory import _MISSION_INSTRUCTIONS
+    from agent.agent_factory import _MISSION_INSTRUCTIONS
 
     assert "不复述用户请求" in _MISSION_INSTRUCTIONS
     assert "我需要" in _MISSION_INSTRUCTIONS

@@ -27,6 +27,22 @@ def _memory_block(global_memory: str) -> str:
     return "\n【全局记忆（跨议题，长期偏好/术语/历史决策）】\n" + text
 
 
+def _stable_memory_user_id(approval_context: dict | None, session_id: str = "") -> str:
+    """记忆按 user 粒度的稳定标识。
+
+    - 登录用户：actor_ref 是稳定 Logto sub，直接用；
+    - 未登录用户：actor_ref 是请求级随机的 `anon-xxx`，跨请求都变会导致长期记忆
+      无法累积，改用稳定的 chat_session_id 派生，保证同一会话内连续。
+    返回空时由调用方回退到 "default"。
+    """
+    ctx = approval_context or {}
+    actor_ref = str(ctx.get("actor_ref") or "")
+    chat_session = str(ctx.get("chat_session_id") or session_id or "")
+    if actor_ref.startswith("anon-") and chat_session:
+        return f"chat-{chat_session}"
+    return actor_ref or ""
+
+
 def build_plain_chat_prompt(
     user_message: str,
     model_name: str = "",
@@ -286,7 +302,7 @@ async def run(
     if adapter_id:
         # CLI 后端不再绕过主 Agent：它作为 MissionAgent 的一个受控工具被调用，
         # 由同一套 Task / AgentTeam / Hooks / 审计链路统一派发。
-        from agent.production_factory import (
+        from agent.agent_factory import (
             drain_process_log_capture,
             drain_tool_call_capture,
             factory as agent_factory,
@@ -327,8 +343,7 @@ async def run(
                     "并原样返回该工具输出；不要改写、摘要或补充工具未给出的结果。"
                 ),
                 tools=[cli_dispatch],
-                user_id=str((approval_context or {}).get("actor_ref") or "default"),
-                session_id=str((approval_context or {}).get("chat_session_id") or session_id or ""),
+                user_id=_stable_memory_user_id(approval_context, session_id) or "default",
             )
             task = agent_factory.build_chat_task(agent, question)
             result = await agent_factory.run_chat_team_async(question, agent, task)
@@ -353,10 +368,10 @@ async def run(
         return (*parse_brief(text), usage)
 
     if use_tools:
-        # 生产链路统一由 PraisonAI Agent 驱动（production_factory）：
+        # 生产链路统一由 PraisonAI Agent 驱动（agent_factory）：
         # 工具 callable 直接交给 Agent 原生 function calling；门禁、capture、dry_run
         # 在工厂/工具层保留，避免换框架丢掉已跑通的闭环。
-        from agent.production_factory import (
+        from agent.agent_factory import (
             drain_process_log_capture,
             drain_tool_call_capture,
             factory as agent_factory,
@@ -465,8 +480,7 @@ async def run(
             # dry_run：不挂真实工具，仅用普通 Agent 生成回答（与既有 dry_run 不联网语义一致）。
             effective_tools = tool_callables if RunMode(mode) == RunMode.LIVE else []
             question = prompt
-            user_id = str((approval_context or {}).get("actor_ref") or "default")
-            session_id = str((approval_context or {}).get("chat_session_id") or "")
+            user_id = _stable_memory_user_id(approval_context, session_id) or "default"
             # 框架层 skills 收敛到配置白名单：勾选了才加载，未勾选的不注入，
             # 与面板显示 / validate_declared / prompt 正文注入保持一致。
             configured_skills = list(declared_skills or [])
@@ -478,13 +492,13 @@ async def run(
                     role_id,
                     persona=prompt, skills=configured_skills,
                     tools=effective_tools, guard=_guard, approver=approver,
-                    user_id=user_id, session_id=session_id,
+                    user_id=user_id,
                 )
             else:
                 agent = agent_factory.build_mission_agent(
                     instructions=prompt + tool_hint, skills=configured_skills,
                     tools=effective_tools, guard=_guard, approver=approver,
-                    user_id=user_id, session_id=session_id,
+                    user_id=user_id,
                 )
             task = agent_factory.build_chat_task(agent, question)
             result = await agent_factory.run_chat_team_async(question, agent, task)

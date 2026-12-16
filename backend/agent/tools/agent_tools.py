@@ -5,11 +5,20 @@
 
 from time import perf_counter
 
-from rag.rag_service import RagSummarizeService
 from utils.trace import RetrievedChunk, record_tool
 
 
-rag = RagSummarizeService()
+_rag = None
+
+
+def _get_rag():
+    """延迟加载 RAG 依赖，避免未使用知识库时触发 numpy / scipy 等重依赖导入。"""
+    global _rag
+    if _rag is None:
+        from rag.rag_service import RagSummarizeService
+
+        _rag = RagSummarizeService()
+    return _rag
 
 
 def rag_summarize(query: str) -> str:
@@ -21,6 +30,7 @@ def rag_summarize(query: str) -> str:
     """
     started = perf_counter()
     try:
+        rag = _get_rag()
         result = rag.rag_summarize(query)
     except Exception as exc:
         record_tool(

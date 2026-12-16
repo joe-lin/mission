@@ -1,1 +1,0 @@
-rag_compare stub — this file is intentionally inert and must NOT be treated as knowledge.

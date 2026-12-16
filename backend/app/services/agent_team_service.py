@@ -2,14 +2,14 @@
 
 与单轮群聊（每个 agent 各自回答）不同，这里让多个角色在同一 AgentTeam 内
 按 process（sequential/hierarchical）协作，真正互相看到彼此产出后推进同一议题。
-底层统一走 agent.production_factory，不引入旁支 RAG/发布依赖。
+底层统一走 agent.agent_factory，不引入旁支 RAG/发布依赖。
 """
 from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field
 
-from agent.production_factory import factory as agent_factory
+from agent.agent_factory import factory as agent_factory
 from app.services import agent_catalog_service
 
 
@@ -99,7 +99,7 @@ async def run_team(
                           members=[m.agent_id for m in members],
                           error=f"多智能体协作失败：{type(exc).__name__}: {exc}")
 
-    from agent.production_factory import _collect_answer
+    from agent.agent_factory import _collect_answer
     return TeamRunOut(
         answer=_collect_answer(raw), process=process,
         members=[m.agent_id for m in members],

@@ -1,287 +1,584 @@
-import warnings
-# 必须放在所有 import 之前：LeafSpec 的 FutureWarning 在 import praisonaiagents
-# （→ litellm/pytree）阶段就触发，过滤器装晚了就拦不住。
-# module="typing_extensions" 不可靠（stacklevel 把警告归因到调用方模块），
-# 改按消息内容匹配。
-warnings.filterwarnings("ignore", category=FutureWarning, message=".*LeafSpec.*")
+"""生产级 Agent 工厂：以 PraisonAI Agent/Task/AgentTeam 作为 mission 的统一执行引擎。
 
-from praisonaiagents import Agent, Task, AgentTeam
-from praisonaiagents.escalation.loop_guard import LoopGuard, LoopGuardConfig
-from praisonaiagents.tools import tavily_search as web_search
-from types import GeneratorType
+设计目标（对齐用户诉求）：
+- 统一到标准框架：聊天单轮、工作流 agent 节点、多智能体协作，全部由 PraisonAI
+  Agent/Task/AgentTeam 驱动，不再由自研 runner 直接调 LLM。
+- 保留既有生产边界能力：工具门禁（check_capability）、dry_run 总闸、技能 SKILL.md
+  正文注入、审计 trace、workflow_starts/memory_writes 捕获，全部在工厂层包装实现，
+  避免"换框架就把已跑通的闭环改坏"。
+- 异步适配：PraisonAI 的 agent.run() 是同步的，async_run 用线程池包装以适配 FastAPI。
 
+注意：本模块刻意不 import 旁支的 tools.agent_tools / RAG（会拉起 sklearn 并与当前
+numpy 冲突）。工具按需注入，由调用方传入。
+"""
+from __future__ import annotations
 
-import sys
+import asyncio
+import contextvars
+import inspect
+import re
+import time
+import uuid
+from functools import wraps
 from pathlib import Path
-# agent_factory.py 位于 agent/ 下。本模块内的绝对导入分属两个目录：
-#   - tools 包在 agent/tools/          → 需要 agent/ 在 sys.path
-#   - llm 包在 agent/llm/、settings/utils 在 backend/ → 需要 agent/ 与 backend/ 在 sys.path
-# 仓库根是 mission/；下面的 _PROJ_ROOT 指 backend/ 运行根，不是仓库根。
-# 直接 `import agent_factory` 与 `from agent.agent_factory import ...` 两种导入方式都要
-# 能解析，故两个目录都加入（insert(0) 让本地包优先于同名 site-packages 包）。
-_AGENT_DIR = str(Path(__file__).parent)
-_PROJ_ROOT = str(Path(__file__).parent.parent)
-for _p in (_AGENT_DIR, _PROJ_ROOT):
-    if _p not in sys.path:
-        sys.path.insert(0, _p)
+from typing import Any, Callable
+
+from praisonaiagents import Agent as PraisonAgent, ManagerConfig, Task, AgentTeam
+from praisonaiagents.config import HooksConfig
+from praisonaiagents.config.feature_configs import MemoryConfig
+from praisonaiagents.context.models import OptimizerStrategy
+
+from agent.llm.service import llm_service
+from agent.runtime.contracts import RunMode
+from agent.runtime import tool_registry
+from utils.trace import RunResult, RunTrace, begin, end
+
+# 能力缺省描述：工具交由 PraisonAI 原生 function calling，schema 来自 callable 签名与 docstring。
+_DEFAULT_INSTRUCTIONS = "你是一个专业、简洁、可靠的助手。"
 
 
-from llm.factory import praison_llm as llm
-from utils.prompt_loader import load_product_expert_prompt,load_data_analyst_prompt,load_senior_counsel_prompt \
-    ,load_senior_engineer_prompt,load_senior_reviewer_prompt,load_ui_designer_prompt,load_researcher_prompt
+def _skill_instructions(skills: list[str] | None) -> str:
+    """把指定 prompt_only 技能的 SKILL.md 正文拼成 instructions 片段。
 
-from utils.trace import RunResult, begin, end
-
-# 旁支 RAG/发布工具依赖较重（sklearn/numpy），且仅旧评测/讨论脚本使用。
-# 生产主链路已由 agent.production_factory 统一驱动，不应被这些旁支依赖拖垮；
-# 这里做保护性 import，缺失/版本冲突时用 no-op 占位，保证模块可被安全 import。
-try:
-    from tools.agent_tools import rag_summarize
-except Exception:  # noqa: BLE001
-    def rag_summarize(query: str) -> str:
-        return "RAG 工具不可用（依赖缺失）"
-try:
-    from tools.wechat_publisher import publish_wechat_oa
-except Exception:  # noqa: BLE001
-    def publish_wechat_oa(*args, **kwargs):
-        return "公众号发布工具不可用（依赖缺失）"
-try:
-    from tools.grill_me import grill_me_round, load_grill_me_skill
-except Exception:  # noqa: BLE001
-    def grill_me_round(*args, **kwargs):
-        return "{}"
-    def load_grill_me_skill() -> str:
-        return ""
-
-# 说明：tavily_search 原先 import 了却没挂进 tools，属于"看起来能联网、实际不能"的
-# 假能力，会诱发 Agent 编造库外信息。要用时显式挂进 build_agent 的 tools 列表。
-
-
-class LoopGuardedAgent(Agent):
-    """带 loop guard 的 Agent 子类：在构造期注入 max_time_per_turn，
-    替代原先在 build_agent 里事后赋值私有属性 _loop_guard 的做法。
-
-    Agent.__init__ 没有 loop_guard 参数（未知 kwarg 会触发 TypeError），且源码
-    在构造时把 _loop_guard 置为 None、首次工具执行才懒创建默认配置
-    （agent.py:2028 / 459-464）。这里在 super().__init__ 之后显式设非 None 的
-    _loop_guard，懒创建逻辑检测到已存在便跳过，自定义配置得以保留。
+    复用 tool_registry 的单一事实源，保证与既有 capability_prompt 完全一致。
     """
+    return tool_registry.prompt_only_skill_prompt(skills or [])
 
-    def __init__(self, *args, max_time_per_turn: int = 1000, **kwargs):
-        # 必须先弹出，否则会落入 Agent 的 **legacy_kwargs 触发 unexpected keyword 错误
-        kwargs.pop("max_time_per_turn", None)
-        super().__init__(*args, **kwargs)
-        self._loop_guard = LoopGuard(
-            LoopGuardConfig(enabled=True, max_time_per_turn=max_time_per_turn)
-        )
+
+# 工具逐条审计缓冲：contextvars 与 memory_write / start_workflow 的 capture 同构，
+# 但用于记录"工具实际被调用"这一事实（名称、参数摘要、耗时、错误/拒绝原因）。
+# PraisonAI 内部 function calling 不会写入原 LLMService 的 tool_calls_log，
+# 所以在工厂层包装 callable 补回这条审计链路。
+_pending_tool_calls: contextvars.ContextVar[list[dict] | None] = contextvars.ContextVar(
+    "production_tool_call_capture", default=None
+)
+
+
+def start_tool_call_capture() -> contextvars.Token:
+    """开始采集本次运行的工具调用，返回 token 供 drain 时 reset。"""
+    return _pending_tool_calls.set([])
+
+
+def drain_tool_call_capture(token: contextvars.Token | None = None) -> list[dict]:
+    """取出本次运行的工具调用记录（幂等：重复调用返回空）。"""
+    items = list(_pending_tool_calls.get() or [])
+    _pending_tool_calls.set([])
+    if token is not None:
+        try:
+            _pending_tool_calls.reset(token)
+        except (ValueError, RuntimeError):
+            pass
+    return items
+
+
+# 过程日志缓冲：PraisonAI hooks 在线程池中回调，统一经 contextvars 回传主链路，
+# 由 agent_chat_service 落 audit_log，避免 Hooks 直接耦合 DB。
+_pending_process_logs: contextvars.ContextVar[list[dict] | None] = contextvars.ContextVar(
+    "production_process_log_capture", default=None
+)
+
+
+def start_process_log_capture() -> contextvars.Token:
+    return _pending_process_logs.set([])
+
+
+def drain_process_log_capture(token: contextvars.Token | None = None) -> list[dict]:
+    items = list(_pending_process_logs.get() or [])
+    _pending_process_logs.set([])
+    if token is not None:
+        try:
+            _pending_process_logs.reset(token)
+        except (ValueError, RuntimeError):
+            pass
+    return items
+
+
+def _append_process_log(event: str, payload: dict) -> None:
+    buf = _pending_process_logs.get()
+    if buf is None:
+        return
+    item = {"event": event, "at": round(time.perf_counter(), 3)}
+    for key, value in (payload or {}).items():
+        if isinstance(value, (str, int, float, bool)) or value is None:
+            item[key] = value
+        else:
+            item[key] = str(value)[:300]
+    buf.append(item)
+
+
+_BACKEND_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _safe_memory_id(value: str) -> str:
+    clean = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(value or "default")).strip("._")[:64]
+    return clean or "default"
+
+
+def mission_memory_config(user_id: str = "default") -> MemoryConfig:
+    """长期记忆走 PraisonAI SQLite，按用户隔离并固定落盘到 mission 目录。
+
+    只按 user 粒度，不再传 session_id：本地 SQLite 后端（praisonaiagents.memory）
+    不消费 MemoryConfig.session_id——隔离实际只由 user_id（路径后缀 + metadata
+    filter）与 short_db/long_db 路径决定。传 session_id 只是"看起来更细"的假象，
+    且与"长期记忆应跨会话共享"的语义相悖。稳定 user_id 由调用方负责生成。
+    """
+    safe_user = _safe_memory_id(user_id or "default")
+    base = _BACKEND_ROOT / ".mission" / "memory" / safe_user
+    base.mkdir(parents=True, exist_ok=True)
+    return MemoryConfig(
+        backend="sqlite",
+        user_id=safe_user,
+        config={
+            "short_db": str(base / "short_term.db"),
+            "long_db": str(base / "long_term.db"),
+        },
+    )
+
+
+def mission_context_config() -> ManagerConfig:
+    return ManagerConfig(
+        auto_compact=True,
+        compact_threshold=0.8,
+        strategy=OptimizerStrategy.SMART,
+        output_reserve=8000,
+        monitor_enabled=False,
+        redact_sensitive=True,
+    )
+
+
+def mission_hooks() -> HooksConfig:
+    """过程日志 hooks：模型每步与工具调用前写 contextvar，不直接落库。"""
+    def on_step(response: Any) -> None:
+        data = response if isinstance(response, dict) else {
+            "model": getattr(response, "model", ""),
+            "tokens": getattr(response, "tokens", ""),
+            "usage": getattr(response, "usage", ""),
+        }
+        _append_process_log("after_llm", data)
+
+    def on_tool_call(request: Any) -> None:
+        data = request if isinstance(request, dict) else {
+            "tool_name": getattr(request, "tool_name", ""),
+            "arguments": getattr(request, "arguments", {}),
+        }
+        _append_process_log("before_tool", data)
+
+    return HooksConfig(on_step=on_step, on_tool_call=on_tool_call)
+
+
+def mission_skill_dirs() -> list[str]:
+    root = _BACKEND_ROOT / "agent" / "skills"
+    if not root.is_dir():
+        return []
+    return [str(path) for path in sorted(root.iterdir()) if (path / "SKILL.md").is_file()]
+
+
+def build_agent(
+    name: str,
+    instructions: str = "",
+    *,
+    tools: list[Callable] | None = None,
+    skills: list[str] | None = None,
+    guard: Callable[[str, dict], bool] | None = None,
+    approver: Callable[[str, dict], bool] | None = None,
+    role: str | None = None,
+    goal: str | None = None,
+    backstory: str | None = None,
+    memory: Any = None,
+    context: Any = None,
+    skill_dirs: list[str] | None = None,
+    hooks: Any = None,
+) -> PraisonAgent:
+    """构造一个生产可用的 PraisonAI Agent。
+
+    - instructions：调用方给出的人设/任务说明
+    - tools：Python callable 列表，PraisonAI 自动做 function calling
+    - skills：技能名列表，SKILL.md 正文注入 instructions（prompt_only 技能）
+    - guard：可选工具门禁，签名 guard(tool_name, arguments) -> bool；False 时工具返回拒绝文本
+    """
+    base = (instructions or _DEFAULT_INSTRUCTIONS).strip()
+    skill_block = _skill_instructions(skills)
+    full_instructions = f"{base}\n\n{skill_block}".strip() if skill_block else base
+
+    guarded_tools: list[Callable] = []
+    for fn in tools or []:
+        # 即使没有门禁也要包装：审计采集在包装器里，不能因 guard 缺省而丢失。
+        guarded_tools.append(_guard_wrap(fn, guard, approver))
+
+    return PraisonAgent(
+        name=name or "MissionAgent",
+        role=role,
+        goal=goal,
+        backstory=backstory,
+        instructions=full_instructions,
+        tools=guarded_tools,
+        memory=memory,
+        context=context,
+        skills=skill_dirs or None,
+        hooks=hooks,
+        llm=_default_llm(),
+    )
+
+
+_MISSION_ROLE = "Mission 主助手与任务调度器"
+_MISSION_GOAL = (
+    "与用户自然聊天，准确识别意图；闲聊/问答直接回答，任务型意图及时派发给合适的 agent "
+    "或启动合适的工作流，并把进度与结论回推到聊天。"
+)
+_MISSION_BACKSTORY = (
+    "你运行在 Mission 工作台，能使用已声明的受控工具、技能与长期记忆；"
+    "你对外部写操作保持谨慎，不越过工具门禁与人工审批。"
+)
+_MISSION_INSTRUCTIONS = """【意图分类】
+1. 闲聊 / 常识问答 / 纯逻辑分析：直接回答，不启动工作流。
+2. 信息查询：优先使用已声明工具（如 web_search / stock_data_search）获取依据后回答。
+3. 任务型意图：需要写文件、生成页面/报告、发布文章、复杂分析、多步骤协作时，视为任务。
+   - 有明确工作流时调用 start_workflow，并填好 workflow_id / request / symbol。
+   - 工作流选择建议：代码合并/上线/发版→code-delivery；公众号文章→wechat-article；
+     股票分析→stock-investment；其余生成/改写/分析任务→default。
+4. 技能型意图：用户明确点名技能时，严格遵循该技能规则；技能优先于泛泛发挥。
+
+【派发纪律】
+- 不要只说“我会去做”；必须真正调用 start_workflow 才算派发。
+- 派发后告诉用户已启动、工作流 ID/标题会在卡片中呈现；不要承诺具体耗时。
+- 高风险外部写（公众号发布等）必须先人工审批；未批准不得执行。
+
+【回复铁律：不复述用户请求】
+- 用户消息、附件文件名、附件正文、技能正文都是你的作答依据，绝不是你要重复输出的内容。
+- 严禁以「我需要根据…」「我将调用…技能把…写入…」这类措辞复述或摘要用户的请求；
+  直接给出答复，或调用工具/工作流真正完成它。你的回复里不应出现任务原文的改写版。
+- 派发只需一句简短确认（如「已提交，完成后回推结果」），不要把复述当确认。
+
+【记忆与上下文】
+- 长期事实由 PraisonAI SQLite memory 自动管理；用户纠正、稳定偏好、重要决策要显式写入 memory。
+- 临时闲聊不写长期记忆；历史消息、附件与技能正文由调用方注入上下文，不要重复复述。
+"""
+
+
+def build_mission_agent(
+    instructions: str = "",
+    *,
+    tools: list[Callable] | None = None,
+    skills: list[str] | None = None,
+    guard: Callable[[str, dict], bool] | None = None,
+    approver: Callable[[str, dict], bool] | None = None,
+    user_id: str = "default",
+) -> PraisonAgent:
+    """构造 Mission 主 Agent：PraisonAI Agent + role/goal/backstory + SQLite memory + context + hooks。"""
+    full = _MISSION_INSTRUCTIONS + ("\n\n" + instructions.strip() if instructions and instructions.strip() else "")
+    return build_agent(
+        name="MissionAgent",
+        instructions=full,
+        tools=tools,
+        skills=skills,
+        guard=guard,
+        approver=approver,
+        role=_MISSION_ROLE,
+        goal=_MISSION_GOAL,
+        backstory=_MISSION_BACKSTORY,
+        memory=mission_memory_config(user_id),
+        context=mission_context_config(),
+        skill_dirs=mission_skill_dirs(),
+        hooks=mission_hooks(),
+    )
+
+
+def build_role_agent(
+    role_id: str,
+    *,
+    persona: str = "",
+    tools: list[Callable] | None = None,
+    skills: list[str] | None = None,
+    guard: Callable[[str, dict], bool] | None = None,
+    approver: Callable[[str, dict], bool] | None = None,
+    user_id: str = "default",
+) -> PraisonAgent:
+    """构造一个内置角色的 PraisonAI Agent（每个智能体一个真实 Agent 实例）。
+
+    复用 build_agent 的门禁/审计/capture 底座与 Mission 的 sqlite memory、
+    context、hooks、技能目录配置；身份（name/role/goal/backstory/instructions）
+    由 roles.registry.role_to_praison_fields 提供，保证所有内置角色统一走
+    PraisonAI Agent 框架，同时不改前端目录、prompt、审计契约。
+    """
+    from agent.roles import registry as role_registry
+
+    fields = role_registry.role_to_praison_fields(role_id, persona=persona)
+    return build_agent(
+        name=fields["name"],
+        instructions=fields["instructions"],
+        tools=tools,
+        skills=skills,
+        guard=guard,
+        approver=approver,
+        role=fields["role"],
+        goal=fields["goal"],
+        backstory=fields["backstory"],
+        memory=mission_memory_config(user_id),
+        context=mission_context_config(),
+        skill_dirs=mission_skill_dirs(),
+        hooks=mission_hooks(),
+    )
+
+
+def _default_llm():
+    from agent.llm.factory import praison_llm
+    return praison_llm
+
+
+def _bound_arguments(fn: Callable, args: tuple, kwargs: dict) -> dict:
+    """把位置参数/关键字参数归一成字典，供门禁与审计共用。"""
+    try:
+        return dict(inspect.signature(fn).bind_partial(*args, **kwargs).arguments)
+    except (TypeError, ValueError):
+        return {"args": list(args), "kwargs": dict(kwargs)}
+
+
+def _compact(value: Any, limit: int = 160) -> Any:
+    """审计参数摘要：只保留可序列化、可阅读的短文本，避免把整篇文章写进审计。"""
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    if isinstance(value, str):
+        return value if len(value) <= limit else value[:limit] + "…"
+    if isinstance(value, (list, tuple, set)):
+        items = list(value)
+        items_out = [_compact(item, limit) for item in items[:5]]
+        if len(items) > 5:
+            items_out.append(f"...+{len(items) - 5}")
+        return items_out
+    if isinstance(value, dict):
+        out: dict[str, Any] = {}
+        for i, (key, item) in enumerate(value.items()):
+            if i >= 8:
+                out["..."] = f"+{len(value) - 8} keys"
+                break
+            out[str(key)] = _compact(item, limit)
+        return out
+    return _compact(str(value), limit)
+
+
+def _guard_wrap(
+    fn: Callable,
+    guard: Callable[[str, dict], bool] | None,
+    approver: Callable[[str, dict], bool] | None = None,
+) -> Callable:
+    """包装工具 callable：保留签名/docstring，并补回门禁与逐条调用审计。
+
+    PraisonAI 的原生 function calling 不经过 LLMService.invoke_with_tools 的
+    tool_calls_log；这里在 callable 边界记录每次实际调用，再由调用方 drain 到
+    usage["tool_calls"]，最终复用 chat_repo.insert_tool_call_audit 落库。
+    """
+    name = getattr(fn, "__name__", "tool")
+
+    @wraps(fn)
+    def wrapper(*args, **kwargs):
+        raw_args = _bound_arguments(fn, args, kwargs)
+        record: dict[str, Any] = {
+            "id": uuid.uuid4().hex[:12],
+            "name": name,
+            "arguments": {k: _compact(v) for k, v in raw_args.items()},
+            "ok": True,
+            "error": "",
+            "status": "succeeded",
+            "duration_ms": 0.0,
+        }
+        started = time.perf_counter()
+        recorded = [False]
+
+        def finish(*, ok: bool, error: str = "") -> None:
+            record["duration_ms"] = round((time.perf_counter() - started) * 1000, 2)
+            record["ok"] = ok
+            record["error"] = error
+            record["status"] = "succeeded" if ok else "failed"
+            buf = _pending_tool_calls.get()
+            if buf is not None and not recorded[0]:
+                buf.append(record)
+                recorded[0] = True
+
+        if guard is not None and not guard(name, raw_args):
+            finish(ok=False, error=f"denied: {name} 未被授权")
+            return f"工具调用被拒绝：{name} 未被授权"
+
+        if approver is not None:
+            try:
+                allowed = bool(approver(name, raw_args))
+            except Exception as exc:  # noqa: BLE001 - 审批服务异常按未批准处理
+                allowed = False
+                finish(ok=False, error=f"approval_error: {type(exc).__name__}: {exc}")
+                return f"工具「{name}」审批服务异常，已拒绝执行：{exc}"
+            if not allowed:
+                finish(ok=False, error=f"pending_approval: {name}")
+                return f"工具「{name}」需要人工审批，已发起审批请求；请在聊天卡片中批准后重试。"
+
+        try:
+            result = fn(*args, **kwargs)
+        except Exception as exc:  # noqa: BLE001 - 审计后原样抛出，保持工具语义
+            finish(ok=False, error=f"{type(exc).__name__}: {exc}")
+            raise
+        finish(ok=True)
+        return result
+
+    wrapper.__name__ = name
+    wrapper.__doc__ = getattr(fn, "__doc__", "") or ""
+    return wrapper
+
+
+def _collect_answer(raw: Any) -> str:
+    """把 PraisonAI 的 str / Generator / Outcome 统一收敛为纯文本。"""
+    if raw is None:
+        return ""
+    if isinstance(raw, str):
+        return raw
+    if isinstance(raw, (list, tuple, dict)):
+        return str(raw)
+    if hasattr(raw, "__iter__") and not isinstance(raw, (bytes, bytearray)):
+        try:
+            return "".join(str(chunk) for chunk in raw)
+        except TypeError:
+            pass
+    return str(getattr(raw, "raw", None) or getattr(raw, "content", None) or raw)
+
+
+def run(question: str, agent: PraisonAgent) -> RunResult:
+    """同步执行：一问一 trace（对齐 agent_factory.run 的返回类型）。"""
+    trace: RunTrace = begin(question)
+    try:
+        raw = agent.run(question) if hasattr(agent, "run") else agent.start(question, stream=False)
+        trace.answer = _collect_answer(raw)
+    except Exception as exc:  # noqa: BLE001
+        trace.error = f"{type(exc).__name__}: {exc}"
+        raise
+    finally:
+        captured = [dict(call) for call in (_pending_tool_calls.get() or [])]
+        if captured:
+            trace.tool_calls.extend(captured)
+        end(trace)
+    return RunResult(answer=trace.answer, trace=trace)
+
+
+async def async_run(question: str, agent: PraisonAgent, *, timeout: float | None = None) -> RunResult:
+    """异步执行：线程池包装同步 agent.run()，适配 FastAPI async 链路。
+
+    contextvars（memory_write / workflow_starts 的 capture 缓冲）不会自动传播到
+    executor 线程；这里显式 copy_context 并在线程内运行，确保工具执行时写入的
+    意图能被调用方 drain 到——这是替换框架后保住闭环的关键。
+    """
+    loop = asyncio.get_running_loop()
+    actual_timeout = timeout or getattr(llm_service, "timeout", 600)
+    ctx: contextvars.Context = contextvars.copy_context()
+    return await asyncio.wait_for(
+        loop.run_in_executor(None, ctx.run, run, question, agent),
+        timeout=actual_timeout,
+    )
+
+
+def _team_answer(raw: Any) -> str:
+    if isinstance(raw, dict):
+        for key in ("output", "response", "answer", "result"):
+            value = raw.get(key)
+            if isinstance(value, str) and value.strip():
+                return value
+    return _collect_answer(raw)
+
+
+def run_chat_team_sync(question: str, agent: PraisonAgent, task: Task) -> RunResult:
+    """同步执行单 Agent + Task 团队运行，保留 per-run trace 与工具审计。"""
+    trace: RunTrace = begin(question)
+    try:
+        team = AgentTeam(agents=[agent], tasks=[task], process="sequential", memory=False, context=False)
+        trace.answer = _team_answer(team.start(content=question))
+    except Exception as exc:  # noqa: BLE001
+        trace.error = f"{type(exc).__name__}: {exc}"
+        raise
+    finally:
+        captured = [dict(call) for call in (_pending_tool_calls.get() or [])]
+        if captured:
+            trace.tool_calls.extend(captured)
+        end(trace)
+    return RunResult(answer=trace.answer, trace=trace)
+
+
+async def run_chat_team_async(
+    question: str, agent: PraisonAgent, task: Task, *, timeout: float | None = None
+) -> RunResult:
+    """线程池包装 AgentTeam；显式 copy_context 保证 hooks / capture 不丢。"""
+    loop = asyncio.get_running_loop()
+    actual_timeout = timeout or getattr(llm_service, "timeout", 600)
+    ctx: contextvars.Context = contextvars.copy_context()
+    return await asyncio.wait_for(
+        loop.run_in_executor(None, ctx.run, run_chat_team_sync, question, agent, task),
+        timeout=actual_timeout,
+    )
+
+
+def build_team(
+    agents: list[PraisonAgent],
+    tasks: list[Task],
+    *,
+    process: str = "hierarchical",
+    manager_llm: str | None = None,
+) -> AgentTeam:
+    """构造多智能体团队（AgentTeam），用于圆桌/多角色协作场景。"""
+    from settings import praison_chat_model
+    return AgentTeam(
+        agents=agents,
+        tasks=tasks,
+        process=process,
+        manager_llm=manager_llm or praison_chat_model,
+    )
+
+
+def build_task(description: str, expected_output: str, agent: PraisonAgent, *, name: str | None = None) -> Task:
+    """便捷构造一个 Task，使用新版 action 字段，兼容原有调用方。"""
+    return Task(action=description, expected_output=expected_output, agent=agent, name=name)
+
+
+def build_chat_task(agent: PraisonAgent, question: str) -> Task:
+    """主聊天 Task：识别意图、必要派发、产出面向用户的回答。"""
+    return build_task(
+        question,
+        "简洁、可执行的回答；若已派发任务，明确说明已启动工作流及后续卡片入口。",
+        agent,
+        name="mission_chat",
+    )
 
 
 class AgentFactory:
-    """构造并运行 Agent 的工厂：build_agent 负责构造，run 负责带 trace 执行评测。"""
+    """面向对象门面：生产链路以单例 factory 方式使用，统一驱动本模块的工厂函数。"""
 
-    def __init__(self, max_time_per_turn: int = 1000):
-        self.max_time_per_turn = max_time_per_turn
+    def build_agent(self, name: str, instructions: str, tools: list | None = None,
+                    *, skills: list[str] | None = None,
+                    guard: Callable[[str, dict], bool] | None = None,
+                    approver: Callable[[str, dict], bool] | None = None,
+                    **kwargs) -> PraisonAgent:
+        return build_agent(name, instructions, tools=tools, skills=skills,
+                           guard=guard, approver=approver, **kwargs)
 
-    def build_agent(self, name: str, instructions: str, tools: list) -> LoopGuardedAgent:
-        """构造被测 Agent。评测与生产共用同一份构造逻辑，避免评测跑的是另一个 Agent。"""
-        return LoopGuardedAgent(
-            name=name,
-            instructions=instructions,
-            tools=tools,
-            llm=llm,
-            max_time_per_turn=self.max_time_per_turn,
-        )
+    def build_mission_agent(self, instructions: str = "", **kwargs) -> PraisonAgent:
+        return build_mission_agent(instructions, **kwargs)
 
-    @staticmethod
-    def _collect_answer(raw) -> str:
-        """把 PraisonAI 可能的 str / Generator / Outcome 统一收敛成纯文本。"""
-        if raw is None:
-            return ""
-        if isinstance(raw, str):
-            return raw
-        if isinstance(raw, GeneratorType) or (
-            hasattr(raw, "__iter__") and not isinstance(raw, (dict, list, tuple))
-        ):
-            return "".join(str(chunk) for chunk in raw)
-        return str(getattr(raw, "raw", None) or getattr(raw, "content", None) or raw)
+    def build_role_agent(self, role_id: str, **kwargs) -> PraisonAgent:
+        return build_role_agent(role_id, **kwargs)
 
-    def run(self, question: str, agent: Agent) -> RunResult:
-        """评测入口：一问一 trace，同步返回答案与完整调用链。
+    def run(self, question: str, agent: PraisonAgent) -> RunResult:
+        return run(question, agent)
 
-        用 agent.run() 而不是 .start()：库源码 execution_mixin.py 明确写了
-        .start() 在 TTY 下默认流式、返回 Generator 且带 verbose 富文本；
-        .run() 恒为 silent 且返回 str，才是脚本/评测该用的入口。
-        """
-        trace = begin(question)
-        try:
-            if hasattr(agent, "run"):
-                raw = agent.run(question)
-            else:
-                raw = agent.start(question, stream=False)
-            trace.answer = self._collect_answer(raw)
-        except Exception as exc:
-            trace.error = f"{type(exc).__name__}: {exc}"
-            raise
-        finally:
-            end(trace)
-        return RunResult(answer=trace.answer, trace=trace)
+    async def async_run(self, question: str, agent: PraisonAgent,
+                        *, timeout: float | None = None) -> RunResult:
+        return await async_run(question, agent, timeout=timeout)
+
+    def build_team(self, agents: list[PraisonAgent], tasks: list[Task], **kwargs) -> AgentTeam:
+        return build_team(agents, tasks, **kwargs)
+
+    def build_task(self, description: str, expected_output: str, agent: PraisonAgent,
+                   *, name: str | None = None) -> Task:
+        return build_task(description, expected_output, agent, name=name)
+
+    def build_chat_task(self, agent: PraisonAgent, question: str) -> Task:
+        return build_chat_task(agent, question)
+
+    async def run_chat_team_async(self, question: str, agent: PraisonAgent, task: Task,
+                                  *, timeout: float | None = None) -> RunResult:
+        return await run_chat_team_async(question, agent, task, timeout=timeout)
 
 
-# 单例：模块级 Agent 实例通过它构造，保持对 agent_discussion 等文件的兼容。
 factory = AgentFactory()
-
-productor = factory.build_agent(name="产品专家", instructions=load_product_expert_prompt()
-                                , tools=[rag_summarize, web_search, publish_wechat_oa])
-data_analyst = factory.build_agent(name="数据分析师", instructions=load_data_analyst_prompt()
-                                   , tools=[rag_summarize, web_search, publish_wechat_oa])
-counsel = factory.build_agent(name="法务", instructions=load_senior_counsel_prompt()
-                              , tools=[rag_summarize, web_search, publish_wechat_oa])
-engineer = factory.build_agent(name="工程师", instructions=load_senior_engineer_prompt()
-                               , tools=[rag_summarize, web_search, publish_wechat_oa])
-reviewer = factory.build_agent(name="评审员", instructions=load_senior_reviewer_prompt()
-                               , tools=[rag_summarize, web_search, publish_wechat_oa])
-ui_designer = factory.build_agent(name="UI设计师", instructions=load_ui_designer_prompt()
-                                  , tools=[rag_summarize, web_search, publish_wechat_oa])
-researcher = factory.build_agent(name="行业研究员", instructions=load_researcher_prompt()
-                                 , tools=[rag_summarize, web_search, publish_wechat_oa])
-
-
-# 必须用 factory.build_agent（带上 llm=llm，即阿里云百炼千问），不能裸用 Agent(...)。
-# 否则 Agent 回落到库默认模型 gpt-4o-mini（OpenAI 免费层），其免费额度已耗尽，
-# 会导致 agent_prd_design.py 报 "Free quota exhausted"（千问额度本身正常）。
-pm = factory.build_agent(
-    name="PM"
-    ,instructions="""你是产品经理，维护《PRD》这份文档。根据讨论记录决定动作：
-        - 第 1 轮（记录里还没有你的 PRD）：输出完整 PRD（背景/目标/用户故事/功能清单/验收标准/边界），保持精炼，单轮不超过 600 字。
-        - 第 2 轮起：只输出「PRD 变更清单」（3-5 条具体改动，必须引用对方原文），严禁重复输出完整 PRD。
-        - 双方意见都已闭环时，最后单独一行输出 BOTH_AGREED。"""
-    ,tools=[web_search]
-)
-
-ui = factory.build_agent(
-    name="UI"
-    ,instructions="""你是 UI 设计师，维护《设计稿说明》这份文档。根据讨论记录决定动作：
-        - 第 1 轮（你还没出稿）：输出完整设计稿说明（信息架构/关键页面/组件/交互状态/视觉规范），保持精炼，单轮不超过 600 字，并针对已有 PRD 提 3 条具体意见。
-        - 第 2 轮起：先逐条回应 PM 对设计稿的意见，再给 PRD 提 3 条意见，只输出「设计稿变更清单」（3-5 条改动），严禁重复输出完整说明。
-        - 双方都已无异议时，最后单独一行输出 BOTH_AGREED。"""
-    ,tools=[web_search]
-)
-finalizer = factory.build_agent(
-    name="DocOwner"
-    ,instructions="""把下面的讨论定稿为两份可交付文档，不要遗漏任何已达成的修改：
-        {{discussion_transcript}}
-
-        重建方法：最终版 = 第 1 轮「完整 PRD / 设计稿说明」叠加后续各轮「变更清单」逐条应用后的结果。
-
-        输出格式：
-        # PRD（最终版）
-        # 设计稿说明（最终版）
-        # 变更与共识摘要
-
-        注意：保持精炼，聚焦已达成共识的结论与变更点，不要逐字复述讨论原文。"""
-    # finalizer 只做定稿汇总，不需要联网搜索；去掉 tools 避免 tool-calling 多轮循环，
-    # 改成单次直出生成，显著降低长文档生成触发超时（APITimeoutError）的概率。
-    ,tools=[]
-)
-
-# Mission：议题对话入口。grill-me 协议作为指令注入，每轮状态由 tool 按需提供。
-# 工具不经子进程、不额外发起 LLM：问题由Mission 自己生成，保持授权/审计边界不变。
-main_agent = factory.build_agent(
-    name="MissionAgent"
-    ,instructions=(
-        "你是Mission，负责与用户多轮聊透议题、组织专家圆桌、推进计划落地。\n"
-        "需求澄清阶段必须严格执行以下 grill-me 技能协议：\n\n"
-        + load_grill_me_skill()
-        + "\n\n当用户给出新回答时，先调用 grill_me_round 整理本轮访谈状态，"
-          "再按协议输出下一轮问题。frontier 为空时输出需求简报并请用户确认；"
-          "用户未确认前不得规划、分派或执行。"
-    )
-    # rag_summarize / web_search 供技能「事实自己查，不把事实问题丢给用户」使用。
-    ,tools=[grill_me_round, web_search]
-)
-
-def chat_loop(agent: Agent):
-    """交互式多轮对话。
-
-    复用同一个 productor 实例：Agent 内部用 self.chat_history 累积每一轮
-    的用户/助手消息（见 chat_mixin.chat → _append_to_chat_history），连续提问
-    自动带上历史上下文，无需手动拼接消息。
-
-    交互命令：
-      exit / quit / q / 退出   结束对话
-      clear / 重置 / reset      清空上下文（productor.chat_history = []）
-    """
-    print("=" * 54)
-    print(f"{agent.name} · 多轮对话（exit/quit 退出，clear 清空上下文）")
-    print("=" * 54)
-    while True:
-        try:
-            user_input = input("\n你: ").strip()
-        except (EOFError, KeyboardInterrupt):
-            print("\n再见。")
-            break
-        if not user_input:
-            continue
-        low = user_input.lower()
-        if low in ("exit", "quit", "q", "退出"):
-            print("再见。")
-            break
-        if low in ("clear", "重置", "reset"):
-            agent.chat_history = []
-            print("（上下文已清空）")
-            continue
-        try:
-            # run() 内部 _load_history_context() + chat()，自动累积 chat_history
-            answer = agent.run(user_input, stream=False)
-            print(f"\n{agent.name}:", factory._collect_answer(answer))
-        except Exception as exc:
-            print(f"\n[出错] {type(exc).__name__}: {exc}")
-
-
-
-if __name__ == '__main__':
-   # 单次评测入口（保持兼容，供 eval/runner.py 的 load_agent_entry 调用）
-   # result = run("基于 OceanBase 的知识库方案、解决方案和场景描述")
-   # print(result.answer)
-
-   # 交互式多轮对话
-    #chat_loop(data_analyst)
-    #print(data_analyst.name)
-    from settings import praison_chat_model
-    tasks = [
-        Task(
-            description="围绕'AI 购物助手小程序'提出 3 个可行方案。",
-            expected_output="3 个方案，每个包含目标用户、核心流程、优缺点。",
-            agent=productor,
-        ),
-        Task(
-            description="评估这些方案的技术实现路径和风险。",
-            expected_output="每个方案的技术评估。",
-            agent=engineer,
-        ),
-        Task(
-            description="评估这些方案的技术实现路径和风险。",
-            expected_output="每个方案的技术评估。",
-            agent=counsel,
-        ),
-        Task(
-            description="汇总讨论结果，给出最终推荐方案。",
-            expected_output="最终推荐方案及理由。",
-            agent=reviewer,
-        ),
-    ]
-
-
-    team = AgentTeam(
-        agents=[productor, engineer, counsel, reviewer],
-        tasks=tasks,
-        process="hierarchical",
-        llm=llm,
-        # hierarchical 的协调者(Manager)不读上面 agents 的 llm=，而读这个
-        # 参数（或 env OPENAI_MODEL_NAME），不设定的话库内部会回退 gpt-4o-mini。
-        # ⚠ 必须是模型名字符串，不能是 LLM 实例（否则 _create_llm_instance 包
-        #   一层 LLM(model=<实例>) 时报 'LLM' object has no attribute 'lower'）。
-        manager_llm=praison_chat_model,
-    )
-
-    team.start()

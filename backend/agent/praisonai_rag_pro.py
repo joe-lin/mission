@@ -8,7 +8,7 @@
 #
 # 切块严格复刻 vector_store.py 的 VectorStoreService：
 #   RecursiveCharacterTextSplitter(separators, chunk_size=200, chunk_overlap=20, length_function=len)
-#   抽取与项目一致：PDF 用 PyPDFLoader（按页）、TXT 用 TextLoader。
+#   抽取与项目一致：PDF 用 pypdf（按页）、TXT 直接读取。
 # 预切块后每块写成一个 .txt，交给 praisonaiagents；chunk_size 撑到 1_000_000，
 # chonkie 不会再二次切分，从而保证每文件 = 1 块，边界与 B 完全一致。
 #
@@ -22,7 +22,7 @@ for _p in (_AGENT_DIR, _PROJ_ROOT):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from langchain_text_splitters import RecursiveCharacterTextSplitter
+from rag.text_splitter import RecursiveCharacterTextSplitter
 from utils.file_handler import pdf_loader, txt_loader, listdir_with_allowed_type
 from settings import (
     separators, chunk_size, chunk_overlap, data_path, allow_knowledge_file_type,

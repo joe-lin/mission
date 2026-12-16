@@ -1,8 +1,10 @@
 """B10 · agent 包根：Agent / LLM 相关脚本统一落在 backend/agent/ 下再细分。
 
-目录分层（Joe 2026-11-14 指令）：
+目录分层（Joe 2026-11-14 指令；2026-12-16 更新 Agent 工厂口径）：
     agent/llm/        LLM 服务，由 agent/llm/factory.py 衍生
-    agent/runtime/    真实 Agent 执行，由 agent/agent_factory.py 衍生
+    agent/runtime/    真实 Agent 执行，统一由 agent/agent_factory.py 衍生
+                      （factory / build_agent / async_run / run_chat_team_async 等；
+                       旧 agent/agent_factory.py 仅遗留讨论演示脚本使用，不再是生产入口）
     agent/roles/      统一角色资产注册表（议事/职能/投资角色）
     agent/tools/      既有工具（含真实副作用，B10 默认不挂载）
 

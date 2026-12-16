@@ -7,7 +7,7 @@ import pytest
 @pytest.mark.asyncio
 async def test_cli_runs_through_mission_agent_task_team(monkeypatch):
     from agent.runtime import chat_agent
-    from agent.production_factory import factory as agent_factory
+    from agent.agent_factory import factory as agent_factory
     from app.services import agent_adapter_service
 
     await_calls: dict = {}
@@ -20,7 +20,7 @@ async def test_cli_runs_through_mission_agent_task_team(monkeypatch):
     monkeypatch.setattr(agent_adapter_service, "invoke_sync", fake_invoke)
 
     def fake_build_mission_agent(instructions, **kwargs):
-        from agent.production_factory import _guard_wrap
+        from agent.agent_factory import _guard_wrap
 
         await_calls["instructions"] = instructions
         tools = [_guard_wrap(fn, None) for fn in (kwargs.get("tools") or [])]
@@ -62,7 +62,7 @@ async def test_cli_runs_through_mission_agent_task_team(monkeypatch):
 async def test_sdk_chat_passes_real_prompt_to_task(monkeypatch):
     """回归：纯聊天必须把真实 prompt 交给 Task/AgentTeam，不能只给通用模板句。"""
     from agent.runtime import chat_agent
-    from agent.production_factory import factory as agent_factory
+    from agent.agent_factory import factory as agent_factory
 
     captured: dict = {}
 

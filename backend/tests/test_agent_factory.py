@@ -10,9 +10,9 @@ import pytest
 
 pytest.importorskip("praisonaiagents", reason="生产工厂测试需要 PraisonAI（agentenv）")
 
-from agent.production_factory import (
+from agent.agent_factory import (
     drain_tool_call_capture, factory, build_agent, _collect_answer, _guard_wrap,
-    run_async, start_tool_call_capture,
+    async_run, start_tool_call_capture,
 )
 
 
@@ -69,7 +69,7 @@ def test_collect_answer_variants():
 
 
 def test_contextvars_propagate_via_copy_context():
-    """验证 run_async 采用 copy_context 传播 capture 的机制（不依赖真实 LLM）。
+    """验证 async_run 采用 copy_context 传播 capture 的机制（不依赖真实 LLM）。
 
     主线程先 set 缓冲（等价 start_capture），copy_context 传给 executor 线程；
     线程内追加（等价工具 drain 前写入），主线程仍能从原 ctx.run 读回全部内容。
@@ -111,7 +111,7 @@ def test_guard_wrap_records_each_tool_call():
     assert drain_tool_call_capture() == []
 
 
-def test_run_async_propagates_tool_capture_to_trace():
+def test_async_run_propagates_tool_capture_to_trace():
     def search_tool(query: str) -> str:
         return "ok"
 
@@ -125,7 +125,7 @@ def test_run_async_propagates_tool_capture_to_trace():
     token = start_tool_call_capture()
 
     async def scenario():
-        result = await run_async("question", FakeAgent())
+        result = await async_run("question", FakeAgent())
         return result, drain_tool_call_capture(token)
 
     result, calls = asyncio.run(scenario())

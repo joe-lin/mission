@@ -56,9 +56,9 @@ class AgentRunner:
                 adapter_id=spec.adapter_id, config=spec.adapter_config,
                 session_id=spec.session_id, mode=RunMode.LIVE,
             )
-        # 工作流 agent 节点统一由 PraisonAI Agent 驱动（production_factory）。
+        # 工作流 agent 节点统一由 PraisonAI Agent 驱动（agent_factory）。
         # 只读边界由 _READONLY_INSTRUCTIONS 注入 instructions；无工具、无副作用。
-        from agent.production_factory import factory as agent_factory
+        from agent.agent_factory import factory as agent_factory
         from agent.roles.registry import resolve_role_id
 
         instructions = f"{_READONLY_INSTRUCTIONS}\n\n{spec.prompt}"

@@ -5,7 +5,7 @@ sys.path.append(str(Path(__file__).parent.parent))
 
 from langchain_chroma import Chroma
 from langchain_core.documents import Document
-from langchain_text_splitters import RecursiveCharacterTextSplitter
+from rag.text_splitter import RecursiveCharacterTextSplitter
 
 
 
