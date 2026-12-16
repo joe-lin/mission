@@ -69,6 +69,12 @@ MANIFESTS: dict[str, CapabilityManifest] = {
             permissions=[], enabled=True,
             executor_binding="prompt_only", timeout_s=1, retry=0,
         ),
+        CapabilityManifest(
+            name="workflow", kind="skill", version="1.0",
+            description="把入参已明确的任务交给 Mission 后台工作流执行；入参缺失时先在对话里追问，不得直接启动工作流。",
+            permissions=[], enabled=True,
+            executor_binding="prompt_only", timeout_s=1, retry=0,
+        ),
     ]
 }
 

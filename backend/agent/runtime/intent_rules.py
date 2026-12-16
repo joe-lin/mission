@@ -18,6 +18,12 @@ _TASK_NOUN_RE = re.compile(
     r"(脚本|代码|文件|页面|网页|网站|程序|功能|接口|报告|文档|工具|组件|应用|系统|\.py|\.html|\.js|\.ts|\.md)"
 )
 _CONSULT_RE = re.compile(r"(什么是|为什么|解释一下|讲讲|聊聊|区别是|原理是|介绍一下)")
+# 探索式澄清：用户还没给出明确交付物，只是想先把需求聊清楚。
+# 即使命中「任务动词 + 产物名词」，也不能直接派发后台工作流。
+_CLARIFY_RE = re.compile(
+    r"(不知道怎么开始|不知道如何开始|不知道从哪开始|怎么开始|如何开始|从哪开始"
+    r"|还没想好|没有想好|先聊聊|先讨论|怎么规划|如何规划|给点建议)"
+)
 
 _DELIVERY_RE = re.compile(r"(合并|合代码|merge|上线|发版|部署|deploy|发\s*PR|发布到线上|灰度)")
 _STOCK_RE = re.compile(
@@ -65,6 +71,9 @@ def _is_task_request(message: str) -> bool:
         return False
     # 纯咨询优先排除（除非同时含明确任务动词）
     if _CONSULT_RE.search(text) and not _TASK_VERB_RE.search(text):
+        return False
+    # 探索式澄清优先于任务关键词：这类消息要先对话，不启动工作流。
+    if _CLARIFY_RE.search(text):
         return False
     return bool(_TASK_VERB_RE.search(text) and _TASK_NOUN_RE.search(text))
 

@@ -63,6 +63,35 @@ def _extract_workflow_task(text: str) -> tuple[str, list[dict]]:
     return cleaned, starts
 
 
+_SLOT_LABELS = {
+    "symbol": "股票代码",
+    "target_file": "目标文件名（含扩展名）",
+    "theme": "绘本主题",
+    "title": "文章标题",
+}
+
+
+def _missing_workflow_slots(intent, workflow_starts: list[dict]) -> list[str]:
+    """工作流入参缺失检查：对每条 start 反查意图必填槽，缺失则拦下执行。"""
+    from agent.runtime.intent_catalog import intent_for_workflow
+
+    filled = dict(intent.filled_slots())
+    for start in workflow_starts:
+        for key, value in (start or {}).items():
+            if isinstance(value, str) and value.strip():
+                filled[key] = value.strip()
+
+    missing: list[str] = []
+    for start in workflow_starts:
+        definition = intent_for_workflow(str(start.get("workflow_id") or ""))
+        if not definition:
+            continue
+        for slot in definition.required_slots:
+            if slot not in missing and not str(filled.get(slot) or "").strip():
+                missing.append(slot)
+    return missing
+
+
 def _normalize_chat_role(raw) -> str:
     """把历史行的 role 归一到 user / assistant，杜绝空值被当成用户。
 
@@ -288,6 +317,7 @@ async def chat(
         if image_path:
             attachment_service.remove(image_path)
     usage = dict(usage or {})
+    forced_clarification = False
     # 统一意图 trace：无论 shadow 还是 active 都随响应回传，供前端/评估对比。
     usage["intent_trace"] = intent_payload
 
@@ -351,20 +381,22 @@ async def chat(
             reply = cleaned_reply
             workflow_starts.extend(marked_starts)
 
-    # 服务端兜底：对所有路径生效，不只 CLI。
-    # 主聊天窗口（agent_id 空）走 SDK 默认模型、没有 CLI 标记通道，模型可能直接在
-    # 聊天里吐出完整产物（如整段 HTML）而不走闭环；CLI 模型也可能忽略标记协议、
-    # 口头承诺"我来写"却不落盘。两种情况下统一交由 _task_fallback 兜住。
-    explicit_starts = bool(workflow_starts)
-    workflow_starts, ack = _task_fallback(body.message, workflow_starts)
-    if ack:
-        reply = ack
-
-    # 阶段一兼容桥接：IntentEnvelope → 既有 workflow_starts 契约。
-    # 默认 shadow（开关关闭）时完全不改动上面的任何路由决策；开启后仅在
-    # 「没有显式工具/CLI 派发」时让统一意图决定工作流，规则兜底保留为最后防线。
     import settings as app_settings
     intent_active = bool(getattr(app_settings, "intent_router_enabled", False))
+    explicit_starts = bool(workflow_starts)
+
+    # 统一意图路由开启后，派发权归 PraisonAI Agent（工具调用）与意图桥接；
+    # 服务端关键词兜底不再抢派发，避免「已理解意图却又立刻起工作流」。
+    if intent_active:
+        ack = ""
+    else:
+        # 仅 shadow 模式保留旧兜底，供未迁移场景/回归测试使用。
+        workflow_starts, ack = _task_fallback(body.message, workflow_starts)
+        if ack:
+            reply = ack
+
+    # 阶段一兼容桥接：IntentEnvelope → 既有 workflow_starts 契约。
+    # 仅在「没有显式工具/CLI 派发」时让统一意图决定工作流。
     if intent_active and intent.target_workflow and not explicit_starts:
         filled = intent.filled_slots()
         primary = {
@@ -404,6 +436,15 @@ async def chat(
             "公众号文章、绘本创作、通用文件/页面生成；也可以继续当作普通问答。"
             "请直接说明你想做哪一项。"
         )
+
+    # 工作流入参硬校验：无论由哪条派发路径产生，只要必填槽缺失，就先多轮澄清，不创建 run。
+    if workflow_starts:
+        missing = _missing_workflow_slots(intent, workflow_starts)
+        if missing:
+            labels = [_SLOT_LABELS.get(slot, slot) for slot in missing]
+            reply = "为了准确启动工作流，请先补充：" + "、".join(labels) + "。"
+            workflow_starts = []
+            forced_clarification = True
 
     # 关键：所有派发路径（SDK 工具 / CLI 标记 / _task_fallback 兜底）统一注入附件。
     # 之前只在 SDK 工具分支合并 attachments，_task_fallback 新建的 start 完全没有
@@ -581,8 +622,9 @@ async def chat(
             from app.core.logging import get_logger
             get_logger().warning("dreaming enqueue failed: %s: %s", type(exc).__name__, exc)
 
-    # 阶段二：生效模式下把对话级任务状态写成 audit_log 快照（与 chat 同事务）。
-    if intent_active:
+    # 阶段二：生效模式或工作流入参澄清时，把对话级任务状态写成 audit_log 快照（与 chat 同事务），
+    # 让用户下一轮补充的槽位能在本议题内继续累积。
+    if intent_active or forced_clarification:
         try:
             from app.services import task_state_service
             filled = intent.filled_slots()

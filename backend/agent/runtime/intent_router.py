@@ -176,8 +176,11 @@ def _apply_policy(envelope: IntentEnvelope, *, clarification_enabled: bool = Fal
         out.target_workflow = ""
         if not out.reason:
             out.reason = "低置信/未知意图，按普通问答处理"
-    # 股票/绘本缺必填槽位时即使置信高也不能盲派发；其余仅在低置信档澄清。
-    strict_intents = {"stock_analysis", "picture_book"}
+    # 会派发工作流的意图缺必填槽位时一律先澄清，不因高置信度盲派发。
+    strict_intents = {
+        "stock_analysis", "picture_book", "artifact_task",
+        "code_delivery", "wechat_publish",
+    }
     if clarification_enabled and out.missing_slots and (
         out.confidence < 0.8 or out.intent_name in strict_intents
     ):

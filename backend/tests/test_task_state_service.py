@@ -26,6 +26,12 @@ async def _fake_run(prompt, mode, **kwargs):
     return ("reply", None, {})
 
 
+async def _fake_run_with_workflow(prompt, mode, **kwargs):
+    return ("reply", None, {
+        "workflow_starts": [{"workflow_id": "default", "request": "写一个登录页面"}],
+    })
+
+
 def test_chat_key_prefers_group_then_session():
     assert task_state_service.chat_key("g1", "s1") == "g1"
     assert task_state_service.chat_key("", "s1") == "s1"
@@ -76,6 +82,20 @@ async def test_shadow_mode_only_writes_trace(db_session, monkeypatch):
     trace = json.loads(next(r[1] for r in rows if r[0] == "intent_trace"))
     assert trace["phase"] == "shadow"
     assert trace["intent_name"] == "artifact_task"
+
+
+@pytest.mark.asyncio
+async def test_workflow_missing_slots_is_clarified_even_in_shadow(db_session, monkeypatch):
+    monkeypatch.setattr(settings, "intent_router_enabled", False)
+    monkeypatch.setattr(agent_chat_service.chat_agent, "run", _fake_run_with_workflow)
+
+    out = await agent_chat_service.chat(
+        db_session,
+        AgentChatIn(message="写一个登录页面", mode="dry_run", group_id="g-slot"),
+    )
+
+    assert out.workflow_starts == []
+    assert "目标文件名" in out.reply
 
 
 @pytest.mark.asyncio

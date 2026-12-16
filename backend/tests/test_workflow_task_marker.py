@@ -44,6 +44,8 @@ def test_is_task_request():
     assert not _is_task_request("什么是微服务架构？")
     assert not _is_task_request("解释一下这段代码为什么报错")
     assert not _is_task_request("聊聊你的看法")
+    # 探索式澄清：即使含「做 + 小程序」也不触发工作流
+    assert not _is_task_request("你知道我想做管家小程序，但是不知道怎么开始")
     # 只有动词或只有名词：不触发
     assert not _is_task_request("帮我修改一下")
     assert not _is_task_request("这段代码不错")
@@ -87,6 +89,12 @@ def test_task_fallback_skips_when_start_exists():
 
 def test_task_fallback_skips_consultation():
     starts, ack = _task_fallback("解释一下这段代码为什么报错", [])
+    assert starts == []
+    assert ack == ""
+
+
+def test_task_fallback_skips_exploratory_clarification():
+    starts, ack = _task_fallback("你知道我想做管家小程序，但是不知道怎么开始", [])
     assert starts == []
     assert ack == ""
 

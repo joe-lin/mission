@@ -380,7 +380,7 @@ function toggleToolMenu(which) {
 
 const skills = [
   { id: 'grill-me', label: 'grill-me', desc: '深度需求访谈，层层追问厘清目标与约束' },
-  { id: 'workflow', label: 'workflow', desc: '把共识交给工作流推进落地（/workflow -name 工作流ID -text "需求"）' },
+  { id: 'workflow', label: 'workflow', desc: '把共识交给 Mission 调度工作流推进落地（缺参会先追问）' },
   { id: 'skill-creator', label: 'skill-creator', desc: '创建新技能或更新现有技能，扩展 agent 的专用知识、工作流与工具' },
   { id: 'frontend-design', label: 'frontend-design', desc: '生成有设计感、生产级的前端界面，避免千篇一律的 AI 风格' }
 ]
@@ -547,23 +547,7 @@ async function submit() {
   }
   const attachments = editorAttachments()
   if (!text && !attachments.image && !attachments.file && !skill) return
-  if (!agentMode.value && skill === 'workflow') {
-    if (!text) {
-      const msg = '请在工作流技能旁填写要交给工作流的需求/共识'
-      store.appendWorkflowChatMessages(null, [
-        { role: 'user', text: raw },
-        { role: 'assistant', agentName: '工作流', text: msg }
-      ])
-      store.showToast(msg)
-      clearEditor(); draft.value = ''; syncAttachState()
-      return
-    }
-    const context = (store.chatMessages || []).slice(-12)
-      .map((m) => `${m.role === 'user' ? '用户' : 'Agent'}：${m.text || ''}`).join('\n')
-    clearEditor(); draft.value = ''; syncAttachState()
-    await store.launchWorkflowFromChat(`/workflow ${text}`, { context, skill })
-    return
-  }
+  // 工作流也是 Mission 可调度的技能：不在此处直连启动，统一交给后端 Agent 判断与澄清。
   // 技能名只走结构化 body.skill，不改写用户原文。
   const message = text || (attachments.image ? '[图片]' : attachments.file ? '[文件]' : '')
   lastPayload = {

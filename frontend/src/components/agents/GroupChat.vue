@@ -590,24 +590,7 @@ async function send() {
   if ((!text && !attachments && !skill) || store.groupSending) return
   // 技能名只走结构化 skill 参数，不改写用户原文。
   const message = text || (attachments?.image ? '[图片]' : attachments?.file ? '[文件]' : '')
-  const wfMatch = message.match(/^\/workflow\s*([\s\S]*)$/)
-  if (wfMatch) {
-    const req = wfMatch[1].trim()
-    if (!req) {
-      const msg = '请在工作流技能旁填写要交给工作流的需求/共识'
-      store.appendWorkflowChatMessages(group.value?.id, [
-        { role: 'user', text: message },
-        { role: 'assistant', agentName: '工作流', text: msg }
-      ])
-      store.showToast(msg)
-      closeMention(); closeToolMenus(); clearEditor(); draft.value = ''
-      return
-    }
-    closeMention(); closeToolMenus(); clearEditor(); draft.value = ''
-    pendingImage.value = ''; pendingFile.value = null
-    await store.launchWorkflowFromChat(`/workflow ${req}`, { groupId: group.value?.id, skill })
-    return
-  }
+  // 工作流统一作为技能交给 Mission Agent 判断，不在前端直连启动。
   closeMention()
   closeToolMenus()
   // @ 目标也从同一份实时文本解析（支持多人）：store 会为每位被 @ 的成员各请求一次、各回一条。

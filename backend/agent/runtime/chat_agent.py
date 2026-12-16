@@ -471,6 +471,9 @@ async def run(
                 "\n当用户明确要求启动工作流或执行复杂任务（如「分析某股票是否买入」「跑一遍代码交付」）时，"
                 "调用 start_workflow 填好 workflow_id 与 request；股票分析还要填 symbol；"
                 "不要用纯文字承诺代替实际启动；进度和结论会在聊天里以卡片呈现。"
+                "\n若用户只是说「不知道怎么开始 / 还没想好 / 先聊聊 / 怎么规划」等探索式澄清，"
+                "即使提到了产品/程序，也不要调用 start_workflow；先在对话里把需求、范围、交付物问清楚，"
+                "等用户明确要求执行后再启动工作流。"
             )
             if "wechat-publisher" in callable_by_name:
                 tool_hint += (
