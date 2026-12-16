@@ -36,7 +36,7 @@ onMounted(() => store.bootstrap())
     <div class="app-body">
       <AppSidebar />
       <main class="app-main">
-        <component :is="currentView" v-bind="currentProps" />
+        <component v-if="store.authReady" :is="currentView" v-bind="currentProps" />
       </main>
     </div>
   </div>

@@ -4,7 +4,7 @@
 
 除主流程外，还提供 Mission 对话（单聊/群聊）、智能体与 AI 团队目录、自研画布的通用工作流 DAG（运行/审批/重试）、历史议题归档与审计回看。
 
-- 生产地址：https://www.datastory.chat
+- 生产地址：https://mission.datastory.chat
 - 上游需求与设计：`docs/prd.md`、`docs/design.md`；现行架构：`docs/arch.md`（v2.0）
 
 ---
@@ -117,7 +117,7 @@ CI（`.github/workflows/main.yml`）在 push 到 `main` / 打 `v*.*.*` tag / 手
 5. **构建镜像**：Buildx 构建根目录 `Dockerfile`，推送 GHCR（`ghcr.io/joe-lin/mission`），cosign 签名
 6. **部署**：先把仓库版 `deploy.sh` 和前端 artifact 一起 SCP 到生产机 `/home/ubuntu/mission/`，再 SSH 执行更新后的 `deploy.sh`（登录 GHCR → 拉 mission 镜像 → alembic 迁移 → `up -d --force-recreate` → 验收 → 前端 `dist` 原子替换）
 
-生产环境由 `docker-compose.yml` 编排 `mission` / `logto` / `postgres` 三服务，mission 监听 `8003`。前端静态目录由 `deploy.sh` 自动维护在 `/home/ubuntu/mission/frontend/dist`；Nginx 需一次性把 root 指向该目录，并把 `/api/` 反代到 `127.0.0.1:8003`（保留前缀）。因目录名固定，前端替换后无需 reload Nginx。手动执行 `deploy.sh` 且未上传前端产物时会跳过前端步骤，仅部署后端。生产机上的 `deploy.sh` 每次发布会被仓库版本自动覆盖，无需手工同步；`docker-compose.yml`、`.env` 与 GHCR 凭据独立维护，不在本仓库内。
+生产环境由 `docker-compose.yml` 编排 `mission` / `logto` / `postgres` 三服务，mission 监听 `8003`。Mission 独立部署在 `https://mission.datastory.chat`，与 `www.datastory.chat` 上的其它应用隔离；该子域的 Nginx 需一次性配置 root 为 `/home/ubuntu/mission/frontend/dist`，并把 `/api/` 反代到 `127.0.0.1:8003`（保留前缀）。前端静态目录由 `deploy.sh` 自动维护；因目录名固定，前端替换后无需 reload Nginx。手动执行 `deploy.sh` 且未上传前端产物时会跳过前端步骤，仅部署后端。生产机上的 `deploy.sh` 每次发布会被仓库版本自动覆盖，无需手工同步；`docker-compose.yml`、`.env` 与 GHCR 凭据独立维护，不在本仓库内。
 
 手动构建：
 

@@ -38,7 +38,7 @@ export const useMissionStore = defineStore('mission', {
     chatScope: 'main',
     chatPhase: 'idle',
     chatLoading: false,
-    chatError: null,
+    chatError: null, historyError: null,
     chatSessions: [],
     currentChatSessionId: '',
     aiSessions: [],
@@ -63,6 +63,9 @@ export const useMissionStore = defineStore('mission', {
   getters: {
     currentGroup(state) {
       return state.groupSessions.find(g => g.id === state.currentGroupId) || null
+    },
+    authBlocked(state) {
+      return state.authRequired && !state.authUser
     },
   },
 
@@ -392,6 +395,7 @@ export const useMissionStore = defineStore('mission', {
     },
     async loadChatHistory(groupId = 'ungrouped', sessionId = '') {
       const gid = groupId || 'ungrouped'
+      this.historyError = null
       try {
         // 单聊传 sessionId 隔离；群聊不传（按 group 隔离）。
         const out = await MissionRepository.getAgentChatHistory(gid, 500, sessionId)
@@ -414,7 +418,8 @@ export const useMissionStore = defineStore('mission', {
         else this.chatMessages = normalized
         return normalized
       } catch (e) {
-        this.chatError = e.message || '加载聊天历史失败'
+        // 历史加载失败保留本地消息，不能写进 chatError：那会被渲染成「发送失败」并提供误导性的重试。
+        this.historyError = e.message || '加载聊天历史失败'
         return []
       }
     },

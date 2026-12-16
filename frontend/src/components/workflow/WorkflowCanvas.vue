@@ -279,7 +279,7 @@ let panStart = null
 let lastNodeTap = { id: '', at: 0 }
 
 onMounted(async () => {
-  if (!(store.agentCatalog?.agents || []).length) store.loadCatalogs()
+  if (!store.authBlocked && !(store.agentCatalog?.agents || []).length) store.loadCatalogs()
   window.addEventListener('keydown', onKeydown)
   await nextTick()
   fit()

@@ -618,6 +618,7 @@ async function removeWorkflow(id) {
 }
 
 async function load(version = null) {
+  if (store.authBlocked) return
   const link = store.workflowDeepLink
   if (link?.workflow_id && link?.run_id) {
     workflowId.value = link.workflow_id

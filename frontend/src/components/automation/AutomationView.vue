@@ -120,7 +120,7 @@ const selected = ref(null)
 
 const form = reactive({ kind: 'follow_up', dueAt: '', intervalMin: 60, prompt: '' })
 
-onMounted(() => { store.loadTimers() })
+onMounted(() => { if (!store.authBlocked) store.loadTimers() })
 
 const CATEGORY_LABELS = { work: '工作', life: '生活' }
 const templates = [

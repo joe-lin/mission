@@ -167,6 +167,7 @@ async function reviewDiff(step, decision) {
 }
 
 onMounted(() => {
+  if (store.authBlocked) return
   store.fetchEvents()
   store.fetchCases()
   store.fetchUsage()

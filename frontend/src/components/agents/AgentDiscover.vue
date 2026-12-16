@@ -316,7 +316,7 @@ function onBackendChoice() {
   previewResult.value = ''
 }
 
-onMounted(() => { store.loadAgentAdapters() })
+onMounted(() => { if (!store.authBlocked) store.loadAgentAdapters() })
 
 const isTeams = computed(() => props.mode === 'teams')
 const isSkills = computed(() => props.mode === 'skills')

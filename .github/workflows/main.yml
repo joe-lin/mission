@@ -187,7 +187,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: production
-      url: https://www.datastory.chat
+      url: https://mission.datastory.chat
     steps:
       - name: Download frontend artifact
         uses: actions/download-artifact@v4

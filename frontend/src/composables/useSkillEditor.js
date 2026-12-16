@@ -8,7 +8,7 @@ import { ref, nextTick } from 'vue'
  *     <b class="sci-x">×</b> 🎨 frontend-design
  *   </span>
  * 关闭按钮在左侧（默认隐藏，hover 时替换图标显示）。
- * 发送时从 DOM 读取纯文本（含技能名，便于后端 detect_requested_skills 识别）
+ * 发送时从 DOM 读取纯文本（不含 chip 文本，保留用户原文）
  * 与结构化 skills 列表（供 body.skill 精确传递）。
  *
  * 两个聊天组件（AgentChat / GroupChat）共用，保证交互一致。

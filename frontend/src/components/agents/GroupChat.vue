@@ -588,16 +588,15 @@ async function send() {
     text = skillMatch[2].trim()
   }
   if ((!text && !attachments && !skill) || store.groupSending) return
-  // 把技能名拼进正文：聊天记录可读，后端 detect_requested_skills 也能从文本识别。
-  const skillText = chips.length ? `利用技能/${chips.join('、')} ` : ''
-  const bodyText = `${skillText}${text}`.trim()
-  const wfMatch = bodyText.match(/^\/workflow\s*([\s\S]*)$/)
+  // 技能名只走结构化 skill 参数，不改写用户原文。
+  const message = text || (attachments?.image ? '[图片]' : attachments?.file ? '[文件]' : '')
+  const wfMatch = message.match(/^\/workflow\s*([\s\S]*)$/)
   if (wfMatch) {
     const req = wfMatch[1].trim()
     if (!req) {
       const msg = '请在工作流技能旁填写要交给工作流的需求/共识'
       store.appendWorkflowChatMessages(group.value?.id, [
-        { role: 'user', text: bodyText },
+        { role: 'user', text: message },
         { role: 'assistant', agentName: '工作流', text: msg }
       ])
       store.showToast(msg)
@@ -612,10 +611,9 @@ async function send() {
   closeMention()
   closeToolMenus()
   // @ 目标也从同一份实时文本解析（支持多人）：store 会为每位被 @ 的成员各请求一次、各回一条。
-  const mentions = detectMentionsFromText(bodyText)
+  const mentions = detectMentionsFromText(message)
   const agentId = mentions[0]?.id || ''
   const agentIds = mentions.map((m) => m.id)
-  const message = bodyText || (attachments?.image ? '[图片]' : attachments?.file ? '[文件]' : '')
   clearEditor(); draft.value = ''
   pendingImage.value = ''
   pendingFile.value = null

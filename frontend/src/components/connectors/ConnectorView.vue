@@ -246,7 +246,7 @@ async function onTestMcp(c) {
   }
 }
 
-onMounted(() => { if (!store.connectors.builtins.length) store.loadConnectors() })
+onMounted(() => { if (!store.authBlocked && !store.connectors.builtins.length) store.loadConnectors() })
 </script>
 
 <style scoped>

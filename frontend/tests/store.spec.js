@@ -5,6 +5,29 @@ import MissionRepository from '../src/services/repository'
 
 describe('事件工作台 store', () => {
   beforeEach(() => setActivePinia(createPinia()))
+  afterEach(() => vi.restoreAllMocks())
+
+  it('authBlocked 仅在认证开启且未登录时为真', () => {
+    const store = useMissionStore()
+    expect(store.authBlocked).toBe(false)
+    store.authRequired = true
+    expect(store.authBlocked).toBe(true)
+    store.authUser = { sub: 'u' }
+    expect(store.authBlocked).toBe(false)
+  })
+
+  it('loadChatHistory 超时不写 chatError', async () => {
+    vi.spyOn(MissionRepository, 'getAgentChatHistory').mockRejectedValue(
+      new Error('请求超时（30s）：/agents/chat/history'),
+    )
+    const store = useMissionStore()
+    store.chatError = null
+
+    await store.loadChatHistory('ungrouped', 's1')
+
+    expect(store.chatError).toBeNull()
+    expect(store.historyError).toContain('请求超时')
+  })
 
   it('fetchEvents 从仓库加载事件列表', async () => {
     vi.spyOn(MissionRepository, 'listEvents').mockResolvedValue({

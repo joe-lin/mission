@@ -337,6 +337,7 @@ async function decideToolCard(index, decision) {
 }
 
 function refreshWorkflowCards() {
+  if (store.authBlocked) return
   store.chatMessages.forEach((m, i) => {
     const card = m?.workflow_card
     if (card?.workflow_id && card?.run_id && !TERMINAL_CARD_STATUSES.includes(card.status)) {
@@ -563,10 +564,8 @@ async function submit() {
     await store.launchWorkflowFromChat(`/workflow ${text}`, { context, skill })
     return
   }
-  // chip 的技能名拼进正文：聊天记录可读，后端 detect_requested_skills 也能从文本识别。
-  const skillText = chips.length ? `利用技能/${chips.join('、')} ` : ''
-  const bodyText = `${skillText}${text}`.trim()
-  const message = bodyText || (attachments.image ? '[图片]' : attachments.file ? '[文件]' : '')
+  // 技能名只走结构化 body.skill，不改写用户原文。
+  const message = text || (attachments.image ? '[图片]' : attachments.file ? '[文件]' : '')
   lastPayload = {
     message,
     image: attachments.image || null,
