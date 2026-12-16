@@ -67,7 +67,10 @@ async def test_multi_intent_expands_to_compatible_starts(db_session, monkeypatch
         return IntentEnvelope(
             intent_name="stock_analysis", domain="stock", action="analyze",
             target_workflow="stock-investment", confidence=0.9,
-            slots={"symbol": Slot(name="symbol", value="600519", status="filled")},
+            slots={
+                "symbol": Slot(name="symbol", value="600519", status="filled"),
+                "target_file": Slot(name="target_file", value="report.md", status="filled"),
+            },
             sub_intents=[SubIntent(name="artifact_task", priority=2,
                                    depends_on=["stock_analysis"])],
         )
