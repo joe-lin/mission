@@ -133,7 +133,8 @@ async def _persist_definition(
     if prev_version <= 0:
         definition.version = 1
     else:
-        runs = await chat_repo.list_workflow_runs(session, workflow_id, prev_version)
+        # 只需判断该版本是否跑过：limit=1 命中即停，无需扫描全部历史。
+        runs = await chat_repo.list_workflow_runs(session, workflow_id, prev_version, limit=1)
         definition.version = prev_version + 1 if runs else prev_version
     await chat_repo.insert_workflow(
         session, workflow_id, definition.model_dump(mode="json"),
@@ -359,7 +360,9 @@ async def list_runs(
     workflow_id: str, workflow_version: int | None = None,
     session: AsyncSession = Depends(get_session),
 ):
-    rows = await chat_repo.list_workflow_runs(session, workflow_id, workflow_version)
+    # 单工作流历史设宽松上限，倒序早停避免审计表随运行次数线性拖慢列表接口；
+    # 前端按时间重排，返回顺序变化不影响展示。
+    rows = await chat_repo.list_workflow_runs(session, workflow_id, workflow_version, limit=1000)
     out = []
     for row in rows:
         data = chat_repo.payload(row)

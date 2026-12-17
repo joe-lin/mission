@@ -266,9 +266,14 @@ async def latest_workflow_run(
 
 async def list_workflow_runs(
     session: AsyncSession, workflow_id: str, workflow_version: int | None = None,
-    actor_ref: str | None = None,
+    actor_ref: str | None = None, *, limit: int | None = None,
 ) -> list[AuditLog]:
-    """列出某工作流（可选指定版本）的运行投影，每条 run 取最新一行。"""
+    """列出某工作流（可选指定版本）的运行投影，每条 run 取最新一行。
+
+    limit 仅约束最终返回的 run 条数（None=不限制，保持兼容）。审计表 append-only，
+    workflow_id 存在 after_json 里无法下推到 SQL，故倒序扫描：命中目标 run 后尽早
+    break，避免随历史增长把每行 state JSON 全部反序列化。
+    """
     actor = _scope(actor_ref)
     stmt = (
         select(AuditLog)
@@ -276,7 +281,7 @@ async def list_workflow_runs(
             AuditLog.target_type == "workflow_run",
             AuditLog.action == "workflow_run_state",
         )
-        .order_by(AuditLog.id)
+        .order_by(AuditLog.id.desc())
     )
     rows = (await session.execute(_scoped_stmt(stmt, actor))).scalars().all()
     seen: dict[str, AuditLog] = {}
@@ -288,7 +293,12 @@ async def list_workflow_runs(
             state = data.get("state") or {}
             if state.get("workflow_version") != workflow_version:
                 continue
-        seen[str(data.get("run_id") or row.target_id or "")] = row
+        run_key = str(data.get("run_id") or row.target_id or "")
+        if run_key in seen:  # 倒序：每条 run 首遇即最新 state
+            continue
+        seen[run_key] = row
+        if limit is not None and len(seen) >= limit:
+            break
     return list(seen.values())
 
 

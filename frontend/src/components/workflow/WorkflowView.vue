@@ -400,6 +400,7 @@ const deciding = ref(false)
 const deleteTarget = ref(null)
 const deleting = ref(false)
 let source = null
+let loadSeq = 0  // 加载令牌：快速切换时旧响应不得覆盖新画布
 
 function updatedAtMs(wf) {
   const raw = String(wf?.updated_at || '')
@@ -629,14 +630,20 @@ async function load(version = null) {
   // 每次加载前统一清一次，避免上一次操作（如打开已删除的 run / 不存在的版本）
   // 的「资源不存在」在本次 DAG 已正常加载后仍残留在顶部。
   store.workflowError = null
-  await Promise.all([
-    store.loadWorkflow(workflowId.value, version),
-    store.loadWorkflowVersions(workflowId.value),
-    store.loadWorkflowRuns(workflowId.value, version),
-  ])
+  const seq = ++loadSeq
+  const wfId = workflowId.value
+  // 定义接口先返回就先渲染画布：DAG 不再被版本/运行历史拖住。
+  // 后者（尤其 /runs 会扫 append-only 审计表）在后台并行补齐，不阻塞画布出现。
+  await store.loadWorkflow(wfId, version)
+  if (seq !== loadSeq) return  // 已被更新的选择取代，避免旧响应覆盖新画布
   if (store.workflow?.definition) {
     definition.value = JSON.parse(JSON.stringify(store.workflow.definition))
   }
+  await Promise.all([
+    store.loadWorkflowVersions(wfId),
+    store.loadWorkflowRuns(wfId, version),
+  ])
+  if (seq !== loadSeq) return
   if (link?.run_id) {
     selectRun(link.run_id)   // 定位到聊天卡片指定的 run
   } else if (sortedRuns.value.length) {

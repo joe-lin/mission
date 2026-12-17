@@ -12,7 +12,10 @@ from app.services import skill_service
 async def db_session(migrated_engine):
     Session = async_sessionmaker(migrated_engine, expire_on_commit=False)
     async with Session() as s:
-        await s.execute(text("DELETE FROM audit_log WHERE target_id IN ('wf-a','wf-b','custom_skill')"))
+        await s.execute(text(
+            "DELETE FROM audit_log WHERE target_id IN "
+            "('wf-a','wf-b','custom_skill','run-old','run-new')"
+        ))
         await s.execute(text("DELETE FROM event WHERE event_id IN ('e-a','e-b')"))
         await s.commit()
         yield s
@@ -137,3 +140,27 @@ async def test_custom_skills_are_user_scoped(db_session):
     finally:
         scope.reset_actor_ref(token_b)
     assert names_b_again == ["skill-b"]
+
+
+@pytest.mark.asyncio
+async def test_workflow_runs_latest_state_and_limit(db_session):
+    """每条 run 取最新 state；limit 按最新 run 早停。"""
+    await chat_repo.insert_workflow_run(
+        db_session, "run-old", "wf-runs", {"workflow_id": "wf-runs", "run_id": "run-old", "status": "running"},
+    )
+    await chat_repo.insert_workflow_run(
+        db_session, "run-old", "wf-runs", {"workflow_id": "wf-runs", "run_id": "run-old", "status": "succeeded"},
+    )
+    await chat_repo.insert_workflow_run(
+        db_session, "run-new", "wf-runs", {"workflow_id": "wf-runs", "run_id": "run-new", "status": "failed"},
+    )
+    await db_session.commit()
+
+    rows = await chat_repo.list_workflow_runs(db_session, "wf-runs")
+    states = {chat_repo.payload(r)["state"]["run_id"]: chat_repo.payload(r)["state"]["status"] for r in rows}
+    assert states == {"run-old": "succeeded", "run-new": "failed"}  # 旧 run 取最新一条，非首次
+
+    limited = await chat_repo.list_workflow_runs(db_session, "wf-runs", limit=1)
+    limited_state = chat_repo.payload(limited[0])["state"]
+    assert limited_state["run_id"] == "run-new"  # 倒序早停：保留最新 run
+    assert len(limited) == 1
