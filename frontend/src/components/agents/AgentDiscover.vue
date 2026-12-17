@@ -1,15 +1,15 @@
 <template>
-  <section class="discover-view" role="region" :aria-label="isTeams ? 'AI 团队' : isSkills ? '技能库' : isTools ? '工具箱' : '智能体'">
+  <section class="discover-view" role="region" :aria-label="isTeams ? '专家团' : isSkills ? '技能库' : isTools ? '工具箱' : '智能体'">
     <header class="discover-head">
       <div class="view-tabs" role="tablist" aria-label="目录类型">
         <button type="button" class="view-tab" :class="{ active: !isTeams && !isSkills && !isTools }" :aria-selected="!isTeams && !isSkills && !isTools" @click="switchMode('agents')">智能体</button>
-        <button type="button" class="view-tab" :class="{ active: isTeams }" :aria-selected="isTeams" @click="switchMode('teams')">AI 团队</button>
+        <button type="button" class="view-tab" :class="{ active: isTeams }" :aria-selected="isTeams" @click="switchMode('teams')">专家团</button>
         <button type="button" class="view-tab" :class="{ active: isSkills }" :aria-selected="isSkills" @click="switchMode('skills')">技能库</button>
         <button type="button" class="view-tab" :class="{ active: isTools }" :aria-selected="isTools" @click="switchMode('tools')">工具箱</button>
       </div>
       <div class="discover-actions">
-        <input v-model="query" class="discover-search" type="search" :placeholder="isTeams ? '搜索 AI 团队...' : isSkills ? '搜索技能...' : isTools ? '搜索工具...' : '搜索智能体...'" />
-        <AppButton v-if="!isSkills && !isTools" variant="accent" size="sm" @click="openCreate">＋ {{ isTeams ? '创建我的 AI 团队' : '创建我的智能体' }}</AppButton>
+        <input v-model="query" class="discover-search" type="search" :placeholder="isTeams ? '搜索专家团...' : isSkills ? '搜索技能...' : isTools ? '搜索工具...' : '搜索智能体...'" />
+        <AppButton v-if="!isSkills && !isTools" variant="accent" size="sm" @click="openCreate">＋ {{ isTeams ? '创建我的专家团' : '创建我的智能体' }}</AppButton>
       </div>
     </header>
 
@@ -111,7 +111,7 @@
     <!-- 自定义创建弹窗 -->
     <div v-if="createOpen" class="modal-mask" @click.self="createOpen = false">
       <div class="modal-box" role="dialog" aria-modal="true">
-        <div class="modal-title">{{ mode === 'teams' ? '创建我的 AI 团队' : '创建我的智能体' }}</div>
+        <div class="modal-title">{{ mode === 'teams' ? '创建我的专家团' : '创建我的智能体' }}</div>
         <label class="field"><span>名称</span><input v-model="form.name" maxlength="40" placeholder="例如：增长分析团" /></label>
         <label class="field"><span>描述</span><input v-model="form.description" maxlength="200" placeholder="一句话说明用途" /></label>
         <template v-if="mode === 'teams'">
@@ -594,8 +594,13 @@ async function onDelete(item) {
 .preview-out { margin: 0; padding: 8px 10px; border-radius: 6px; background: var(--paper-2, #F3EFE9); color: var(--ink); font-size: var(--fs-11); white-space: pre-wrap; word-break: break-all; }
 .form-error { font-size: var(--fs-11); color: var(--bad); margin-bottom: var(--s2); }
 .modal-actions { display: flex; justify-content: flex-end; gap: var(--s2); }
-/* 技能库卡片 */
-.skill-card .card-name { font-family: var(--mono, monospace); }
+/* 技能库卡片：技能名常较长（等宽字体），独占一行完整显示，徽章换行，避免被省略号截断 */
+.skill-card .card-title-row { flex-wrap: wrap; row-gap: 6px; }
+.skill-card .card-name {
+  font-family: var(--mono, monospace);
+  flex: 1 1 100%; white-space: normal; overflow: visible; text-overflow: clip;
+  overflow-wrap: anywhere; word-break: break-word;
+}
 .skill-card .card-badge { color: var(--chat-brand-strong, #6F9C82); border-color: var(--chat-brand, #8DB89E); }
 .skill-binding { font-family: var(--mono, monospace); font-size: var(--fs-10); color: var(--muted); }
 .skill-meta { font-size: var(--fs-10); color: var(--muted); }
