@@ -40,6 +40,21 @@ def test_prompt_only_skill_prompt_excludes_side_effect_skills():
     assert tool_registry.prompt_only_skill_prompt(["wechat-publisher"]) == ""
 
 
+def test_grill_me_injects_real_protocol_not_alias():
+    """grill-me 的 SKILL.md 只是入口别名，必须解析为 grilling 访谈协议全文。
+
+    回归点：PraisonAI 无 Skill 工具，原样注入 "Call the Skill tool" 等于没注入，
+    用户选中 grill-me 后模型会当作普通闲聊回答，访谈技能静默失效。
+    """
+    block = tool_registry.prompt_only_skill_prompt(["grill-me"])
+    assert "grill-me" in block
+    assert "必须严格遵循" in block
+    assert "Call the Skill tool" not in block          # 不能是无效别名
+    assert "design tree" in block.lower()              # 必须是真实访谈协议
+    assert "frontier" in block.lower()
+    assert "**Q1**" in block                            # 协议含逐轮追问格式
+
+
 @pytest.mark.asyncio
 async def test_agent_node_injects_skill_body_into_prompt(monkeypatch):
     """端到端：_real_agent_handler 收到 skills inputs 时，prompt 含技能正文。"""

@@ -73,6 +73,43 @@ async def test_chat_injects_skill_body_for_direct_answer(db_session, monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_chat_grill_me_injects_real_protocol(db_session, monkeypatch):
+    """选中 grill-me 时，直达回答的 prompt 必须是真实访谈协议，不是无效别名。
+
+    回归点：grill-me/SKILL.md 只有 "Call the Skill tool with grilling"，
+    PraisonAI 无此工具，原样注入会让访谈技能静默失效（表现为普通闲聊回答）。
+    """
+    from app.services import agent_chat_service, agent_adapter_service
+
+    captured: dict = {}
+
+    async def fake_run(prompt, mode, **kwargs):
+        captured["prompt"] = prompt
+        return "回答完毕", None, {"tool_calls": []}
+
+    monkeypatch.setattr(agent_chat_service.chat_agent, "run", fake_run)
+    monkeypatch.setattr(agent_chat_service, "agent_catalog_prompt", _fake_catalog_prompt)
+    monkeypatch.setattr(agent_chat_service, "agent_catalog_capabilities", _fake_empty_list)
+    monkeypatch.setattr(agent_chat_service, "agent_catalog_skills", _fake_empty_list)
+
+    async def fake_resolve(session, agent_id):
+        return "", {}
+
+    monkeypatch.setattr(agent_adapter_service, "resolve", fake_resolve)
+
+    body = AgentChatIn(
+        message="管家小程序，帮忙把需求聊透", skill="grill-me",
+        mode="dry_run", group_id="grill-test",
+    )
+    await agent_chat_service.chat(
+        db_session, body, actor_ref="tester", request_id="skill-grill-1"
+    )
+    assert "Call the Skill tool" not in captured["prompt"]
+    assert "design tree" in captured["prompt"].lower()
+    assert "frontier" in captured["prompt"].lower()
+
+
+@pytest.mark.asyncio
 async def test_chat_no_skill_no_injection(db_session, monkeypatch):
     from app.services import agent_chat_service, agent_adapter_service
 

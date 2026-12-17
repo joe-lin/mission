@@ -297,7 +297,11 @@ async def chat(
             skill_block = prompt_only_skill_prompt([inline_skill])
             if skill_block:
                 prompt += "\n\n" + skill_block
-            if inline_skill not in declared_skills:
+                # prompt_only 技能（含 grill-me 解析后的 grilling 全文）已注入 prompt，
+                # 不再进 declared_skills，否则 agent_factory._skill_instructions 会二次注入
+                # 同一份协议。有外部副作用的 skill（如 wechat-publisher）注入块为空，
+                # 仍保留声明供 guard/工具提示使用。
+            elif inline_skill not in declared_skills:
                 declared_skills = [*declared_skills, inline_skill]
 
         # 当前用户自建 Skill（app_config 快照按 actor_ref 隔离）：只注入本人的启用项。

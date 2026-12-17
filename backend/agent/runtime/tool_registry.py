@@ -188,10 +188,16 @@ def validate_declared(tools: list[str], skills: list[str]) -> list[str]:
 def _prompt_only_skill_body(name: str) -> str:
     """读取 prompt_only 技能的 SKILL.md 正文（剥 frontmatter），供 prompt 注入。
 
-    grill-me 走专门的 load_grill_me_skill()；这里服务 frontend-design 这类
-    纯提示词技能，让 agent 真正拿到设计规则而非只有一句 description。
+    grill-me 的 SKILL.md 只是入口别名（"Call the Skill tool with grilling"），
+    PraisonAI 无 Skill 工具，原样注入等于没注入：必须走 load_grill_me_skill()
+    解析到 vendored 的 grilling 访谈协议全文，技能才真正生效。
     """
-    skill_file = _SKILLS_DIR / str(name or "").strip() / "SKILL.md"
+    clean = str(name or "").strip()
+    if clean == "grill-me":
+        # 延迟导入避免 agent.tools.grill_me 与注册表相互依赖。
+        from agent.tools.grill_me import load_grill_me_skill
+        return load_grill_me_skill()
+    skill_file = _SKILLS_DIR / clean / "SKILL.md"
     if not skill_file.is_file():
         return ""
     try:
