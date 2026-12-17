@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import scope as actor_scope
@@ -66,23 +66,47 @@ async def get_event(
     return (await session.execute(stmt)).scalars().first()
 
 
-async def list_events(
-    session: AsyncSession, *, status: str = "all", source: str = "",
-    search: str = "", limit: int = 2000, actor_ref: str | None = None,
-) -> list[Event]:
-    stmt = _scoped(select(Event), _scope(actor_ref))
+def _event_filter(stmt, *, status: str, source: str, search: str, actor_ref: str):
+    """构建收件箱过滤条件，供 list/count 共用，保证分页与总数口径一致。"""
+    stmt = _scoped(stmt, _scope(actor_ref))
     if status and status != "all":
         stmt = stmt.where(Event.status == status)
     if source:
         stmt = stmt.where(Event.source == source)
-    # 收件箱按时间倒序：id 递增即创建顺序，最新事件排最前。
-    stmt = stmt.order_by(Event.id.desc()).limit(limit)
-    rows = (await session.execute(stmt)).scalars().all()
     query = str(search or "").strip().lower()
     if query:
-        rows = [r for r in rows if query in " ".join(
-            (r.event_id, r.subject, r.tx, r.type)
-        ).lower()]
+        # search 下推 SQL（原先逐行 Python 过滤，导致必须拉全表再切片）。
+        like = f"%{query}%"
+        stmt = stmt.where(or_(
+            Event.event_id.ilike(like), Event.subject.ilike(like),
+            Event.tx.ilike(like), Event.type.ilike(like),
+        ))
+    return stmt
+
+
+async def count_events(
+    session: AsyncSession, *, status: str = "all", source: str = "",
+    search: str = "", actor_ref: str | None = None,
+) -> int:
+    """收件箱总数（与 list_events 同过滤口径），走 count 查询而非拉全表。"""
+    stmt = _event_filter(
+        select(func.count()).select_from(Event),
+        status=status, source=source, search=search, actor_ref=actor_ref,
+    )
+    return int((await session.execute(stmt)).scalar() or 0)
+
+
+async def list_events(
+    session: AsyncSession, *, status: str = "all", source: str = "",
+    search: str = "", limit: int = 2000, offset: int = 0,
+    actor_ref: str | None = None,
+) -> list[Event]:
+    stmt = _event_filter(
+        select(Event), status=status, source=source, search=search, actor_ref=actor_ref,
+    )
+    # 收件箱按时间倒序：id 递增即创建顺序，最新事件排最前。分页下推 SQL。
+    stmt = stmt.order_by(Event.id.desc()).limit(limit).offset(max(0, int(offset)))
+    rows = (await session.execute(stmt)).scalars().all()
     return list(rows)
 
 

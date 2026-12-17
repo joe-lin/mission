@@ -48,14 +48,17 @@ async def list_inbox(
     session: AsyncSession, *, status: str = "all", source: str = "",
     search: str = "", page: int = 1, page_size: int = 20,
 ) -> dict[str, Any]:
-    rows = await event_repo.list_events(
-        session, status=status, source=source, search=search, limit=20000,
-    )
-    total = len(rows)
     page = max(1, int(page))
     page_size = max(1, min(int(page_size), 200))
-    start = (page - 1) * page_size
-    page_rows = rows[start:start + page_size]
+    # 分页与总数下推 SQL：只取当页 page_size 行 + 一次 count，
+    # 不再拉 20000 行大字段到 Python 切片（首屏 30s 超时根因）。
+    total = await event_repo.count_events(
+        session, status=status, source=source, search=search,
+    )
+    page_rows = await event_repo.list_events(
+        session, status=status, source=source, search=search,
+        limit=page_size, offset=(page - 1) * page_size,
+    )
     return {
         "items": [_event_dict(r) for r in page_rows],
         "total": total,

@@ -15,6 +15,35 @@ async def test_event_inbox_empty(app_client):
 
 
 @pytest.mark.asyncio
+async def test_inbox_pagination_and_search(app_client):
+    """分页下推 SQL 后：total/pages 正确、各页无重叠、search 生效。"""
+    for i in range(5):
+        r = await app_client.post("/api/v1/sources/webhook/ingest", json={
+            "event_id": f"evt-page-{i}", "type": "page.event",
+            "subject": f"分页测试-{i}",
+        })
+        assert r.status_code == 200, r.text
+
+    r = await app_client.get("/api/v1/event-inbox?search=分页测试&page=1&page_size=2")
+    assert r.status_code == 200, r.text
+    p1 = r.json()["data"]
+    assert p1["total"] == 5
+    assert p1["pages"] == 3
+    assert len(p1["items"]) == 2
+
+    r = await app_client.get("/api/v1/event-inbox?search=分页测试&page=2&page_size=2")
+    p2 = r.json()["data"]
+    r = await app_client.get("/api/v1/event-inbox?search=分页测试&page=3&page_size=2")
+    p3 = r.json()["data"]
+
+    keys1 = {i["key"] for i in p1["items"]}
+    keys2 = {i["key"] for i in p2["items"]}
+    keys3 = {i["key"] for i in p3["items"]}
+    assert keys1.isdisjoint(keys2) and keys1.isdisjoint(keys3) and keys2.isdisjoint(keys3)
+    assert keys1 | keys2 | keys3 == {f"evt-page-{i}" for i in range(5)}
+
+
+@pytest.mark.asyncio
 async def test_rule_crud_and_ingest_dispatch(app_client):
     r = await app_client.put("/api/v1/event-inbox/rules", json={
         "source": "webhook", "types": ["test.event"], "priority": 0,
