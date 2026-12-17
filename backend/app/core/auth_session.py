@@ -117,16 +117,26 @@ def delete_cookie(response) -> None:
 
 
 def session_from_request(request) -> dict[str, Any] | None:
+    # 请求级缓存：中间件 actor_scope 与 get_current_user 都会调用本函数，
+    # 缓存后同一请求只查一次会话快照（SQLite NullPool 每次查库都要建连）。
+    cache_key = "_auth_session_cache"
+    cached = getattr(request.state, cache_key, None)
+    if cached is not None:
+        return cached
     raw = request.cookies.get(AUTH_COOKIE_NAME, "")
     sid, _, sig = raw.partition(".")
     if not sid or not hmac.compare_digest(sig, _sign(sid)):
+        setattr(request.state, cache_key, None)
         return None
     session = _load(sid)
     if session is None:
+        setattr(request.state, cache_key, None)
         return None
     if session.get("exp", 0) < time.time():
         clear_session_by_sid(sid)
+        setattr(request.state, cache_key, None)
         return None
+    setattr(request.state, cache_key, session)
     return session
 
 

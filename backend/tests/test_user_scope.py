@@ -4,7 +4,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.core import scope
-from app.repositories import chat_repo, event_repo
+from app.repositories import audit_repo, chat_repo, event_repo
 from app.services import skill_service
 
 
@@ -140,6 +140,32 @@ async def test_custom_skills_are_user_scoped(db_session):
     finally:
         scope.reset_actor_ref(token_b)
     assert names_b_again == ["skill-b"]
+
+
+@pytest.mark.asyncio
+async def test_list_workflows_latest_and_deleted_tombstone(db_session):
+    """工作流快照 append-only：多次编辑取最新定义；删除墓碑排除。"""
+    await chat_repo.insert_workflow(
+        db_session, "wf-rev", {"version": 1, "name": "old"}, actor_ref="tester",
+    )
+    await chat_repo.insert_workflow(
+        db_session, "wf-rev", {"version": 2, "name": "new"}, actor_ref="tester",
+    )
+    await chat_repo.insert_workflow(
+        db_session, "wf-del", {"version": 1, "name": "del"}, actor_ref="tester",
+    )
+    # 删除墓碑：target_id=wf-del, action=workflow_deleted
+    await audit_repo.insert_audit(db_session, {
+        "action": "workflow_deleted", "target_type": "workflow",
+        "target_id": "wf-del", "occurred_at": "2026-01-01 00:00:00",
+        "after_json": "{}", "actor_ref": "tester",
+    })
+    await db_session.commit()
+
+    rows = await chat_repo.list_workflows(db_session, actor_ref="tester")
+    by_wid = {chat_repo.payload(r).get("workflow_id"): chat_repo.payload(r) for r in rows}
+    assert by_wid["wf-rev"]["definition"]["name"] == "new"  # 最新定义
+    assert "wf-del" not in by_wid  # 已删除
 
 
 @pytest.mark.asyncio

@@ -177,9 +177,14 @@ async def get_workflow_version(
 
 
 async def list_workflows(
-    session: AsyncSession, actor_ref: str | None = None,
+    session: AsyncSession, actor_ref: str | None = None, *, limit: int = 200,
 ) -> list[AuditLog]:
-    """列出所有未删除工作流的最新定义（每个 workflow_id 取最新一行；deleted 为 tombstone）。"""
+    """列出所有未删除工作流的最新定义（每个 workflow_id 取最新一行；deleted 为 tombstone）。
+
+    target_id 即 workflow_id，可直接按列去重，无需逐行 json.loads(after_json) 拿 workflow_id。
+    倒序扫描：每个 workflow 首遇即最新，命中 deleted 则视为墓碑跳过；集齐 limit 个有效
+    工作流即停，避免 append-only 审计表随编辑次数线性拖慢首屏目录。
+    """
     actor = _scope(actor_ref)
     stmt = (
         select(AuditLog)
@@ -188,14 +193,22 @@ async def list_workflows(
             AuditLog.target_type == "workflow",
             AuditLog.action.in_(["workflow_definition", "workflow_deleted"]),
         )
-        .order_by(AuditLog.id)
+        .order_by(AuditLog.id.desc())
     )
     rows = (await session.execute(_scoped_stmt(stmt, actor))).scalars().all()
-    latest: dict[str, AuditLog] = {}
+    seen: set[str] = set()
+    out: list[AuditLog] = []
     for row in rows:
-        wid = str(payload(row).get("workflow_id") or row.target_id or "")
-        latest[wid] = row  # 后行覆盖前行
-    return [row for row in latest.values() if row.action == "workflow_definition"]
+        wid = str(row.target_id or "")
+        if not wid or wid in seen:
+            continue
+        seen.add(wid)
+        if row.action == "workflow_deleted":
+            continue  # 最新一条是墓碑 → 该工作流已删除
+        out.append(row)
+        if len(out) >= limit:
+            break
+    return out
 
 
 async def insert_workflow_deleted(

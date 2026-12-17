@@ -4,6 +4,10 @@ import MissionRepository from '../services/repository'
 
 const uid = () => Math.random().toString(36).slice(2, 10)
 let toastTimer = null
+// 事件列表 in-flight 去重：bootstrap 与 EventInboxView.onMounted 首屏都会调用，
+// 相同参数的并发调用共享一个请求，避免首屏重复拉取同一份大列表。
+let eventsInflight = null
+let eventsInflightKey = ''
 
 export const useMissionStore = defineStore('mission', {
   state: () => ({
@@ -165,20 +169,31 @@ export const useMissionStore = defineStore('mission', {
 
     // ===== 事件主链路 =====
     async fetchEvents() {
+      const key = [this.eventsStatus, this.eventsSearch, this.eventsPage].join('|')
+      if (eventsInflight && eventsInflightKey === key) return eventsInflight
       this.eventsLoading = true
       this.eventsError = null
+      const task = (async () => {
+        try {
+          const data = await MissionRepository.listEvents({
+            status: this.eventsStatus, search: this.eventsSearch,
+            page: this.eventsPage, page_size: 20,
+          })
+          this.events = Array.isArray(data.items) ? data.items : []
+          this.eventsTotal = Number(data.total || 0)
+          this.eventsPages = Number(data.pages || 1)
+        } catch (e) {
+          this.eventsError = e.message || '加载事件失败'
+        } finally {
+          this.eventsLoading = false
+        }
+      })()
+      eventsInflight = task
+      eventsInflightKey = key
       try {
-        const data = await MissionRepository.listEvents({
-          status: this.eventsStatus, search: this.eventsSearch,
-          page: this.eventsPage, page_size: 20,
-        })
-        this.events = Array.isArray(data.items) ? data.items : []
-        this.eventsTotal = Number(data.total || 0)
-        this.eventsPages = Number(data.pages || 1)
-      } catch (e) {
-        this.eventsError = e.message || '加载事件失败'
+        return await task
       } finally {
-        this.eventsLoading = false
+        if (eventsInflight === task) { eventsInflight = null; eventsInflightKey = '' }
       }
     },
     async setEventStatusFilter(status) {
