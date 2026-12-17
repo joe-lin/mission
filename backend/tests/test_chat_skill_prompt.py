@@ -107,6 +107,11 @@ async def test_chat_grill_me_injects_real_protocol(db_session, monkeypatch):
     assert "Call the Skill tool" not in captured["prompt"]
     assert "design tree" in captured["prompt"].lower()
     assert "frontier" in captured["prompt"].lower()
+    # 关键回归：必须切到访谈模式 prompt，不能残留普通聊天「禁止编号追问」的禁令，
+    # 否则协议被压制、技能仍静默失效。
+    assert "grill-me 访谈模式" in captured["prompt"]
+    assert "严格禁止输出任何编号式的追问" not in captured["prompt"]
+    assert "TOPIC_BRIEF" in captured["prompt"]
 
 
 @pytest.mark.asyncio

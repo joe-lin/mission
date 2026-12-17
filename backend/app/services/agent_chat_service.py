@@ -253,6 +253,10 @@ async def chat(
         intent = IntentEnvelope(intent_name="unknown", reason=f"意图识别降级：{type(exc).__name__}")
     intent_payload = intent.model_dump(mode="json")
 
+    # 当轮临时选用的技能（前端 slash / skill chip）：提前解析，决定 prompt 模式。
+    inline_skill = str(getattr(body, "skill", "") or "").strip()
+    grill_mode = inline_skill == "grill-me"
+
     try:
         user_message = (
             body.message + _attachment_hint(
@@ -261,7 +265,13 @@ async def chat(
             )
             + _stock_data_block(body)
         )
-        if persona and body.roundtable:
+        if grill_mode:
+            # grill-me 是访谈技能，要求编号式逐轮追问；普通聊天 prompt 明令禁止该行为，
+            # 只追加协议会被禁令压制导致技能静默失效。这里切换到访谈模式专用 prompt。
+            prompt = chat_agent.build_grill_chat_prompt(
+                user_message, _window(body), memory_text
+            )
+        elif persona and body.roundtable:
             # 多人同题评判：注入该角色的专属视角锚点，并要求针对群内他人发言做差异化回应。
             from app.services.agent_catalog_service import resolve_agent_lens
             lens = resolve_agent_lens(body.agent_id)
@@ -286,20 +296,19 @@ async def chat(
 
         declared_tools = await agent_catalog_capabilities(session, body.agent_id)
         declared_skills = await agent_catalog_skills(session, body.agent_id)
-        # 聊天时临时选用的技能（如前端 slash 指令 /frontend-design）也纳入声明。
-        inline_skill = str(getattr(body, "skill", "") or "").strip()
         # 用户当轮明确选中的技能：把 SKILL.md 正文直接注入 prompt。
         # 这一步必须在 prompt 拼好之后、run() 之前做，才能同时覆盖 SDK 与 CLI(adapter)
         # 两条分支——CLI 分支会绕过 chat_agent 的 capability_prompt 工具提示，
         # 只有把规则写进 prompt 才能保证「agent 自己处理」时也真正按技能执行。
-        if inline_skill:
+        # grill-me 已切换为访谈专用 prompt（协议已在其中），跳过通用块避免重复/冲突。
+        if inline_skill and not grill_mode:
             from agent.runtime.tool_registry import prompt_only_skill_prompt
             skill_block = prompt_only_skill_prompt([inline_skill])
             if skill_block:
                 prompt += "\n\n" + skill_block
-                # prompt_only 技能（含 grill-me 解析后的 grilling 全文）已注入 prompt，
-                # 不再进 declared_skills，否则 agent_factory._skill_instructions 会二次注入
-                # 同一份协议。有外部副作用的 skill（如 wechat-publisher）注入块为空，
+                # prompt_only 技能全文已注入 prompt，不再进 declared_skills，
+                # 否则 agent_factory._skill_instructions 会二次注入同一份协议。
+                # 有外部副作用的 skill（如 wechat-publisher）注入块为空，
                 # 仍保留声明供 guard/工具提示使用。
             elif inline_skill not in declared_skills:
                 declared_skills = [*declared_skills, inline_skill]

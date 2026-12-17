@@ -197,6 +197,40 @@ def build_prompt(
     return "\n".join(lines)
 
 
+def build_grill_chat_prompt(
+    user_message: str,
+    transcript: list[dict] | None = None,
+    global_memory: str = "",
+) -> str:
+    """用户在聊天里显式选中 grill-me 时的专用 prompt。
+
+    普通聊天 prompt（build_plain_chat_prompt）明确禁止编号式追问与结构化输出，
+    与 grill-me 访谈协议（逐轮编号追问 + 推荐答案）直接冲突——只把协议全文追加到
+    普通聊天 prompt 后会被那套禁令压制，技能静默失效。这里换成访谈模式口径，
+    让协议成为主指令；不依赖 state_packet（首轮没有状态包），用近期对话提供上下文。
+    """
+    lines = [load_grill_me_skill()]
+    memory = _memory_block(global_memory)
+    if memory:
+        lines.append(memory)
+    lines.append("\n【近期对话】")
+    for msg in (transcript or [])[-12:]:
+        lines.append(f"{msg.get('role', 'user')}: {msg.get('text', '')}")
+    lines.append(f"\n【用户本轮消息（访谈议题）】\n{user_message}")
+    lines.append(
+        "\n【模式与输出约定】\n"
+        "你现在处于 grill-me 访谈模式，必须严格遵循上面的访谈协议，进入逐轮追问。\n"
+        "按 design tree 的 frontier 一次性问完当前可问的决策：逐题编号，每题给推荐答案，"
+        "措辞做到「yes 即采纳推荐答案」；然后等待用户回答，不要提前执行任何落地动作。\n"
+        "只输出问题本身（Q1/Q2... + 推荐答案），不要输出意图判断、分类标签或推理过程。\n"
+        "不要复述或引用协议原文与这段约定。\n"
+        "仅当访谈真正聊透、frontier 为空且关键项（目标/预算/期限等）明确时，"
+        "才在最后单独一行输出 <<TOPIC_BRIEF>>{...}<</TOPIC_BRIEF>> 供上层确认需求；"
+        "否则本轮只输出问题。"
+    )
+    return "\n".join(lines)
+
+
 def build_summary_prompt(
     consensus: dict,
     dimensions: dict | None = None,

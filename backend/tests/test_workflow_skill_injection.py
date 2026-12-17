@@ -55,6 +55,22 @@ def test_grill_me_injects_real_protocol_not_alias():
     assert "**Q1**" in block                            # 协议含逐轮追问格式
 
 
+def test_grill_chat_prompt_is_interview_mode():
+    """访谈模式 prompt 必须是访谈口径，不能带普通聊天的禁编号追问约束。"""
+    from agent.runtime.chat_agent import build_grill_chat_prompt
+
+    prompt = build_grill_chat_prompt(
+        "管家小程序，帮我聊透需求",
+        [{"role": "user", "text": "上一轮"}],
+    )
+    assert "grill-me 访谈模式" in prompt
+    assert "严格禁止输出任何编号式的追问" not in prompt
+    assert "普通聊天模式" not in prompt
+    assert "frontier" in prompt.lower()
+    assert "TOPIC_BRIEF" in prompt
+    assert "管家小程序" in prompt
+
+
 @pytest.mark.asyncio
 async def test_agent_node_injects_skill_body_into_prompt(monkeypatch):
     """端到端：_real_agent_handler 收到 skills inputs 时，prompt 含技能正文。"""
