@@ -123,6 +123,7 @@ async def delete_team(
 
 @router.get("/chat/history")
 async def agent_chat_history(
+    request: Request,
     group_id: str = "ungrouped",
     chat_session_id: str = "",
     limit: int = Query(500, ge=1, le=1000),
@@ -131,10 +132,13 @@ async def agent_chat_history(
     """读回主聊天/群聊历史（事实源=audit_log 的 group_chat_turn）。
 
     传 chat_session_id 时只返回该单聊会话的消息（含其触发的工作流卡片），
-    避免不同 ai_session 串台。
+    避免不同 ai_session 串台。主聊天按登录用户隔离，群聊仍共享。
     """
+    # 未登录/免鉴权时 actor_ref 为空，保持既有共享行为；仅登录用户按 actor_ref 隔离。
+    actor_ref = server_actor_ref(request) if getattr(request.state, "user", None) else ""
     out = await agent_chat_service.get_history(
-        session, group_id, chat_session_id=chat_session_id, limit=limit
+        session, group_id, chat_session_id=chat_session_id, limit=limit,
+        actor_ref=actor_ref,
     )
     return success(out.model_dump())
 

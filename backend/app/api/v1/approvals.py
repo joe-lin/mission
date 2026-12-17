@@ -37,7 +37,8 @@ class ToolApprovalDecisionIn(BaseModel):
 
 
 def _ctx(request: Request) -> tuple[str, str]:
-    actor = str(request.headers.get("X-Actor-Ref") or "").strip() or server_actor_ref()
+    # 身份只由服务端会话派生，绝不采信客户端自报的 X-Actor-Ref。
+    actor = server_actor_ref(request)
     req_id = str(request.headers.get("X-Request-ID") or "").strip() or uuid.uuid4().hex[:16]
     return actor, req_id
 

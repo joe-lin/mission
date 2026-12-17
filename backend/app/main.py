@@ -37,6 +37,7 @@ from dependencies import get_current_user, require_agent_token
 from settings import AUTH_ENABLED
 from app.core.errors import AppError
 from app.core.logging import RequestIDMiddleware, build_log_config, get_logger
+from app.core import scope as actor_scope
 from app.core.responses import success
 
 logger = get_logger()
@@ -149,6 +150,25 @@ app.add_middleware(
     allow_headers=["*"],
 )
 app.add_middleware(RequestIDMiddleware)
+
+
+@app.middleware("http")
+async def actor_scope_middleware(request: Request, call_next):
+    """把登录用户 actor_ref 注入请求上下文，供仓储层做资源隔离。"""
+    actor_ref = ""
+    if AUTH_ENABLED:
+        try:
+            from app.core.auth_session import session_from_request
+            session = session_from_request(request)
+            actor_ref = str(((session or {}).get("user") or {}).get("actor_ref") or "")
+        except Exception:  # noqa: BLE001 - 鉴权依赖异常时按未登录处理，路由仍会正常鉴权
+            actor_ref = ""
+    token = actor_scope.set_actor_ref(actor_ref)
+    try:
+        return await call_next(request)
+    finally:
+        actor_scope.reset_actor_ref(token)
+
 
 # auth 路由本身公开（登录/回调/登出/me）；业务路由在认证开启时统一要求登录。
 # sources 的 webhook 入站保持公开（GitHub 用 X-Hub-Signature-256 验签）。

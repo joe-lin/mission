@@ -99,6 +99,32 @@ async def test_workflow_missing_slots_is_clarified_even_in_shadow(db_session, mo
 
 
 @pytest.mark.asyncio
+async def test_main_chat_history_isolated_by_actor(db_session, monkeypatch):
+    monkeypatch.setattr(settings, "intent_router_enabled", False)
+    monkeypatch.setattr(agent_chat_service.chat_agent, "run", _fake_run)
+
+    await agent_chat_service.chat(
+        db_session, AgentChatIn(message="Joe 的消息", mode="dry_run"),
+        actor_ref="user:Joe",
+    )
+    await agent_chat_service.chat(
+        db_session, AgentChatIn(message="Joe123 的消息", mode="dry_run"),
+        actor_ref="user:Joe123",
+    )
+    await db_session.commit()
+
+    joe = await agent_chat_service.get_history(db_session, "ungrouped", actor_ref="user:Joe")
+    joe123 = await agent_chat_service.get_history(db_session, "ungrouped", actor_ref="user:Joe123")
+    shared = await agent_chat_service.get_history(db_session, "ungrouped")
+
+    assert any("Joe 的消息" in m.text for m in joe.messages)
+    assert not any("Joe123 的消息" in m.text for m in joe.messages)
+    assert any("Joe123 的消息" in m.text for m in joe123.messages)
+    assert not any("Joe 的消息" in m.text for m in joe123.messages)
+    assert len(shared.messages) >= 4
+
+
+@pytest.mark.asyncio
 async def test_active_mode_writes_task_state_and_route(db_session, monkeypatch):
     monkeypatch.setattr(settings, "intent_router_enabled", True)
     monkeypatch.setattr(settings, "intent_clarification_enabled", False)

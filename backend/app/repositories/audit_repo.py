@@ -59,20 +59,23 @@ async def list_by_action(
 
 async def list_group_chat_history(
     session: AsyncSession, group_id: str, *, limit: int = 500,
+    actor_ref: str = "",
 ) -> list[AuditLog]:
     """按群读回主聊天历史（最近 limit 条，按时间正序）。
 
     写入侧约定见 agent_chat_service.chat：action=group_chat_turn、
     target_type=group_chat、target_id=group_id or 'ungrouped'。
+    主聊天（ungrouped）传 actor_ref 时只返回该用户的消息；群聊保持共享。
     """
     stmt = (
         select(AuditLog)
         .where(AuditLog.action == "group_chat_turn")
         .where(AuditLog.target_type == "group_chat")
         .where(AuditLog.target_id == group_id)
-        .order_by(AuditLog.id.desc())
-        .limit(limit)
     )
+    if group_id == "ungrouped" and actor_ref:
+        stmt = stmt.where(AuditLog.actor_ref == actor_ref)
+    stmt = stmt.order_by(AuditLog.id.desc()).limit(limit)
     rows = (await session.execute(stmt)).scalars().all()
     return list(reversed(rows))
 

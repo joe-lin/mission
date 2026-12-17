@@ -7,9 +7,10 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import scope as actor_scope
 from models.audit_log import AuditLog
 
 _CHAT_ACTIONS = ("chat_turn", "intake_brief")
@@ -35,8 +36,30 @@ def payload(row: AuditLog) -> dict:
     return value if isinstance(value, dict) else {}
 
 
-async def latest_global_memory(session: AsyncSession) -> AuditLog | None:
-    """读取最新一条全局记忆（event_id=NULL 的 append-only 配置行）。"""
+def _scope(actor_ref: str | None = None) -> str:
+    return actor_scope.resolve_actor_ref(actor_ref)
+
+
+def _scoped_stmt(stmt, actor_ref: str):
+    """用户隔离：只看本人记录 + 历史全局记录（actor_ref 为空）。"""
+    if not actor_ref:
+        return stmt
+    return stmt.where(or_(
+        AuditLog.actor_ref == actor_ref,
+        AuditLog.actor_ref == "",
+        AuditLog.actor_ref.is_(None),
+    ))
+
+
+def _owned(row: AuditLog, actor_ref: str) -> bool:
+    return not actor_ref or (row.actor_ref or "") in ("", actor_ref)
+
+
+async def latest_global_memory(
+    session: AsyncSession, actor_ref: str | None = None,
+) -> AuditLog | None:
+    """读取最新一条记忆配置（按用户隔离；空 actor_ref 为全局旧数据）。"""
+    actor = _scope(actor_ref)
     stmt = (
         select(AuditLog)
         .where(
@@ -47,7 +70,7 @@ async def latest_global_memory(session: AsyncSession) -> AuditLog | None:
         .order_by(AuditLog.id.desc())
         .limit(1)
     )
-    return (await session.execute(stmt)).scalars().first()
+    return (await session.execute(_scoped_stmt(stmt, actor))).scalars().first()
 
 
 async def insert_global_memory(
@@ -84,11 +107,14 @@ async def insert_global_memory(
     })
 
 
-async def latest_workflow(session: AsyncSession, workflow_id: str) -> AuditLog | None:
+async def latest_workflow(
+    session: AsyncSession, workflow_id: str, actor_ref: str | None = None,
+) -> AuditLog | None:
     """读取工作流最新投影（append-only 配置行，后行覆盖前行）。
 
-    最新一行是 workflow_deleted 时返回 None（已删除）。
+    最新一行是 workflow_deleted 时返回 None（已删除）。用户自建工作流按 actor_ref 隔离。
     """
+    actor = _scope(actor_ref)
     stmt = (
         select(AuditLog)
         .where(
@@ -100,12 +126,15 @@ async def latest_workflow(session: AsyncSession, workflow_id: str) -> AuditLog |
         .order_by(AuditLog.id.desc())
         .limit(1)
     )
-    row = (await session.execute(stmt)).scalars().first()
+    row = (await session.execute(_scoped_stmt(stmt, actor))).scalars().first()
     return None if row is not None and row.action == "workflow_deleted" else row
 
 
-async def list_workflow_versions(session: AsyncSession, workflow_id: str) -> list[dict]:
+async def list_workflow_versions(
+    session: AsyncSession, workflow_id: str, actor_ref: str | None = None,
+) -> list[dict]:
     """列出某工作流的所有定义版本（append-only 快照按 version 去重取最新）。"""
+    actor = _scope(actor_ref)
     stmt = (
         select(AuditLog)
         .where(
@@ -116,7 +145,7 @@ async def list_workflow_versions(session: AsyncSession, workflow_id: str) -> lis
         )
         .order_by(AuditLog.id)
     )
-    rows = (await session.execute(stmt)).scalars().all()
+    rows = (await session.execute(_scoped_stmt(stmt, actor))).scalars().all()
     by_version: dict[int, dict] = {}
     for row in rows:
         data = payload(row)
@@ -147,8 +176,11 @@ async def get_workflow_version(
     return None
 
 
-async def list_workflows(session: AsyncSession) -> list[AuditLog]:
+async def list_workflows(
+    session: AsyncSession, actor_ref: str | None = None,
+) -> list[AuditLog]:
     """列出所有未删除工作流的最新定义（每个 workflow_id 取最新一行；deleted 为 tombstone）。"""
+    actor = _scope(actor_ref)
     stmt = (
         select(AuditLog)
         .where(
@@ -158,7 +190,7 @@ async def list_workflows(session: AsyncSession) -> list[AuditLog]:
         )
         .order_by(AuditLog.id)
     )
-    rows = (await session.execute(stmt)).scalars().all()
+    rows = (await session.execute(_scoped_stmt(stmt, actor))).scalars().all()
     latest: dict[str, AuditLog] = {}
     for row in rows:
         wid = str(payload(row).get("workflow_id") or row.target_id or "")
@@ -214,8 +246,11 @@ async def insert_workflow(
     })
 
 
-async def latest_workflow_run(session: AsyncSession, run_id: str) -> AuditLog | None:
+async def latest_workflow_run(
+    session: AsyncSession, run_id: str, actor_ref: str | None = None,
+) -> AuditLog | None:
     """读取某次运行的最新状态投影。"""
+    actor = _scope(actor_ref)
     stmt = (
         select(AuditLog)
         .where(
@@ -226,13 +261,15 @@ async def latest_workflow_run(session: AsyncSession, run_id: str) -> AuditLog | 
         .order_by(AuditLog.id.desc())
         .limit(1)
     )
-    return (await session.execute(stmt)).scalars().first()
+    return (await session.execute(_scoped_stmt(stmt, actor))).scalars().first()
 
 
 async def list_workflow_runs(
-    session: AsyncSession, workflow_id: str, workflow_version: int | None = None
+    session: AsyncSession, workflow_id: str, workflow_version: int | None = None,
+    actor_ref: str | None = None,
 ) -> list[AuditLog]:
     """列出某工作流（可选指定版本）的运行投影，每条 run 取最新一行。"""
+    actor = _scope(actor_ref)
     stmt = (
         select(AuditLog)
         .where(
@@ -241,7 +278,7 @@ async def list_workflow_runs(
         )
         .order_by(AuditLog.id)
     )
-    rows = (await session.execute(stmt)).scalars().all()
+    rows = (await session.execute(_scoped_stmt(stmt, actor))).scalars().all()
     seen: dict[str, AuditLog] = {}
     for row in rows:
         data = payload(row)
@@ -287,8 +324,11 @@ async def insert_workflow_run(
     })
 
 
-async def latest_catalog_snapshot(session: AsyncSession, kind: str) -> AuditLog | None:
-    """读取目录快照（custom_agent / custom_team）：app_config 最新一条全量列表。"""
+async def latest_catalog_snapshot(
+    session: AsyncSession, kind: str, actor_ref: str | None = None,
+) -> AuditLog | None:
+    """读取目录快照（custom_agent / custom_team / custom_skill）：按用户隔离的最新全量列表。"""
+    actor = _scope(actor_ref)
     stmt = (
         select(AuditLog)
         .where(
@@ -300,7 +340,7 @@ async def latest_catalog_snapshot(session: AsyncSession, kind: str) -> AuditLog 
         .order_by(AuditLog.id.desc())
         .limit(1)
     )
-    return (await session.execute(stmt)).scalars().first()
+    return (await session.execute(_scoped_stmt(stmt, actor))).scalars().first()
 
 
 async def insert_catalog_snapshot(
@@ -615,8 +655,11 @@ async def list_dreaming_source_rows(
     return out
 
 
-async def latest_app_config(session: AsyncSession, target_id: str) -> AuditLog | None:
-    """读取最新一条 app_config 行（按 target_id 区分用途），零新增表。"""
+async def latest_app_config(
+    session: AsyncSession, target_id: str, actor_ref: str | None = None,
+) -> AuditLog | None:
+    """读取最新一条 app_config 行（按 target_id 区分用途），用户自建配置按 actor_ref 隔离。"""
+    actor = _scope(actor_ref)
     stmt = (
         select(AuditLog)
         .where(
@@ -627,7 +670,7 @@ async def latest_app_config(session: AsyncSession, target_id: str) -> AuditLog |
         .order_by(AuditLog.id.desc())
         .limit(1)
     )
-    return (await session.execute(stmt)).scalars().first()
+    return (await session.execute(_scoped_stmt(stmt, actor))).scalars().first()
 
 
 async def insert_app_config(

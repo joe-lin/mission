@@ -26,6 +26,7 @@ class EventCase(Base):
     label: Mapped[str] = mapped_column(Text, nullable=False)
     note: Mapped[str] = mapped_column(Text, nullable=False, default="")
     operator: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    actor_ref: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     # 标记时快照：规则版本 / agent / 目录，供规则优化聚合。
     rule_versions: Mapped[str] = mapped_column(Text, nullable=False, default="")
     agent_id: Mapped[str] = mapped_column(Text, nullable=False, default="")

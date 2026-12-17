@@ -34,6 +34,7 @@ class Event(Base):
     tx: Mapped[str] = mapped_column(Text, nullable=False, default="")
     payload_json: Mapped[Optional[str]] = mapped_column(JSONText, nullable=True)
     status: Mapped[str] = mapped_column(Text, nullable=False, default="pending", server_default="pending")
+    actor_ref: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     agent_id: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     session_id: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     resolved: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")

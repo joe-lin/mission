@@ -1,4 +1,6 @@
 """事件分流规则（落库，替代环境变量 EVENT_ROUTES）。"""
+from typing import Optional
+
 from sqlalchemy import CheckConstraint, Index, Integer, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -22,4 +24,5 @@ class EventRouteRule(Base):
     target_agent_id: Mapped[str] = mapped_column(Text, nullable=False, default="")
     target_mode: Mapped[str] = mapped_column(Text, nullable=False, default="live", server_default="live")
     target_group_id: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    actor_ref: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     enabled: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")

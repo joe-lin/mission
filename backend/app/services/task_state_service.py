@@ -13,6 +13,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import scope as actor_scope
 from app.repositories import audit_repo
 from app.repositories.chat_repo import payload
 from models.audit_log import AuditLog
@@ -21,9 +22,13 @@ ACTION = "task_state"
 TARGET_TYPE = "task_state"
 
 
-def chat_key(group_id: str = "", session_id: str = "") -> str:
-    """会话级键：群优先，其次单聊 session；都没有落到 ungrouped。"""
-    return str(group_id or session_id or "ungrouped")
+def chat_key(
+    group_id: str = "", session_id: str = "", actor_ref: str | None = None,
+) -> str:
+    """会话级键：群优先，其次单聊 session；登录用户再叠加 actor_ref 前缀。"""
+    base = str(group_id or session_id or "ungrouped")
+    actor = actor_scope.resolve_actor_ref(actor_ref)
+    return f"{actor}:{base}" if actor else base
 
 
 def _now() -> str:

@@ -24,5 +24,6 @@ class EventApproval(Base):
     action_type: Mapped[str] = mapped_column(Text, nullable=False)
     decision: Mapped[str] = mapped_column(Text, nullable=False)
     approver_ref: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    actor_ref: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     decided_at: Mapped[str] = mapped_column(Text, nullable=False)

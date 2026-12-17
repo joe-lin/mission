@@ -659,6 +659,7 @@ async def chat(
 
 async def get_history(
     session, group_id: str, *, chat_session_id: str = "", limit: int = 500,
+    actor_ref: str = "",
 ):
     """从 audit_log 读回主聊天/群聊历史（零新增表，事实源=写入侧审计行）。
 
@@ -670,7 +671,9 @@ async def get_history(
 
     gid = str(group_id or "ungrouped")
     size = max(1, min(int(limit or 500), 1000))
-    rows = await audit_repo.list_group_chat_history(session, gid, limit=size)
+    rows = await audit_repo.list_group_chat_history(
+        session, gid, limit=size, actor_ref=actor_ref,
+    )
     messages: list[AgentChatMessageOut] = []
     # 同一 run 的卡片会随状态推进多次 append（待审批→进行中→完成）；
     # 读回时只保留每个 run 最新的一张，避免历史里残留过期的"待审批"。

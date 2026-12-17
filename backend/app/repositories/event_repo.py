@@ -4,15 +4,30 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import scope as actor_scope
 from models.event import Event
 
 
 def _now() -> str:
     from datetime import datetime, timezone
     return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _scope(actor_ref: str | None = None) -> str:
+    return actor_scope.resolve_actor_ref(actor_ref)
+
+
+def _scoped(stmt, actor_ref: str):
+    if not actor_ref:
+        return stmt
+    return stmt.where(or_(
+        Event.actor_ref == actor_ref,
+        Event.actor_ref == "",
+        Event.actor_ref.is_(None),
+    ))
 
 
 async def append_event(
@@ -23,7 +38,7 @@ async def append_event(
     parent_event_id: str = "",
 ) -> Event:
     """新增事件；event_id 全局唯一，重复返回已存在行。"""
-    existing = await get_event(session, event_id)
+    existing = await get_event(session, event_id, actor_ref="")
     if existing is not None:
         return existing
     now = _now()
@@ -32,6 +47,7 @@ async def append_event(
         link=link, tx=tx,
         payload_json=json.dumps(payload, ensure_ascii=False) if payload else None,
         status=status, session_id=session_id or None,
+        actor_ref=actor_ref or None,
         dedupe_key=dedupe_key or None, graph_hops=int(graph_hops or 0),
         parent_event_id=parent_event_id or None,
         created_at=now, updated_at=now,
@@ -41,19 +57,20 @@ async def append_event(
     return row
 
 
-async def get_event(session: AsyncSession, event_id: str) -> Event | None:
+async def get_event(
+    session: AsyncSession, event_id: str, actor_ref: str | None = None,
+) -> Event | None:
     if not event_id:
         return None
-    return (await session.execute(
-        select(Event).where(Event.event_id == event_id)
-    )).scalars().first()
+    stmt = _scoped(select(Event).where(Event.event_id == event_id), _scope(actor_ref))
+    return (await session.execute(stmt)).scalars().first()
 
 
 async def list_events(
     session: AsyncSession, *, status: str = "all", source: str = "",
-    search: str = "", limit: int = 2000,
+    search: str = "", limit: int = 2000, actor_ref: str | None = None,
 ) -> list[Event]:
-    stmt = select(Event)
+    stmt = _scoped(select(Event), _scope(actor_ref))
     if status and status != "all":
         stmt = stmt.where(Event.status == status)
     if source:

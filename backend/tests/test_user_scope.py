@@ -1,0 +1,92 @@
+"""资源用户隔离回归：审计快照与事件按 actor_ref 分区。"""
+import pytest
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import async_sessionmaker
+
+from app.core import scope
+from app.repositories import chat_repo, event_repo
+
+
+@pytest.fixture
+async def db_session(migrated_engine):
+    Session = async_sessionmaker(migrated_engine, expire_on_commit=False)
+    async with Session() as s:
+        await s.execute(text("DELETE FROM audit_log WHERE target_id IN ('wf-a','wf-b')"))
+        await s.execute(text("DELETE FROM event WHERE event_id IN ('e-a','e-b')"))
+        await s.commit()
+        yield s
+
+
+@pytest.mark.asyncio
+async def test_audit_snapshot_resources_are_user_scoped(db_session):
+    await chat_repo.insert_workflow(
+        db_session, "wf-a", {"version": 1, "name": "A"}, actor_ref="user:A",
+    )
+    await chat_repo.insert_workflow(
+        db_session, "wf-b", {"version": 1, "name": "B"}, actor_ref="user:B",
+    )
+    await chat_repo.insert_catalog_snapshot(
+        db_session, "custom_agent", [{"id": "agent-a"}], actor_ref="user:A",
+    )
+    await chat_repo.insert_catalog_snapshot(
+        db_session, "custom_agent", [{"id": "agent-b"}], actor_ref="user:B",
+    )
+    await chat_repo.insert_global_memory(
+        db_session, "A memory", version=1, actor_ref="user:A",
+    )
+    await chat_repo.insert_global_memory(
+        db_session, "B memory", version=2, actor_ref="user:B",
+    )
+    await db_session.commit()
+
+    token_a = scope.set_actor_ref("user:A")
+    try:
+        workflows_a = {chat_repo.payload(r).get("workflow_id") for r in await chat_repo.list_workflows(db_session)}
+        catalog_a = chat_repo.payload(await chat_repo.latest_catalog_snapshot(db_session, "custom_agent"))
+        memory_a = chat_repo.payload(await chat_repo.latest_global_memory(db_session))
+    finally:
+        scope.reset_actor_ref(token_a)
+
+    assert "wf-a" in workflows_a
+    assert "wf-b" not in workflows_a
+    assert [i["id"] for i in catalog_a["items"]] == ["agent-a"]
+    assert memory_a["text"] == "A memory"
+
+    token_b = scope.set_actor_ref("user:B")
+    try:
+        workflows_b = {chat_repo.payload(r).get("workflow_id") for r in await chat_repo.list_workflows(db_session)}
+        catalog_b = chat_repo.payload(await chat_repo.latest_catalog_snapshot(db_session, "custom_agent"))
+        memory_b = chat_repo.payload(await chat_repo.latest_global_memory(db_session))
+    finally:
+        scope.reset_actor_ref(token_b)
+
+    assert "wf-b" in workflows_b
+    assert "wf-a" not in workflows_b
+    assert [i["id"] for i in catalog_b["items"]] == ["agent-b"]
+    assert memory_b["text"] == "B memory"
+
+
+@pytest.mark.asyncio
+async def test_events_are_user_scoped(db_session):
+    await event_repo.append_event(
+        db_session, event_id="e-a", source="test", type="t", actor_ref="user:A",
+    )
+    await event_repo.append_event(
+        db_session, event_id="e-b", source="test", type="t", actor_ref="user:B",
+    )
+    await db_session.commit()
+
+    token = scope.set_actor_ref("user:A")
+    try:
+        ids_a = {e.event_id for e in await event_repo.list_events(db_session)}
+    finally:
+        scope.reset_actor_ref(token)
+
+    token = scope.set_actor_ref("user:B")
+    try:
+        ids_b = {e.event_id for e in await event_repo.list_events(db_session)}
+    finally:
+        scope.reset_actor_ref(token)
+
+    assert ids_a == {"e-a"}
+    assert ids_b == {"e-b"}
