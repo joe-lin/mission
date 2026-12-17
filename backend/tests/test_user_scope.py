@@ -89,8 +89,9 @@ async def test_events_are_user_scoped(db_session):
     finally:
         scope.reset_actor_ref(token)
 
-    assert ids_a == {"e-a"}
-    assert ids_b == {"e-b"}
+    # 系统默认事件（actor_ref 为空）对所有人可见，因此只断言本人事件可见、他人事件不可见。
+    assert "e-a" in ids_a and "e-b" not in ids_a
+    assert "e-b" in ids_b and "e-a" not in ids_b
 
 
 @pytest.mark.asyncio
