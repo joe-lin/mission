@@ -119,25 +119,25 @@ def delete_cookie(response) -> None:
 def session_from_request(request) -> dict[str, Any] | None:
     # 请求级缓存：中间件 actor_scope 与 get_current_user 都会调用本函数，
     # 缓存后同一请求只查一次会话快照（SQLite NullPool 每次查库都要建连）。
+    # 用 getattr 取 state：部分测试用轻量伪 Request，没有 state 属性，此时不缓存。
     cache_key = "_auth_session_cache"
-    cached = getattr(request.state, cache_key, None)
-    if cached is not None:
-        return cached
+    state = getattr(request, "state", None)
+    if state is not None and hasattr(state, cache_key):
+        return getattr(state, cache_key)
+
+    result: dict[str, Any] | None = None
     raw = request.cookies.get(AUTH_COOKIE_NAME, "")
     sid, _, sig = raw.partition(".")
-    if not sid or not hmac.compare_digest(sig, _sign(sid)):
-        setattr(request.state, cache_key, None)
-        return None
-    session = _load(sid)
-    if session is None:
-        setattr(request.state, cache_key, None)
-        return None
-    if session.get("exp", 0) < time.time():
-        clear_session_by_sid(sid)
-        setattr(request.state, cache_key, None)
-        return None
-    setattr(request.state, cache_key, session)
-    return session
+    if sid and hmac.compare_digest(sig, _sign(sid)):
+        session = _load(sid)
+        if session is not None and session.get("exp", 0) >= time.time():
+            result = session
+        elif session is not None:  # 过期会话清理
+            clear_session_by_sid(sid)
+
+    if state is not None:
+        setattr(state, cache_key, result)
+    return result
 
 
 def sid_from_request(request) -> str:
