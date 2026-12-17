@@ -299,6 +299,23 @@ async def chat(
                 prompt += "\n\n" + skill_block
             if inline_skill not in declared_skills:
                 declared_skills = [*declared_skills, inline_skill]
+
+        # 当前用户自建 Skill（app_config 快照按 actor_ref 隔离）：只注入本人的启用项。
+        try:
+            from app.repositories import chat_repo
+            custom_row = await chat_repo.latest_catalog_snapshot(session, "custom_skill")
+            custom_items = (chat_repo.payload(custom_row).get("items") or []) if custom_row else []
+        except Exception:  # noqa: BLE001 - 自定义 Skill 是增强项，失败不影响主对话
+            custom_items = []
+        for item in custom_items:
+            skill_name = str(item.get("name") or "").strip()
+            skill_body = str(item.get("body") or "").strip()
+            if not skill_name or not skill_body or not item.get("enabled", True):
+                continue
+            if skill_name not in declared_skills:
+                declared_skills = [*declared_skills, skill_name]
+            prompt += f"\n\n【技能规则：{skill_name}（用户自定义，请严格遵循）】\n{skill_body}\n"
+
         # 内置角色用真实 PraisonAI 角色 Agent 驱动；自定义/CLI agent 沿用主 Agent 链路。
         from agent.roles import registry as role_registry
         role_id = str(body.agent_id or "") if body.agent_id in role_registry.ROLES else ""

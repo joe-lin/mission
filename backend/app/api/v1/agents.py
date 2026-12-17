@@ -16,7 +16,8 @@ from app.core.responses import success
 from app.schemas.agent_catalog import (
     AgentChatIn, AgentChatOut, AgentConfigIn, CustomAgentIn, CustomTeamIn,
 )
-from app.services import agent_catalog_service, agent_chat_service
+from app.schemas.skill import CustomSkillIn
+from app.services import agent_catalog_service, agent_chat_service, skill_service
 from dependencies import get_session
 
 router = APIRouter(prefix="/agents", tags=["agents"])
@@ -117,6 +118,40 @@ async def delete_team(
 ):
     ok = await agent_catalog_service.delete_custom(session, "custom_team", team_id)
     return success({"deleted": ok})
+
+
+# ── 用户自定义 Skill ────────────────────────────────────────────────────────
+
+@router.get("/skills/custom")
+async def list_custom_skills(session: AsyncSession = Depends(get_session)):
+    """列出当前用户自建 Skill（内置 Skill 仍由 capabilities 全局返回）。"""
+    return success({"skills": await skill_service.list_custom(session)})
+
+
+@router.put("/skills/custom")
+async def save_custom_skill(
+    body: CustomSkillIn,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+):
+    actor_ref, request_id = _ctx(request)
+    item = await skill_service.save_custom(
+        session, body.model_dump(), actor_ref=actor_ref, request_id=request_id,
+    )
+    return success(item)
+
+
+@router.delete("/skills/custom/{name}")
+async def delete_custom_skill(
+    name: str,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+):
+    actor_ref, request_id = _ctx(request)
+    deleted = await skill_service.delete_custom(
+        session, name, actor_ref=actor_ref, request_id=request_id,
+    )
+    return success({"deleted": deleted})
 
 
 # ── 群聊 @agent 问答 ────────────────────────────────────────────────────────

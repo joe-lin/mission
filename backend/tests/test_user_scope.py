@@ -5,13 +5,14 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.core import scope
 from app.repositories import chat_repo, event_repo
+from app.services import skill_service
 
 
 @pytest.fixture
 async def db_session(migrated_engine):
     Session = async_sessionmaker(migrated_engine, expire_on_commit=False)
     async with Session() as s:
-        await s.execute(text("DELETE FROM audit_log WHERE target_id IN ('wf-a','wf-b')"))
+        await s.execute(text("DELETE FROM audit_log WHERE target_id IN ('wf-a','wf-b','custom_skill')"))
         await s.execute(text("DELETE FROM event WHERE event_id IN ('e-a','e-b')"))
         await s.commit()
         yield s
@@ -90,3 +91,48 @@ async def test_events_are_user_scoped(db_session):
 
     assert ids_a == {"e-a"}
     assert ids_b == {"e-b"}
+
+
+@pytest.mark.asyncio
+async def test_custom_skills_are_user_scoped(db_session):
+    await skill_service.save_custom(
+        db_session,
+        {"name": "skill-a", "description": "A", "body": "rules A", "enabled": True},
+        actor_ref="user:A",
+    )
+    await db_session.commit()
+
+    token_a = scope.set_actor_ref("user:A")
+    try:
+        names_a = [i["name"] for i in await skill_service.list_custom(db_session)]
+    finally:
+        scope.reset_actor_ref(token_a)
+
+    token_b = scope.set_actor_ref("user:B")
+    try:
+        names_b = [i["name"] for i in await skill_service.list_custom(db_session)]
+        await skill_service.save_custom(
+            db_session,
+            {"name": "skill-b", "description": "B", "body": "rules B", "enabled": True},
+            actor_ref="user:B",
+        )
+        await db_session.commit()
+    finally:
+        scope.reset_actor_ref(token_b)
+
+    assert names_a == ["skill-a"]
+    assert names_b == []
+
+    token_a = scope.set_actor_ref("user:A")
+    try:
+        names_a_again = [i["name"] for i in await skill_service.list_custom(db_session)]
+    finally:
+        scope.reset_actor_ref(token_a)
+    assert names_a_again == ["skill-a"]
+
+    token_b = scope.set_actor_ref("user:B")
+    try:
+        names_b_again = [i["name"] for i in await skill_service.list_custom(db_session)]
+    finally:
+        scope.reset_actor_ref(token_b)
+    assert names_b_again == ["skill-b"]
