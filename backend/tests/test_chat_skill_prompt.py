@@ -456,3 +456,60 @@ def test_mission_instructions_forbid_restating_request():
 
     assert "不复述用户请求" in _MISSION_INSTRUCTIONS
     assert "我需要" in _MISSION_INSTRUCTIONS
+
+
+def test_tool_hint_forbids_workflow_mechanism_talk():
+    """工具提示不得诱导模型转述工作流调度机制（卡片回推/专家团等）。"""
+    from agent.runtime.chat_agent import build_plain_chat_prompt
+    prompt = build_plain_chat_prompt("hi")
+    # tool_hint 在 run() 里拼接，这里校验禁令文本存在于工具提示常量构造中。
+    from agent.runtime import chat_agent
+    import inspect
+    src = inspect.getsource(chat_agent.run)
+    assert "不要向用户描述、转述或据此作出承诺" in src
+
+
+@pytest.mark.asyncio
+async def test_grill_interview_continues_across_turns(db_session, monkeypatch):
+    """首轮带 grill-me 触发访谈后，下一轮「是的」没带 skill 也延续访谈 prompt。"""
+    from app.services import agent_chat_service, agent_adapter_service
+    from app.services import task_state_service
+
+    key = task_state_service.chat_key("", "grill-session")
+    await db_session.execute(text(
+        "DELETE FROM audit_log WHERE target_type='task_state' AND target_id=:k"
+    ), {"k": key})
+    await db_session.commit()
+
+    prompts = []
+
+    async def fake_run(prompt, mode, **kwargs):
+        prompts.append(prompt)
+        return "访谈回复", None, {"tool_calls": []}
+
+    monkeypatch.setattr(agent_chat_service.chat_agent, "run", fake_run)
+    monkeypatch.setattr(agent_chat_service, "agent_catalog_prompt", _fake_catalog_prompt)
+    monkeypatch.setattr(agent_chat_service, "agent_catalog_capabilities", _fake_empty_list)
+    monkeypatch.setattr(agent_chat_service, "agent_catalog_skills", _fake_empty_list)
+
+    async def fake_resolve(session, agent_id):
+        return "", {}
+
+    monkeypatch.setattr(agent_adapter_service, "resolve", fake_resolve)
+
+    # 首轮：显式选中 grill-me
+    body1 = AgentChatIn(
+        message="帮我聊透管家小程序需求", skill="grill-me",
+        mode="dry_run", session_id="grill-session",
+    )
+    await agent_chat_service.chat(db_session, body1, actor_ref="tester", request_id="grill-1")
+    assert "grill-me 访谈模式" in prompts[0]
+
+    state = await task_state_service.load(db_session, key)
+    assert state.get("active_task") == "grill_interview"
+
+    # 次轮：用户只回「是的」，未带 skill —— 应延续访谈模式，不再措手工作流
+    body2 = AgentChatIn(message="是的", mode="dry_run", session_id="grill-session")
+    await agent_chat_service.chat(db_session, body2, actor_ref="tester", request_id="grill-2")
+    assert "grill-me 访谈模式" in prompts[1]
+    assert "严格禁止输出任何编号式的追问" not in prompts[1]

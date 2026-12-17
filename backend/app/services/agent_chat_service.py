@@ -257,7 +257,10 @@ async def chat(
 
     # 当轮临时选用的技能（前端 slash / skill chip）：提前解析，决定 prompt 模式。
     inline_skill = str(getattr(body, "skill", "") or "").strip()
-    grill_mode = inline_skill == "grill-me"
+    # 访谈跨轮延续：只要会话 task_state 标记处于 grill 访谈中，后续回答（如「是的」）
+    # 即使没再带 skill chip，也继续用访谈 prompt，否则模型会跳出协议、自由联想工作流机制。
+    grill_active = str(task_state.get("active_task") or "") == "grill_interview"
+    grill_mode = inline_skill == "grill-me" or (grill_active and not inline_skill)
 
     try:
         user_message = (
@@ -655,9 +658,21 @@ async def chat(
             from app.core.logging import get_logger
             get_logger().warning("dreaming enqueue failed: %s: %s", type(exc).__name__, exc)
 
-    # 阶段二：生效模式或工作流入参澄清时，把对话级任务状态写成 audit_log 快照（与 chat 同事务），
-    # 让用户下一轮补充的槽位能在本议题内继续累积。
-    if intent_active or forced_clarification:
+    # 访谈结束信号：用户明确确认需求/要求执行，或本轮已派发工作流 → 退出 grill 状态。
+    _grill_exit_words = ("确认需求", "确认开始", "开始执行", "可以开始", "启动工作流", "就这样做", "就这样吧")
+    _grill_exit = any(w in str(body.message) for w in _grill_exit_words) or bool(workflow_starts)
+    if grill_mode and not _grill_exit:
+        # 访谈进行中：标记会话处于 grill 访谈，使下一轮回答沿用访谈 prompt（跨轮延续）。
+        active_task = "grill_interview"
+    elif intent_active or forced_clarification:
+        active_task = intent.intent_name
+    else:
+        active_task = ""
+
+    # 阶段二：生效模式 / 工作流入参澄清 / grill 访谈时，把对话级任务状态写成
+    # audit_log 快照（与 chat 同事务），让下一轮补充的槽位或访谈进度在本议题内继续累积。
+    # grill_active 且本轮退出访谈时也要写一次（active_task 置空）以清除旧的访谈标记。
+    if intent_active or forced_clarification or grill_mode or grill_active:
         try:
             from app.services import task_state_service
             filled = intent.filled_slots()
@@ -667,7 +682,7 @@ async def chat(
                 or body.message[:80]
             )
             await task_state_service.save(
-                session, task_key, active_task=intent.intent_name,
+                session, task_key, active_task=active_task,
                 current_topic=topic, known_slots=filled,
                 pending_slots=intent.missing_slots,
                 actor_ref=actor_ref, request_id=request_id,
