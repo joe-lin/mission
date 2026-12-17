@@ -11,6 +11,12 @@
       <span v-if="!agentMode" class="phase-tag">{{ phaseWord }}</span>
     </header>
 
+    <nav class="chat-tabs" aria-label="聊天视图">
+      <button type="button" :class="{ active: chatTab === 'dialogue' }" @click="chatTab = 'dialogue'">对话</button>
+      <button type="button" :class="{ active: chatTab === 'cases' }" @click="switchToCases">案例分析</button>
+    </nav>
+
+    <template v-if="chatTab === 'dialogue'">
     <!-- 欢迎页：与群聊空态一致，仅提示，不给快捷提问 -->
     <div v-if="!visibleMessages.length" class="welcome">
       <div class="welcome-brand">{{ agentMode ? `与 ${agentName} 对话` : '把议题聊透，再开始执行' }}</div>
@@ -265,6 +271,9 @@
         </div>
       </div>
     </div>
+    </template>
+
+    <CaseAnalysisView v-else />
 
     <!-- 图片预览：与群聊一致 -->
     <div v-if="previewSrc" class="image-modal" @click.self="previewSrc = ''">
@@ -280,12 +289,18 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { answerView } from '@/domain/flowArtifact.js'
 import { useMissionStore } from '@/stores/mission.js'
 import { useSkillEditor } from '@/composables/useSkillEditor.js'
+import CaseAnalysisView from '@/components/chat/CaseAnalysisView.vue'
 
 defineProps({
   workspace: { type: Boolean, default: false }
 })
 
 const store = useMissionStore()
+const chatTab = ref('dialogue')
+function switchToCases() {
+  chatTab.value = 'cases'
+  store.fetchTraceCases()
+}
 const draft = ref('')
 const msgScrollRef = ref(null)
 const msgBottomRef = ref(null)
@@ -686,6 +701,16 @@ onUnmounted(() => {
   padding: var(--s3) var(--s4);
   border-bottom: 1px solid var(--line);
 }
+.chat-tabs {
+  flex: 0 0 auto;
+  display: flex; gap: var(--s2); padding: 6px var(--s4) 0;
+  border-bottom: 1px solid var(--line);
+}
+.chat-tabs button {
+  background: transparent; border: none; border-bottom: 2px solid transparent;
+  padding: 6px 12px; cursor: pointer; font-size: var(--fs-12); color: var(--muted);
+}
+.chat-tabs button.active { border-bottom-color: var(--accent); color: var(--ink); font-weight: var(--fw-600); }
 .chat-heading { display: flex; align-items: center; gap: var(--s3); min-width: 0; }
 .chat-logo {
   width: 36px; height: 36px; flex: 0 0 auto;

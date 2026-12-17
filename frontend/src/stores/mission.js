@@ -18,6 +18,10 @@ export const useMissionStore = defineStore('mission', {
     cases: [], caseCounts: { all: 0, goodcase: 0, badcase: 0 },
     casesLabel: 'all', casesLoading: false, casesError: null,
     currentCaseKey: '', currentCase: null,
+    // ===== 链路复盘 / 案例分析（trace）=====
+    traceChains: [], traceChain: null, traceChainLoading: false, traceChainError: null,
+    traceCases: [], traceCaseCounts: { all: 0, goodcase: 0, badcase: 0 },
+    traceCasesLoading: false, traceCasesError: null, traceLabel: 'all',
     rules: [], rulesLoading: false,
     workflows: [],
     error: null,
@@ -253,6 +257,59 @@ export const useMissionStore = defineStore('mission', {
     async markCase(key, label, note = '') {
       const out = await MissionRepository.markCase(key, { label, note, operator: 'user' })
       await Promise.all([this.fetchCases(), this.fetchTimeline(key), this.fetchCase(key)])
+      return out
+    },
+    // 未登录时用稳定 client_id，使匿名标记可跨请求回读（登录用户由服务端会话识别）。
+    traceClientId() {
+      try {
+        let id = localStorage.getItem('mission_trace_client_id')
+        if (!id) { id = `c-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`; localStorage.setItem('mission_trace_client_id', id) }
+        return id
+      } catch (e) { return '' }
+    },
+    async fetchTraceChains() {
+      this.traceChainLoading = true; this.traceChainError = null
+      try {
+        const out = await MissionRepository.listTraceChains({ client_id: this.traceClientId(), limit: 100 })
+        this.traceChains = out?.items || []
+      } catch (e) {
+        this.traceChainError = e?.message || '加载链路失败'
+      } finally {
+        this.traceChainLoading = false
+      }
+    },
+    async fetchTraceChain(traceId) {
+      this.traceChain = null
+      if (!traceId) return null
+      try {
+        const out = await MissionRepository.getTraceChain(traceId)
+        this.traceChain = out || null
+        return this.traceChain
+      } catch (e) {
+        this.traceChainError = e?.message || '加载链路详情失败'
+        return null
+      }
+    },
+    async fetchTraceCases() {
+      this.traceCasesLoading = true; this.traceCasesError = null
+      try {
+        const out = await MissionRepository.listTraceCases({ label: this.traceLabel, client_id: this.traceClientId(), limit: 200 })
+        this.traceCases = out?.items || []
+        this.traceCaseCounts = out?.counts || { all: 0, goodcase: 0, badcase: 0 }
+      } catch (e) {
+        this.traceCasesError = e?.message || '加载案例失败'
+      } finally {
+        this.traceCasesLoading = false
+      }
+    },
+    async markTraceCase(traceId, label, note = '', meta = {}) {
+      const out = await MissionRepository.markTraceCase(traceId, {
+        label, note, client_id: this.traceClientId(),
+        message: meta.message || '', intent_name: meta.intent_name || '',
+        skill_names: meta.skill_names || [],
+      })
+      await this.fetchTraceCases()
+      if (this.traceChain) await this.fetchTraceChain(traceId)
       return out
     },
     async fetchRules() {

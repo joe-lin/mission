@@ -121,6 +121,51 @@ async def test_trace_api_lists_chains(app_client):
     assert "items" in body and "total" in body
 
 
+@pytest.mark.asyncio
+async def test_case_label_write_relabel_and_query(db_session):
+    tid = chain_trace_service.make_trace_id("req-case-1")
+    await chain_trace_service.write_case_label(
+        db_session, trace_id=tid, label="badcase", note="答非所问",
+        message="帮我聊透需求", intent_name="unknown", actor_ref="user:A",
+    )
+    await chain_trace_service.write_case_label(
+        db_session, trace_id=tid, label="goodcase", note="后来改好了",
+        message="帮我聊透需求", intent_name="stock_analysis", actor_ref="user:A",
+    )
+    await db_session.commit()
+
+    latest = await audit_repo.latest_case_labels(db_session, actor_ref="user:A", trace_ids=[tid])
+    assert latest[tid]["label"] == "goodcase"  # append-only 取末条
+
+    bad = await audit_repo.list_case_labels(db_session, actor_ref="user:A", label="badcase")
+    assert str(bad[0].target_id) == tid  # 历史标记仍可查
+    other = await audit_repo.latest_case_labels(db_session, actor_ref="user:B", trace_ids=[tid])
+    assert other == {}  # 用户隔离
+
+    with pytest.raises(ValueError):
+        await chain_trace_service.write_case_label(db_session, trace_id=tid, label="invalid")
+
+
+@pytest.mark.asyncio
+async def test_trace_api_mark_case(app_client):
+    # 未登录时用稳定的 client_id 派生 actor_ref，使标记可跨请求回读。
+    cid = "test-client-1"
+    r = await app_client.put(
+        "/api/v1/trace/chains/req-api-case/case",
+        json={"label": "badcase", "note": "测试标记", "message": "需求", "client_id": cid},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["data"]["label"] == "badcase"
+
+    r2 = await app_client.get(f"/api/v1/trace/chains/req-api-case/case?client_id={cid}")
+    assert r2.status_code == 200, r2.text
+    assert r2.json()["data"]["case"]["label"] == "badcase"
+
+    r3 = await app_client.get(f"/api/v1/trace/cases?label=badcase&client_id={cid}")
+    assert r3.status_code == 200, r3.text
+    assert any(i["trace_id"] == "req-api-case" for i in r3.json()["data"]["items"])
+
+
 async def _two(value):
     return value
 

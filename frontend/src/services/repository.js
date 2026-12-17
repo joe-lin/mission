@@ -73,6 +73,26 @@ export const MissionRepository = {
   markCase: (key, body) => post(`/event-inbox/${encodeURIComponent(key)}/case`, body),
   getCase: (key) => list(`/event-inbox/${encodeURIComponent(key)}/case`),
 
+  // 链路复盘 / 案例分析（trace）
+  async listTraceChains(params = {}) {
+    const q = new URLSearchParams()
+    for (const [k, v] of Object.entries(params)) {
+      if (v !== '' && v !== undefined && v !== null) q.set(k, String(v))
+    }
+    return list(`/trace/chains?${q}`)
+  },
+  getTraceChain: (traceId) => list(`/trace/chains/${encodeURIComponent(traceId)}`),
+  async listTraceCases(params = {}) {
+    const q = new URLSearchParams()
+    for (const [k, v] of Object.entries(params)) {
+      if (v !== '' && v !== undefined && v !== null) q.set(k, String(v))
+    }
+    return list(`/trace/cases?${q}`)
+  },
+  getTraceCase: (traceId, clientId = '') =>
+    list(`/trace/chains/${encodeURIComponent(traceId)}/case${clientId ? `?client_id=${encodeURIComponent(clientId)}` : ''}`),
+  markTraceCase: (traceId, body) => put(`/trace/chains/${encodeURIComponent(traceId)}/case`, body),
+
   // 单聊 / 群聊统一走 /agents/chat（无状态单轮 + window）
   listChatSessions: async () => [],
   getChat: (groupId, limit, sessionId) => MissionRepository.getAgentChatHistory(groupId, limit, sessionId),

@@ -20,7 +20,9 @@ from app.repositories import audit_repo
 
 ACTION_SKILL = "skill_invocation"
 ACTION_SUMMARY = "chat_chain_summary"
+ACTION_CASE = "case_label"
 TARGET_TYPE = "chain_trace"
+CASE_LABELS = ("goodcase", "badcase")
 
 
 def _now() -> str:
@@ -176,3 +178,34 @@ async def write_chain_summary(
 def make_trace_id(request_id: str = "") -> str:
     """链路关联 ID：优先 request_id，缺失时生成，保证汇总与技能行可关联。"""
     return str(request_id or "").strip() or uuid.uuid4().hex[:16]
+
+
+async def write_case_label(
+    session: AsyncSession, *, trace_id: str, label: str, note: str = "",
+    message: str = "", intent_name: str = "", skill_names: list[str] | None = None,
+    actor_ref: str = "", request_id: str = "",
+) -> dict:
+    """标记一条链路为 goodcase/badcase（append-only，保留每次改标历史）。
+
+    快照自带 message/intent/skill_names，便于复盘列表无需 join 即可展示。
+    """
+    if label not in CASE_LABELS:
+        raise ValueError(f"invalid case label: {label}")
+    at = _now()
+    payload = {
+        "trace_id": trace_id, "label": label, "note": note,
+        "message": message, "intent_name": intent_name,
+        "skill_names": skill_names or [], "at": at,
+    }
+    await audit_repo.insert_audit(session, {
+        "event_id": None,
+        "action": ACTION_CASE,
+        "target_type": TARGET_TYPE,
+        "target_id": trace_id,
+        "occurred_at": at,
+        "before_json": "{}",
+        "after_json": json.dumps(payload, ensure_ascii=False),
+        "actor_ref": actor_ref,
+        "request_id": request_id,
+    })
+    return payload

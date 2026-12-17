@@ -141,3 +141,67 @@ async def list_trace_rows(
 def payload_of(row: AuditLog) -> dict:
     """解析任意审计行的 after_json，供 API 层组装复盘结果。"""
     return _payload(row)
+
+
+async def latest_case_labels(
+    session: AsyncSession, *, actor_ref: str = "", trace_ids: list[str] | None = None,
+    label: str = "", limit: int = 500,
+) -> dict[str, dict]:
+    """取每条链路的最新标记（append-only 的末条即当前标记）。
+
+    返回 {trace_id: payload}。actor_ref 非空时按用户隔离。
+    """
+    stmt = (
+        select(AuditLog)
+        .where(AuditLog.action == "case_label")
+        .where(AuditLog.target_type == "chain_trace")
+    )
+    if actor_ref:
+        stmt = stmt.where(AuditLog.actor_ref == actor_ref)
+    if trace_ids is not None:
+        if not trace_ids:
+            return {}
+        stmt = stmt.where(AuditLog.target_id.in_(list(trace_ids)))
+    stmt = stmt.order_by(AuditLog.id.desc()).limit(limit)
+    rows = (await session.execute(stmt)).scalars().all()
+    out: dict[str, dict] = {}
+    for row in rows:
+        tid = str(row.target_id or "")
+        if tid in out:
+            continue
+        payload = _payload(row)
+        if label and payload.get("label") != label:
+            continue
+        out[tid] = payload
+    return out
+
+
+async def list_case_labels(
+    session: AsyncSession, *, actor_ref: str = "", label: str = "",
+    limit: int = 200,
+) -> list[AuditLog]:
+    """列出案例标记行（按 id 倒序，末条在前），支持 label / 用户过滤。"""
+    stmt = (
+        select(AuditLog)
+        .where(AuditLog.action == "case_label")
+        .where(AuditLog.target_type == "chain_trace")
+    )
+    if actor_ref:
+        stmt = stmt.where(AuditLog.actor_ref == actor_ref)
+    stmt = stmt.order_by(AuditLog.id.desc()).limit(limit * 3)
+    rows = (await session.execute(stmt)).scalars().all()
+    # label 存在 after_json，需在 Python 过滤并按 trace_id 去重（取最新）。
+    seen: set[str] = set()
+    out: list[AuditLog] = []
+    for row in rows:
+        tid = str(row.target_id or "")
+        if tid in seen:
+            continue
+        payload = _payload(row)
+        if label and payload.get("label") != label:
+            continue
+        seen.add(tid)
+        out.append(row)
+        if len(out) >= limit:
+            break
+    return out
