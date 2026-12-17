@@ -1,0 +1,178 @@
+"""复盘链路埋点：用户需求 → 意图识别 → 工具调用 → 技能调用。
+
+零新增表：全部写 audit_log（append-only），复用现有 request_id/actor_ref 分区。
+两类事实：
+- skill_invocation：每个本轮"被调用"的技能一行（细粒度）。
+- chat_chain_summary：每次 chat 请求一行汇总（快速复盘）。
+
+写入失败不得影响主对话：调用方包 try/except，本模块函数只负责构造与落库。
+"""
+from __future__ import annotations
+
+import json
+import uuid
+from typing import Any
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.repositories import audit_repo
+
+
+ACTION_SKILL = "skill_invocation"
+ACTION_SUMMARY = "chat_chain_summary"
+TARGET_TYPE = "chain_trace"
+
+
+def _now() -> str:
+    from datetime import datetime, timezone
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+
+
+def _skill_meta(name: str) -> tuple[str, str]:
+    """返回 (version, executor_binding)；未登记技能给空串。"""
+    try:
+        from agent.runtime import tool_registry
+        m = tool_registry.get_manifest(name, "skill")
+        if m:
+            return m.version, m.executor_binding
+    except Exception:  # noqa: BLE001
+        pass
+    return "", ""
+
+
+def collect_skills(
+    *, message: str = "", inline_skill: str = "",
+    declared_skills: list[str] | None = None,
+    custom_skill_names: list[str] | None = None,
+    intent_payload: dict | None = None,
+) -> list[dict]:
+    """汇总本轮命中的技能，带来源与 manifest 元信息；按名字去重。
+
+    来源优先级（先记录者胜）：inline（用户当轮选中）> detected（消息内点名）
+    > intent（意图槽位）> agent（agent 配置声明）> custom（用户自建快照）。
+    """
+    found: dict[str, dict] = {}
+
+    def add(name: Any, source: str) -> None:
+        clean = str(name or "").strip()
+        if not clean or clean in found:
+            return
+        version, binding = _skill_meta(clean)
+        found[clean] = {
+            "name": clean, "source": source,
+            "version": version, "executor_binding": binding,
+        }
+
+    add(inline_skill, "inline")
+
+    try:
+        from agent.runtime import tool_registry
+        for name in tool_registry.detect_requested_skills(message or ""):
+            add(name, "detected")
+    except Exception:  # noqa: BLE001
+        pass
+
+    slots = (intent_payload or {}).get("slots") or {}
+    skill_slot = slots.get("skill") if isinstance(slots, dict) else None
+    if isinstance(skill_slot, dict):
+        add(skill_slot.get("value"), "intent")
+    elif skill_slot is not None:
+        add(getattr(skill_slot, "value", skill_slot), "intent")
+
+    for name in (declared_skills or []):
+        add(name, "agent")
+    for name in (custom_skill_names or []):
+        add(name, "custom")
+
+    return list(found.values())
+
+
+def collect_tool_names(usage: dict | None) -> list[str]:
+    """从 usage.tool_calls 提取工具名（去重、保序）。"""
+    names: list[str] = []
+    for raw in ((usage or {}).get("tool_calls") or []):
+        if isinstance(raw, dict):
+            name = str(raw.get("name") or raw.get("tool_name") or "")
+        else:
+            name = str(getattr(raw, "name", "") or getattr(raw, "tool_name", "") or "")
+        if name and name not in names:
+            names.append(name)
+    return names
+
+
+async def write_skill_invocations(
+    session: AsyncSession, skills: list[dict], *,
+    group_id: str = "", session_id: str = "", agent_id: str = "",
+    actor_ref: str = "", request_id: str = "", trace_id: str = "",
+) -> None:
+    """每个技能写一行 invocation 审计。"""
+    at = _now()
+    for skill in skills or []:
+        payload = {
+            "skill_name": skill.get("name", ""),
+            "source": skill.get("source", ""),
+            "version": skill.get("version", ""),
+            "executor_binding": skill.get("executor_binding", ""),
+            "group_id": group_id, "session_id": session_id,
+            "agent_id": agent_id, "trace_id": trace_id,
+            "at": at,
+        }
+        await audit_repo.insert_audit(session, {
+            "event_id": None,
+            "action": ACTION_SKILL,
+            "target_type": TARGET_TYPE,
+            # target_id 统一存 trace_id，使所有链路行可用同一关联键查询；技能名在载荷里。
+            "target_id": trace_id or str(skill.get("name") or "unknown"),
+            "occurred_at": at,
+            "before_json": "{}",
+            "after_json": json.dumps(payload, ensure_ascii=False),
+            "actor_ref": actor_ref,
+            "request_id": request_id,
+        })
+
+
+async def write_chain_summary(
+    session: AsyncSession, *, message: str, intent, intent_payload: dict | None,
+    intent_phase: str = "", tool_names: list[str] | None = None,
+    skills: list[dict] | None = None, workflow_ids: list[str] | None = None,
+    reply: str = "", elapsed_ms: int = 0,
+    group_id: str = "", session_id: str = "", agent_id: str = "", agent_name: str = "",
+    actor_ref: str = "", request_id: str = "", trace_id: str = "",
+) -> None:
+    """写一条请求级链路汇总审计。"""
+    at = _now()
+    payload = {
+        "trace_id": trace_id,
+        "message": message,
+        "intent_name": getattr(intent, "intent_name", ""),
+        "intent_phase": intent_phase,
+        "confidence": getattr(intent, "confidence", 0.0),
+        "risk_level": getattr(intent, "risk_level", ""),
+        "target_workflow": getattr(intent, "target_workflow", ""),
+        "intent": intent_payload or {},
+        "tool_names": tool_names or [],
+        "skill_names": [s.get("name", "") for s in (skills or [])],
+        "skills": skills or [],
+        "workflow_ids": workflow_ids or [],
+        "reply_summary": str(reply or "")[:500],
+        "elapsed_ms": int(elapsed_ms or 0),
+        "group_id": group_id, "session_id": session_id,
+        "agent_id": agent_id, "agent_name": agent_name,
+        "at": at,
+    }
+    await audit_repo.insert_audit(session, {
+        "event_id": None,
+        "action": ACTION_SUMMARY,
+        "target_type": TARGET_TYPE,
+        "target_id": trace_id or "unknown",
+        "occurred_at": at,
+        "before_json": "{}",
+        "after_json": json.dumps(payload, ensure_ascii=False),
+        "actor_ref": actor_ref,
+        "request_id": request_id,
+    })
+
+
+def make_trace_id(request_id: str = "") -> str:
+    """链路关联 ID：优先 request_id，缺失时生成，保证汇总与技能行可关联。"""
+    return str(request_id or "").strip() or uuid.uuid4().hex[:16]

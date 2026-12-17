@@ -83,3 +83,61 @@ async def list_group_chat_history(
 def chat_message_payload(row: AuditLog) -> dict:
     """解析聊天审计行的 after_json 载荷，供历史读回复用。"""
     return _payload(row)
+
+
+async def list_chain_traces(
+    session: AsyncSession, *, action: str = "chat_chain_summary",
+    trace_id: str = "", actor_ref: str = "", since: str = "", until: str = "",
+    limit: int = 100,
+) -> list[AuditLog]:
+    """复盘查询：按 action 读链路审计行，支持 trace_id / 用户 / 时间过滤。
+
+    - actor_ref 非空时按用户隔离（系统默认行 actor_ref 为空也可见）。
+    - since/until 是 occurred_at 字符串（格式 YYYY-MM-DD HH:MM:SS[.mmm]），闭区间。
+    - 按 id 倒序取最近 limit 条（审计事实源无更新，id 即时序）。
+    """
+    stmt = (
+        select(AuditLog)
+        .where(AuditLog.action == action)
+        .where(AuditLog.target_type == "chain_trace")
+    )
+    if trace_id:
+        # 汇总行用 target_id=trace_id；技能行用 target_id=技能名、trace_id 在载荷里，
+        # 二者都带 request_id=trace_id，故同时匹配两列以覆盖所有链路行。
+        stmt = stmt.where(
+            (AuditLog.target_id == trace_id) | (AuditLog.request_id == trace_id)
+        )
+    if actor_ref:
+        stmt = stmt.where(AuditLog.actor_ref == actor_ref)
+    if since:
+        stmt = stmt.where(AuditLog.occurred_at >= since)
+    if until:
+        stmt = stmt.where(AuditLog.occurred_at <= until)
+    stmt = stmt.order_by(AuditLog.id.desc()).limit(limit)
+    rows = (await session.execute(stmt)).scalars().all()
+    return list(rows)
+
+
+async def list_trace_rows(
+    session: AsyncSession, trace_id: str, *, limit: int = 500,
+) -> list[AuditLog]:
+    """按 trace_id 取一次请求的全部细粒度审计行（技能 + 意图 + 工具 + 汇总）。"""
+    if not trace_id:
+        return []
+    # request_id 可能为空，链路行用 target_id=trace_id 关联；同时兼容按 request_id 落的行。
+    stmt = (
+        select(AuditLog)
+        .where(AuditLog.target_type.in_(["chain_trace", "group_chat"]))
+        .where(
+            (AuditLog.target_id == trace_id) | (AuditLog.request_id == trace_id)
+        )
+        .order_by(AuditLog.id)
+        .limit(limit)
+    )
+    rows = (await session.execute(stmt)).scalars().all()
+    return list(rows)
+
+
+def payload_of(row: AuditLog) -> dict:
+    """解析任意审计行的 after_json，供 API 层组装复盘结果。"""
+    return _payload(row)

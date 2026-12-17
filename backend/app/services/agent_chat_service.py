@@ -187,6 +187,8 @@ async def chat(
     actor_ref: str = "",
     request_id: str = "",
 ) -> AgentChatOut:
+    _chain_started = time.perf_counter()
+    _custom_skill_names: list[str] = []
     memory_text = await get_memory_provider().recall_text(session, body.message)
 
     persona, agent_name = "", ""
@@ -327,6 +329,7 @@ async def chat(
                 continue
             if skill_name not in declared_skills:
                 declared_skills = [*declared_skills, skill_name]
+            _custom_skill_names.append(skill_name)
             prompt += f"\n\n【技能规则：{skill_name}（用户自定义，请严格遵循）】\n{skill_body}\n"
 
         # 内置角色用真实 PraisonAI 角色 Agent 驱动；自定义/CLI agent 沿用主 Agent 链路。
@@ -672,6 +675,37 @@ async def chat(
         except Exception as exc:  # noqa: BLE001 - 状态落账失败不影响主对话
             from app.core.logging import get_logger
             get_logger().warning("task_state save failed: %s: %s", type(exc).__name__, exc)
+
+    # 复盘链路埋点：技能调用（细粒度）+ 请求级链路汇总，均 append-only，失败不影响主对话。
+    try:
+        from app.services import chain_trace_service as _trace
+        _trace_id = _trace.make_trace_id(request_id)
+        _skills = _trace.collect_skills(
+            message=body.message, inline_skill=inline_skill,
+            declared_skills=declared_skills, custom_skill_names=_custom_skill_names,
+            intent_payload=intent_payload,
+        )
+        await _trace.write_skill_invocations(
+            session, _skills, group_id=str(body.group_id or ""),
+            session_id=str(body.session_id or ""), agent_id=body.agent_id or "",
+            actor_ref=actor_ref, request_id=request_id, trace_id=_trace_id,
+        )
+        await _trace.write_chain_summary(
+            session, message=body.message, intent=intent,
+            intent_payload=intent_payload,
+            intent_phase="active" if intent_active else "shadow",
+            tool_names=_trace.collect_tool_names(usage),
+            skills=_skills,
+            workflow_ids=[str(s.get("workflow_id") or "") for s in workflow_starts],
+            reply=reply,
+            elapsed_ms=int((time.perf_counter() - _chain_started) * 1000),
+            group_id=str(body.group_id or ""), session_id=str(body.session_id or ""),
+            agent_id=body.agent_id or "", agent_name=agent_name,
+            actor_ref=actor_ref, request_id=request_id, trace_id=_trace_id,
+        )
+    except Exception as exc:  # noqa: BLE001 - 埋点失败不影响主对话
+        from app.core.logging import get_logger
+        get_logger().warning("chain trace write failed: %s: %s", type(exc).__name__, exc)
 
     await session.commit()
     return AgentChatOut(

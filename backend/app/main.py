@@ -30,7 +30,7 @@ from sqlalchemy import text
 
 from app.api.v1 import (
     approvals, auth, memory, agents, workflow, runtime_ops, timers, sources,
-    agent_adapters, connectors, event_inbox, chat, cli,
+    agent_adapters, connectors, event_inbox, chat, cli, trace,
 )
 from agent.runtime.contracts import AgentRateLimitError, AgentRunError
 from dependencies import get_current_user, require_agent_token
@@ -179,6 +179,7 @@ app.include_router(chat.router, prefix="/api/v1", dependencies=_auth_deps)
 app.include_router(agents.router, prefix="/api/v1", dependencies=_auth_deps)
 app.include_router(workflow.router, prefix="/api/v1", dependencies=_auth_deps)
 app.include_router(runtime_ops.router, prefix="/api/v1", dependencies=_auth_deps)
+app.include_router(trace.router, prefix="/api/v1", dependencies=_auth_deps)
 app.include_router(timers.router, prefix="/api/v1", dependencies=_auth_deps)
 app.include_router(sources.router, prefix="/api/v1")
 app.include_router(agent_adapters.router, prefix="/api/v1", dependencies=_auth_deps)
