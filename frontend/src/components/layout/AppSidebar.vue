@@ -13,12 +13,12 @@ function signOut() { window.location.assign(MissionRepository.signOutUrl()) }
 function onBrandClick() { if (collapsed.value) collapsed.value = false }
 
 const items = [
-  { key: 'event-inbox', label: '事件箱', icon: '📥' },
   { key: 'chat', label: '聊天', icon: '💬' },
   { key: 'agents', label: '智能体', icon: '🤖' },
   { key: 'automation', label: '自动化', icon: '⏰' },
   { key: 'connectors', label: '连接器', icon: '🔌' },
   { key: 'workflow', label: '工作流', icon: '', image: '/workflow-icon.png' },
+  { key: 'event-inbox', label: '事件箱', icon: '📥' },
 ]
 </script>
 
