@@ -158,15 +158,36 @@ async def get_run_timeline(
 @router.get("/usage")
 async def get_usage(
     agent_id: str = "", event_id: str = "", limit: int = 500,
+    scoped: int = 0, status: str = "all", search: str = "",
     session: AsyncSession = Depends(get_session),
 ):
-    """Token 用量汇总：从 event_action_log(agent_run) 的 detail 聚合，按 agent/event 维度。"""
+    """Token 用量汇总：从 event_action_log(agent_run) 的 detail 聚合，按 agent/event 维度。
+
+    scoped=1 时与事件箱列表联动：只统计 event 表按 status/search 筛出的事件，
+    下方无事件则用量全为 0；event_id/agent_id 精确过滤维持旧行为不变。
+    """
     from sqlalchemy import select
     from models.event_action_log import EventActionLog
+    from app.repositories import event_repo
+
+    # 联动模式：先按事件箱筛选口径取 event_id 集合，再限定 action_log 只统计这些事件。
+    scoped_event_ids: list[str] | None = None
+    if scoped and not event_id:
+        scoped_event_ids = [
+            r.event_id for r in await event_repo.list_events(
+                session, status=status, search=search, limit=2000,
+            )
+        ]
+        if not scoped_event_ids:
+            empty = {"total": {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+                     "by_agent": [], "recent": []}
+            return success(empty)
 
     stmt = select(EventActionLog).where(EventActionLog.action == "agent_run")
     if event_id:
         stmt = stmt.where(EventActionLog.event_id == event_id)
+    if scoped_event_ids is not None:
+        stmt = stmt.where(EventActionLog.event_id.in_(scoped_event_ids))
     stmt = stmt.order_by(EventActionLog.id.desc()).limit(limit)
     rows = (await session.execute(stmt)).scalars().all()
 

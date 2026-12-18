@@ -197,7 +197,12 @@ export const useMissionStore = defineStore('mission', {
       }
     },
     async setEventStatusFilter(status) {
-      this.eventsStatus = status; this.eventsPage = 1; await this.fetchEvents()
+      this.eventsStatus = status; this.eventsPage = 1
+      await Promise.all([this.fetchEvents(), this.fetchUsage()])
+    },
+    async setEventSearch(search) {
+      this.eventsSearch = search; this.eventsPage = 1
+      await Promise.all([this.fetchEvents(), this.fetchUsage()])
     },
     async setEventPage(page) {
       this.eventsPage = Number(page) || 1; await this.fetchEvents()
@@ -228,7 +233,11 @@ export const useMissionStore = defineStore('mission', {
     },
     async fetchUsage(params = {}) {
       this.usageLoading = true
-      try { this.usage = await MissionRepository.getUsage(params) }
+      // 默认按事件箱当前筛选口径联动统计（scoped=1）；显式传 event_id 时沿用精确过滤。
+      const query = params.event_id
+        ? params
+        : { scoped: 1, status: this.eventsStatus, search: this.eventsSearch, ...params }
+      try { this.usage = await MissionRepository.getUsage(query) }
       finally { this.usageLoading = false }
     },
     async steerEvent(key, text) {

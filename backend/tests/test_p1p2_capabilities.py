@@ -102,3 +102,48 @@ async def test_usage_endpoint_aggregates_tokens(app_client, migrated_engine):
     data = r.json()["data"]
     assert data["total"]["total_tokens"] == 15
     assert any(b["agent_id"] == "a1" for b in data["by_agent"])
+
+
+@pytest.mark.asyncio
+async def test_usage_scoped_follows_event_filter(app_client, migrated_engine):
+    """scoped=1 时用量只统计事件箱筛出的事件；无事件/筛选不匹配则为 0。"""
+    from urllib.parse import quote
+    from models import AsyncSessionFactory
+    from app.repositories import event_action_repo, event_repo
+
+    marker = "scoped-usage-isolated-2026"
+    async with AsyncSessionFactory() as s:
+        await event_repo.append_event(
+            s, event_id="p12:usage:scoped:1", source="test", type="task",
+            subject=marker, status="done",
+        )
+        await event_action_repo.record(
+            s, event_id="p12:usage:scoped:1", action="agent_run", status="succeeded",
+            actor_type="agent", actor_ref="a1",
+            detail={"token_usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}},
+        )
+        # 只有 action_log、没有对应 event 的孤儿调用，scoped 模式下不应计入。
+        await event_action_repo.record(
+            s, event_id="p12:usage:ghost", action="agent_run", status="succeeded",
+            actor_type="agent", actor_ref="a1",
+            detail={"token_usage": {"prompt_tokens": 100, "completion_tokens": 100, "total_tokens": 200}},
+        )
+        await s.commit()
+
+    q = quote(marker)
+    # 全部事件（用唯一 search 隔离，避免其他用例事件干扰）：只算有 event 行的那条，孤儿行被排除。
+    r = await app_client.get(f"/api/v1/runtime/usage?scoped=1&status=all&search={q}")
+    assert r.status_code == 200, r.text
+    assert r.json()["data"]["total"]["total_tokens"] == 15
+
+    # 筛选不匹配：该事件是 done，failed/pending 都筛不到 → 全 0（页面「0 事件但高用量」场景）。
+    for status in ("failed", "pending"):
+        r = await app_client.get(f"/api/v1/runtime/usage?scoped=1&status={status}&search={q}")
+        assert r.status_code == 200, r.text
+        assert r.json()["data"]["total"]["calls"] == 0
+        assert r.json()["data"]["total"]["total_tokens"] == 0
+
+    # 旧行为不传 scoped：全局聚合仍含孤儿行，兼容既有调用方（用下限避免历史数据干扰）。
+    r = await app_client.get("/api/v1/runtime/usage")
+    assert r.status_code == 200, r.text
+    assert r.json()["data"]["total"]["total_tokens"] >= 215

@@ -186,6 +186,7 @@ onMounted(() => {
 
     <div class="usage-strip">
       <span class="usage-title">Token 用量</span>
+      <span class="usage-scope">（当前筛选事件，共 {{ store.eventsTotal }} 个）</span>
       <span>调用 {{ store.usage?.total?.calls || 0 }}</span>
       <span>输入 {{ store.usage?.total?.prompt_tokens || 0 }}</span>
       <span>输出 {{ store.usage?.total?.completion_tokens || 0 }}</span>
@@ -211,7 +212,7 @@ onMounted(() => {
         <input
           class="inbox-search" type="search" aria-label="搜索事件"
           placeholder="搜索事件 ID / 主题 / 正文"
-          :value="store.eventsSearch" @change="store.eventsSearch = $event.target.value; store.fetchEvents()"
+          :value="store.eventsSearch" @change="store.setEventSearch($event.target.value)"
         />
       </div>
 
@@ -375,6 +376,7 @@ onMounted(() => {
 .inbox-sub { margin: var(--s1) 0 0; color: var(--muted); font-size: var(--fs-12); }
 .usage-strip { display: flex; align-items: center; gap: var(--s3); flex-wrap: wrap; padding: 8px 12px; margin-bottom: var(--s3); border: 1px solid var(--line); border-radius: 8px; background: var(--paper-2, #F3EFE9); font-size: var(--fs-11); color: var(--muted); }
 .usage-title { font-weight: var(--fw-600); color: var(--ink); }
+.usage-scope { color: var(--muted); font-size: var(--fs-10); }
 .usage-strip b { color: var(--accent-strong); }
 .view-tabs { display: flex; gap: var(--s1); margin-bottom: var(--s3); border-bottom: 1px solid var(--line); }
 .view-tabs button { border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--muted); padding: 6px 14px; font-size: var(--fs-13); cursor: pointer; }
