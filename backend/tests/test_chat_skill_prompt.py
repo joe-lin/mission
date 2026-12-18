@@ -109,9 +109,12 @@ async def test_chat_grill_me_injects_real_protocol(db_session, monkeypatch):
     assert "frontier" in captured["prompt"].lower()
     # 关键回归：必须切到访谈模式 prompt，不能残留普通聊天「禁止编号追问」的禁令，
     # 否则协议被压制、技能仍静默失效。
-    assert "grill-me 访谈模式" in captured["prompt"]
+    assert "grill-me 访谈协议" in captured["prompt"]
     assert "严格禁止输出任何编号式的追问" not in captured["prompt"]
     assert "TOPIC_BRIEF" in captured["prompt"]
+    # 状态包：首轮议题与轮次应注入，供模型按 design tree 推进。
+    assert "访谈状态" in captured["prompt"]
+    assert "第 1 轮" in captured["prompt"]
 
 
 @pytest.mark.asyncio
@@ -482,10 +485,14 @@ async def test_grill_interview_continues_across_turns(db_session, monkeypatch):
     await db_session.commit()
 
     prompts = []
+    round_no = {"n": 0}
 
     async def fake_run(prompt, mode, **kwargs):
         prompts.append(prompt)
-        return "访谈回复", None, {"tool_calls": []}
+        round_no["n"] += 1
+        # 首轮返回一个带 Q 标题的追问，验证被记入"已问过"并在次轮状态包里出现。
+        reply = "❓ **Q1** - **目标平台**: 做微信小程序吗？\n➡️ 是，先做微信小程序。" if round_no["n"] == 1 else "访谈回复"
+        return reply, None, {"tool_calls": []}
 
     monkeypatch.setattr(agent_chat_service.chat_agent, "run", fake_run)
     monkeypatch.setattr(agent_chat_service, "agent_catalog_prompt", _fake_catalog_prompt)
@@ -503,16 +510,20 @@ async def test_grill_interview_continues_across_turns(db_session, monkeypatch):
         mode="dry_run", session_id="grill-session",
     )
     await agent_chat_service.chat(db_session, body1, actor_ref="tester", request_id="grill-1")
-    assert "grill-me 访谈模式" in prompts[0]
+    assert "grill-me 访谈协议" in prompts[0]
+    assert "访谈状态" in prompts[0]
 
     state = await task_state_service.load(db_session, key)
     assert state.get("active_task") == "grill_interview"
+    assert "目标平台" in (state.get("grill") or {}).get("asked", [])  # 已问问题被记录
 
-    # 次轮：用户只回「是的」，未带 skill —— 应延续访谈模式，不再措手工作流
+    # 次轮：用户只回「是的」，未带 skill —— 应延续访谈模式，且状态包带上轮已问问题
     body2 = AgentChatIn(message="是的", mode="dry_run", session_id="grill-session")
     await agent_chat_service.chat(db_session, body2, actor_ref="tester", request_id="grill-2")
-    assert "grill-me 访谈模式" in prompts[1]
+    assert "grill-me 访谈协议" in prompts[1]
     assert "严格禁止输出任何编号式的追问" not in prompts[1]
+    assert "目标平台" in prompts[1]  # 状态包注入了已问过的问题，避免重复问
+    assert "第 2 轮" in prompts[1]  # 轮次推进
 
 
 @pytest.mark.asyncio

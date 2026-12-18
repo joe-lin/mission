@@ -231,6 +231,30 @@ def build_grill_chat_prompt(
     return "\n".join(lines)
 
 
+def grill_state_packet(grill: dict | None) -> str:
+    """把持久化的 grill 访谈状态转成状态包文本（交给 build_prompt 的 state_packet）。
+
+    grill 结构见 task_state_service.save 的 grill 字段：
+    {topic, settled, asked, round_index, last_answers}
+    """
+    from tools.grill_me import grill_me_round
+
+    g = grill or {}
+    settled_lines = list(g.get("settled") or [])
+    asked_lines = list(g.get("asked") or [])
+    # 已问过的问题并入"已确定/已覆盖"提示，避免模型重复问同一个决策。
+    covered = [*settled_lines]
+    if asked_lines:
+        covered.append("已问过并回答的决策（不要重复问，除非用户改口）：")
+        covered.extend(f"  - {q}" for q in asked_lines)
+    return grill_me_round(
+        topic=str(g.get("topic") or "本次需求"),
+        settled="\n".join(covered),
+        last_answers=str(g.get("last_answers") or ""),
+        round_index=int(g.get("round_index") or 1),
+    )
+
+
 def build_summary_prompt(
     consensus: dict,
     dimensions: dict | None = None,

@@ -92,6 +92,27 @@ def _missing_workflow_slots(intent, workflow_starts: list[dict]) -> list[str]:
     return missing
 
 
+def _advance_grill_state(grill: dict, user_message: str, reply: str) -> dict:
+    """把本轮问答并入 grill 状态：记录已问过的问题、上轮回答、轮次+1。
+
+    settled（已确定决策）由模型在状态包里看到 asked 后自行判断，这里不强行提取，
+    避免把用户的「是/可以」误当成结构化决策。核心目的是让模型知道哪些已问过，
+    不重复问同一个决策。
+    """
+    import re
+    g = dict(grill or {})
+    asked = list(g.get("asked") or [])
+    # 从 assistant 回复里抓 ❓ **Qn** - **<title>** 的标题作为"已问过"标记。
+    for title in re.findall(r"Q\d+\*\*\s*[-–—:]\s*\*\*(.+?)\*\*", reply or ""):
+        t = str(title).strip()
+        if t and t not in asked:
+            asked.append(t)
+    g["asked"] = asked
+    g["last_answers"] = str(user_message or "")[:500]
+    g["round_index"] = int(g.get("round_index") or 1) + 1
+    return g
+
+
 def _normalize_chat_role(raw) -> str:
     """把历史行的 role 归一到 user / assistant，杜绝空值被当成用户。
 
@@ -261,6 +282,14 @@ async def chat(
     # 即使没再带 skill chip，也继续用访谈 prompt，否则模型会跳出协议、自由联想工作流机制。
     grill_active = str(task_state.get("active_task") or "") == "grill_interview"
     grill_mode = inline_skill == "grill-me" or (grill_active and not inline_skill)
+    # 访谈状态（design tree 的已确定决策 / 已问问题 / 轮次），从上一轮快照读入。
+    grill_state_in = dict(task_state.get("grill") or {}) if grill_mode else {}
+    if grill_mode and not grill_state_in.get("topic"):
+        # 首轮：以本轮消息为议题初始化状态包。
+        grill_state_in = {
+            "topic": str(body.message)[:200], "settled": [], "asked": [],
+            "round_index": 1, "last_answers": "",
+        }
 
     try:
         user_message = (
@@ -271,10 +300,11 @@ async def chat(
             + _stock_data_block(body)
         )
         if grill_mode:
-            # grill-me 是访谈技能，要求编号式逐轮追问；普通聊天 prompt 明令禁止该行为，
-            # 只追加协议会被禁令压制导致技能静默失效。这里切换到访谈模式专用 prompt。
-            prompt = chat_agent.build_grill_chat_prompt(
-                user_message, _window(body), memory_text
+            # 用 grilling 引擎的状态包（已确定决策 + 已问问题 + 轮次）构造 prompt，
+            # 让模型看到哪些已确认、避免重复问同一个决策。
+            state_packet = chat_agent.grill_state_packet(grill_state_in)
+            prompt = chat_agent.build_prompt(
+                state_packet, _window(body), user_message, memory_text
             )
         elif persona and body.roundtable:
             # 多人同题评判：注入该角色的专属视角锚点，并要求针对群内他人发言做差异化回应。
@@ -691,10 +721,16 @@ async def chat(
                 or filled.get("title") or filled.get("symbol")
                 or body.message[:80]
             )
+            grill_state_out = None
+            if grill_mode and not _grill_exit:
+                grill_state_out = _advance_grill_state(
+                    grill_state_in, body.message, reply
+                )
             await task_state_service.save(
                 session, task_key, active_task=active_task,
                 current_topic=topic, known_slots=filled,
                 pending_slots=intent.missing_slots,
+                grill=grill_state_out,
                 actor_ref=actor_ref, request_id=request_id,
             )
         except Exception as exc:  # noqa: BLE001 - 状态落账失败不影响主对话

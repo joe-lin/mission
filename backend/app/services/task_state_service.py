@@ -54,6 +54,7 @@ async def save(
     session: AsyncSession, key: str, *, active_task: str = "",
     current_topic: str = "", known_slots: dict | None = None,
     pending_slots: list[str] | None = None,
+    grill: dict | None = None,
     actor_ref: str = "", request_id: str = "",
 ) -> dict[str, Any]:
     """追加一条全量快照（不 commit，由 chat() 在末尾统一提交）。"""
@@ -64,6 +65,9 @@ async def save(
         "pending_slots": [str(s) for s in (pending_slots or [])],
         "updated_at": _now(),
     }
+    if grill is not None:
+        # grill 访谈状态：{topic, settled, asked, round_index, last_answers}
+        state["grill"] = grill
     await audit_repo.insert_audit(session, {
         "event_id": None,
         "action": ACTION,
