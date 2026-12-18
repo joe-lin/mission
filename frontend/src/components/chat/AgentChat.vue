@@ -544,8 +544,11 @@ function onPaste(e) {
   })
 }
 
+let submitting = false
 async function submit() {
-  if (store.chatLoading) return
+  // 同步锁：chatLoading 在 sendChat 内部异步置位，快速双击会绕过它导致重复发送。
+  if (submitting || store.chatLoading) return
+  submitting = true
   // 以富文本 DOM 实时值为准：正文含 chip 的技能名，结构化 skills 单独提取。
   const raw = editorText()
   let text = raw
@@ -575,8 +578,12 @@ async function submit() {
   closeToolMenus()
   abortController = new AbortController()
   // store.sendChat 会同步把用户消息与回复写入 chatMessages，这里无需本地乐观副本。
-  await store.sendChat(message, lastPayload.image, abortController.signal, skill, lastPayload.file)
-  nextTick(scrollToBottom)
+  try {
+    await store.sendChat(message, lastPayload.image, abortController.signal, skill, lastPayload.file)
+    nextTick(scrollToBottom)
+  } finally {
+    submitting = false
+  }
 }
 
 function retry() {

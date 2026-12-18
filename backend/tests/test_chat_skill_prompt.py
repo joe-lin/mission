@@ -513,3 +513,47 @@ async def test_grill_interview_continues_across_turns(db_session, monkeypatch):
     await agent_chat_service.chat(db_session, body2, actor_ref="tester", request_id="grill-2")
     assert "grill-me 访谈模式" in prompts[1]
     assert "严格禁止输出任何编号式的追问" not in prompts[1]
+
+
+@pytest.mark.asyncio
+async def test_grill_interview_ends_on_ready_brief(db_session, monkeypatch):
+    """模型输出 ready 的 TOPIC_BRIEF 后，访谈状态应清除、回复给出确认收尾。"""
+    from app.services import agent_chat_service, agent_adapter_service
+    from app.services import task_state_service
+    from app.schemas.chat import TopicBrief
+
+    key = task_state_service.chat_key("", "grill-finish")
+    await db_session.execute(text(
+        "DELETE FROM audit_log WHERE target_type='task_state' AND target_id=:k"
+    ), {"k": key})
+    await db_session.commit()
+
+    captured = {}
+
+    async def fake_run(prompt, mode, **kwargs):
+        captured["allow_brief"] = kwargs.get("allow_brief")
+        return (
+            "需求要点如下...",
+            TopicBrief(readiness=True, topic="管家小程序", goals=["账单管理"], open_questions=[]),
+            {"tool_calls": []},
+        )
+
+    monkeypatch.setattr(agent_chat_service.chat_agent, "run", fake_run)
+    monkeypatch.setattr(agent_chat_service, "agent_catalog_prompt", _fake_catalog_prompt)
+    monkeypatch.setattr(agent_chat_service, "agent_catalog_capabilities", _fake_empty_list)
+    monkeypatch.setattr(agent_chat_service, "agent_catalog_skills", _fake_empty_list)
+
+    async def fake_resolve(session, agent_id):
+        return "", {}
+
+    monkeypatch.setattr(agent_adapter_service, "resolve", fake_resolve)
+
+    body = AgentChatIn(
+        message="可以", skill="grill-me", mode="dry_run", session_id="grill-finish",
+    )
+    out = await agent_chat_service.chat(db_session, body, actor_ref="tester", request_id="grill-finish-1")
+    assert captured["allow_brief"] is True
+    assert "请确认" in out.reply  # 收尾提示存在
+
+    state = await task_state_service.load(db_session, key)
+    assert state.get("active_task") != "grill_interview"  # 访谈已结束

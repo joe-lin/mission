@@ -339,7 +339,7 @@ async def chat(
         from agent.roles import registry as role_registry
         role_id = str(body.agent_id or "") if body.agent_id in role_registry.ROLES else ""
         reply, _brief, usage = await chat_agent.run(
-            prompt, body.mode, allow_brief=False, use_tools=True,
+            prompt, body.mode, allow_brief=grill_mode, use_tools=True,
             declared_tools=declared_tools, declared_skills=declared_skills,
             adapter_id=adapter_id, adapter_config=adapter_config,
             approval_context={
@@ -658,9 +658,19 @@ async def chat(
             from app.core.logging import get_logger
             get_logger().warning("dreaming enqueue failed: %s: %s", type(exc).__name__, exc)
 
-    # 访谈结束信号：用户明确确认需求/要求执行，或本轮已派发工作流 → 退出 grill 状态。
+    # 访谈结束信号：
+    #   1) 模型输出了 ready 的 TOPIC_BRIEF（frontier 已空、访谈聊透）—— 正常闭环；
+    #   2) 用户明确要求执行/启动工作流；
+    # 注意：用户逐轮回答「是/可以/好的」是采纳推荐答案的常规动作，不能当退出，
+    # 否则第一轮就退出；真正结束由 brief 完成信号决定。
     _grill_exit_words = ("确认需求", "确认开始", "开始执行", "可以开始", "启动工作流", "就这样做", "就这样吧")
-    _grill_exit = any(w in str(body.message) for w in _grill_exit_words) or bool(workflow_starts)
+    _grill_done = bool(_brief)  # parse_brief 仅返回 ready 的简报
+    _grill_exit = _grill_done or any(w in str(body.message) for w in _grill_exit_words) or bool(workflow_starts)
+    if _grill_done and grill_mode:
+        # 访谈聊透：给用户一个明确的收尾，避免只显示追问后突然沉默。
+        # 仅在模型没有自己请用户确认时补一句，避免重复。
+        if not any(w in reply for w in ("请确认", "是否确认", "确认以上", "确认无误")):
+            reply = (reply or "").rstrip() + "\n\n需求已聊透，请确认以上要点；确认后即可开始执行。"
     if grill_mode and not _grill_exit:
         # 访谈进行中：标记会话处于 grill 访谈，使下一轮回答沿用访谈 prompt（跨轮延续）。
         active_task = "grill_interview"
