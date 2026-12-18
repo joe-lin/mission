@@ -31,3 +31,4 @@ eval/results/
 *.db-wal
 docker-compose.yml
 toutiao_profile/
+resume-site/

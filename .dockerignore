@@ -50,7 +50,7 @@ data/*
 # 前端绝不进镜像
 frontend/
 ../frontend
-
+resume-site/
 # 版本控制与 CI
 .git
 .gitignore
