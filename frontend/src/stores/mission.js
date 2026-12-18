@@ -332,7 +332,7 @@ export const useMissionStore = defineStore('mission', {
         message: meta.message || '', intent_name: meta.intent_name || '',
         skill_names: meta.skill_names || [],
       })
-      await this.fetchTraceCases()
+      await Promise.all([this.fetchTraceChains(), this.fetchTraceCases()])
       if (this.traceChain) await this.fetchTraceChain(traceId)
       return out
     },
@@ -412,6 +412,7 @@ export const useMissionStore = defineStore('mission', {
           message: text, agent_id: agentId, window, mode: 'live',
           session_id: this.currentChatSessionId || '',
           image: image || null, file: file || null, skill: skill || '',
+          client_id: this.traceClientId(),
         })
         const reply = out?.reply || ''
         this.chatMessages.push({

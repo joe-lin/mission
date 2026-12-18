@@ -5,6 +5,8 @@
 """
 from __future__ import annotations
 
+import hashlib
+
 from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -185,8 +187,14 @@ async def agent_chat(
     session: AsyncSession = Depends(get_session),
 ):
     actor_ref, request_id = _ctx(request)
+    # 链路埋点专用 actor_ref：登录用户用会话标识；未登录用 client_id 派生稳定标识，
+    # 与 trace._scope_actor 同算法，保证案例分析列表能回读链路。主对话隔离仍用 actor_ref。
+    trace_actor_ref = actor_ref
+    if actor_ref.startswith("anon-") and body.client_id:
+        trace_actor_ref = "anon-" + hashlib.sha256(body.client_id.encode()).hexdigest()[:12]
     out = await agent_chat_service.chat(
-        session, body, actor_ref=actor_ref, request_id=request_id
+        session, body, actor_ref=actor_ref, request_id=request_id,
+        trace_actor_ref=trace_actor_ref,
     )
     return success(out.model_dump())
 

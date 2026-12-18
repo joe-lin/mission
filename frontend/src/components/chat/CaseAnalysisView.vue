@@ -5,54 +5,58 @@
         <h3 class="ca-title">案例分析</h3>
         <p class="ca-sub">复盘「需求 → 意图 → 工具/技能调用」链路，标记优秀 / 问题案例供后续分析。</p>
       </div>
-      <button type="button" class="ca-refresh" :disabled="store.traceCasesLoading" @click="refresh">刷新</button>
+      <button type="button" class="ca-refresh" :disabled="store.traceChainLoading" @click="refresh">刷新</button>
     </div>
 
     <div class="ca-filters">
       <button
         v-for="opt in filters" :key="opt.v" type="button"
-        :class="['status-tab', { active: store.traceLabel === opt.v }]"
-        @click="store.traceLabel = opt.v; store.fetchTraceCases()"
-      >{{ opt.l }} ({{ store.traceCaseCounts?.[opt.v] || 0 }})</button>
+        :class="['status-tab', { active: chainLabel === opt.v }]"
+        @click="chainLabel = opt.v"
+      >{{ opt.l }} ({{ chainCounts[opt.v] }})</button>
     </div>
 
-    <p v-if="store.traceCasesError" class="ca-empty is-error" role="alert">{{ store.traceCasesError }}</p>
-    <p v-else-if="store.traceCasesLoading && !store.traceCases.length" class="ca-empty">正在加载案例…</p>
-    <p v-else-if="!store.traceCases.length" class="ca-empty">
-      暂无标记案例。切换到「对话」页发起提问后，可在这里把一次请求标记为优秀 / 问题案例。
+    <p v-if="store.traceChainError" class="ca-empty is-error" role="alert">{{ store.traceChainError }}</p>
+    <p v-else-if="store.traceChainLoading && !store.traceChains.length" class="ca-empty">正在加载链路…</p>
+    <p v-else-if="!store.traceChains.length" class="ca-empty">
+      暂无聊天链路。切换到「对话」页发起提问后，这里会列出每次请求的链路，可直接标记 👍 优秀 / 👎 问题案例。
     </p>
 
     <div v-else class="ca-body">
       <ul class="ca-list">
         <li
-          v-for="c in store.traceCases" :key="c.trace_id"
+          v-for="c in visibleChains" :key="c.trace_id"
           :class="['ca-item', { active: selected === c.trace_id }]"
-          @click="selectCase(c)"
+          @click="selectChain(c)"
         >
           <div class="ca-item-head">
-            <span class="ca-label" :class="c.label">{{ c.label === 'goodcase' ? '👍 优秀' : '👎 问题' }}</span>
-            <span class="ca-msg">{{ caseMessage(c) }}</span>
+            <span v-if="c.case_label" class="ca-label" :class="c.case_label">{{ c.case_label === 'goodcase' ? '👍 优秀' : '👎 问题' }}</span>
+            <span class="ca-msg">{{ chainMessage(c) }}</span>
           </div>
           <div class="ca-item-meta">
-            <span v-if="casePayload(c).intent_name" class="ca-chip">意图: {{ casePayload(c).intent_name }}</span>
-            <span v-if="casePayload(c).skill_names?.length" class="ca-chip">技能: {{ casePayload(c).skill_names.join(', ') }}</span>
+            <span v-if="chainPayload(c).intent_name" class="ca-chip">意图: {{ chainPayload(c).intent_name }}</span>
+            <span v-if="chainPayload(c).skill_names?.length" class="ca-chip">技能: {{ chainPayload(c).skill_names.join(', ') }}</span>
             <span class="ca-time mono">{{ localTime(c.occurred_at) }}</span>
           </div>
-          <p v-if="c.payload?.note" class="ca-note">{{ c.payload.note }}</p>
+          <div class="ca-item-actions" @click.stop>
+            <button type="button" :class="['ca-mark', 'good', { active: c.case_label === 'goodcase' }]" @click.stop="mark(c, 'goodcase')">👍</button>
+            <button type="button" :class="['ca-mark', 'bad', { active: c.case_label === 'badcase' }]" @click.stop="mark(c, 'badcase')">👎</button>
+          </div>
+          <p v-if="c.case_note" class="ca-note">{{ c.case_note }}</p>
         </li>
       </ul>
 
       <div class="ca-detail">
         <template v-if="!selected">
-          <p class="ca-empty">从左侧选择一个案例查看链路复盘。</p>
+          <p class="ca-empty">从左侧选择一条链路查看复盘并标记。</p>
         </template>
         <template v-else>
           <div class="ca-detail-head">
             <div class="ca-detail-title">链路复盘 <span class="mono ca-tid">{{ selected }}</span></div>
             <div class="ca-actions">
               <span class="ca-actions-label">标记：</span>
-              <button type="button" :class="['ca-mark', 'good', { active: currentLabel === 'goodcase' }]" @click="mark('goodcase')">👍 优秀案例</button>
-              <button type="button" :class="['ca-mark', 'bad', { active: currentLabel === 'badcase' }]" @click="mark('badcase')">👎 问题案例</button>
+              <button type="button" :class="['ca-mark', 'good', { active: currentLabel === 'goodcase' }]" @click="markSelected('goodcase')">👍 优秀案例</button>
+              <button type="button" :class="['ca-mark', 'bad', { active: currentLabel === 'badcase' }]" @click="markSelected('badcase')">👎 问题案例</button>
             </div>
           </div>
           <p v-if="store.traceChainLoading" class="ca-empty">正在加载链路…</p>
@@ -77,19 +81,25 @@ const store = useMissionStore()
 const selected = ref('')
 const currentLabel = ref('')
 const currentMeta = ref({})
+const chainLabel = ref('all') // all | goodcase | badcase
 const filters = [
   { v: 'all', l: '全部' }, { v: 'goodcase', l: '优秀案例' }, { v: 'badcase', l: '问题案例' },
 ]
 
-onMounted(() => { store.fetchTraceCases() })
+onMounted(() => { store.fetchTraceChains() })
 
-function refresh() { store.fetchTraceCases() }
+function refresh() { store.fetchTraceChains() }
 
-function casePayload(c) { return c?.payload || {} }
-function caseMessage(c) {
-  const p = casePayload(c)
-  return p.message || '（无需求摘要）'
-}
+function chainPayload(c) { return c?.payload || {} }
+function chainMessage(c) { return chainPayload(c).message || '（无需求摘要）' }
+const chainCounts = computed(() => ({
+  all: store.traceChains.length,
+  goodcase: store.traceChains.filter((c) => c.case_label === 'goodcase').length,
+  badcase: store.traceChains.filter((c) => c.case_label === 'badcase').length,
+}))
+const visibleChains = computed(() => chainLabel.value === 'all'
+  ? store.traceChains
+  : store.traceChains.filter((c) => c.case_label === chainLabel.value))
 function localTime(v) {
   if (!v) return ''
   const s = String(v).replace(' ', 'T')
@@ -97,13 +107,13 @@ function localTime(v) {
   return isNaN(d.getTime()) ? String(v) : d.toLocaleString()
 }
 
-async function selectCase(c) {
+async function selectChain(c) {
   selected.value = c.trace_id
-  currentLabel.value = c.label || ''
+  currentLabel.value = c.case_label || ''
   currentMeta.value = {
-    message: casePayload(c).message || '',
-    intent_name: casePayload(c).intent_name || '',
-    skill_names: casePayload(c).skill_names || [],
+    message: chainPayload(c).message || '',
+    intent_name: chainPayload(c).intent_name || '',
+    skill_names: chainPayload(c).skill_names || [],
   }
   await store.fetchTraceChain(c.trace_id)
 }
@@ -134,12 +144,25 @@ function stepText(step) {
   return p.message || p.skill_name || p.intent_name || JSON.stringify(p).slice(0, 160)
 }
 
-async function mark(label) {
-  if (!selected.value) return
-  const note = window.prompt('标记说明（可选）：', currentLabel.value === label ? (currentMeta.value.note || '') : '')
+function metaOf(c) {
+  const p = chainPayload(c)
+  return { message: p.message || '', intent_name: p.intent_name || '', skill_names: p.skill_names || [] }
+}
+
+async function submitMark(traceId, label, meta, currentNote = '') {
+  const note = window.prompt('标记说明（可选）：', currentNote)
   if (note === null) return
+  await store.markTraceCase(traceId, label, note || '', meta)
   currentLabel.value = label
-  await store.markTraceCase(selected.value, label, note || '', currentMeta.value)
+}
+
+async function mark(c, label) {
+  await submitMark(c.trace_id, label, metaOf(c), c.case_label === label ? (c.case_note || '') : '')
+}
+
+async function markSelected(label) {
+  if (!selected.value) return
+  await submitMark(selected.value, label, currentMeta.value, currentLabel.value === label ? (currentMeta.value.note || '') : '')
 }
 </script>
 

@@ -133,6 +133,9 @@ class AgentChatIn(BaseModel):
     file: Optional[ChatFile] = Field(default=None)
     actor_ref: str = ""
     request_id: str = ""
+    # 未登录时用前端持久化 client_id 派生稳定的链路埋点 actor_ref，
+    # 使案例分析列表（按 client_id 查询）能回读本次聊天的链路。
+    client_id: str = Field(default="", max_length=128)
 
 
 class AgentChatOut(BaseModel):

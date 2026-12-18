@@ -299,7 +299,7 @@ const store = useMissionStore()
 const chatTab = ref('dialogue')
 function switchToCases() {
   chatTab.value = 'cases'
-  store.fetchTraceCases()
+  store.fetchTraceChains()
 }
 const draft = ref('')
 const msgScrollRef = ref(null)

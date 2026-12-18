@@ -207,6 +207,7 @@ async def chat(
     *,
     actor_ref: str = "",
     request_id: str = "",
+    trace_actor_ref: str = "",
 ) -> AgentChatOut:
     _chain_started = time.perf_counter()
     _custom_skill_names: list[str] = []
@@ -740,6 +741,7 @@ async def chat(
     # 复盘链路埋点：技能调用（细粒度）+ 请求级链路汇总，均 append-only，失败不影响主对话。
     try:
         from app.services import chain_trace_service as _trace
+        _trace_actor = trace_actor_ref or actor_ref
         _trace_id = _trace.make_trace_id(request_id)
         _skills = _trace.collect_skills(
             message=body.message, inline_skill=inline_skill,
@@ -749,7 +751,7 @@ async def chat(
         await _trace.write_skill_invocations(
             session, _skills, group_id=str(body.group_id or ""),
             session_id=str(body.session_id or ""), agent_id=body.agent_id or "",
-            actor_ref=actor_ref, request_id=request_id, trace_id=_trace_id,
+            actor_ref=_trace_actor, request_id=request_id, trace_id=_trace_id,
         )
         await _trace.write_chain_summary(
             session, message=body.message, intent=intent,
@@ -762,7 +764,7 @@ async def chat(
             elapsed_ms=int((time.perf_counter() - _chain_started) * 1000),
             group_id=str(body.group_id or ""), session_id=str(body.session_id or ""),
             agent_id=body.agent_id or "", agent_name=agent_name,
-            actor_ref=actor_ref, request_id=request_id, trace_id=_trace_id,
+            actor_ref=_trace_actor, request_id=request_id, trace_id=_trace_id,
         )
     except Exception as exc:  # noqa: BLE001 - 埋点失败不影响主对话
         from app.core.logging import get_logger
