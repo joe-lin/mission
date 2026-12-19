@@ -72,7 +72,8 @@ async def test_shadow_mode_only_writes_trace(db_session, monkeypatch):
         AgentChatIn(message="把内容写入 resume.html", mode="dry_run", group_id="g-shadow"),
     )
     assert out.intent["phase"] == "shadow"
-    assert out.intent["intent_name"] == "artifact_task"
+    # agent-first：shadow 下不跑规则分类，空 envelope 占位；派发权完全归 agent。
+    assert out.intent["intent_name"] == "chat"
     rows = (await db_session.execute(text(
         "SELECT action, after_json FROM audit_log WHERE target_id='g-shadow' ORDER BY id"
     ))).all()
@@ -81,7 +82,9 @@ async def test_shadow_mode_only_writes_trace(db_session, monkeypatch):
     assert "task_state" not in actions
     trace = json.loads(next(r[1] for r in rows if r[0] == "intent_trace"))
     assert trace["phase"] == "shadow"
-    assert trace["intent_name"] == "artifact_task"
+    assert trace["intent_name"] == "chat"
+    assert "shadow 模式未运行意图分类" in trace["reason"]
+    assert trace["final_route"] == []  # agent 没起工作流就不派发
 
 
 @pytest.mark.asyncio

@@ -59,11 +59,13 @@ def test_pick_workflow_id():
     # 明确合并/上线/发版 → code-delivery（含人工 gate）
     assert _pick_workflow_id("把代码合并到 main 并上线") == "code-delivery"
     assert _pick_workflow_id("审查后发版到生产环境") == "code-delivery"
-    # Agent 即使误报 code-delivery，服务端也按内容纠偏。
-    assert _pick_workflow_id("根据附件简历把内容写入 resume.html", "code-delivery") == "default"
-    # 专用工作流保留。
-    assert _pick_workflow_id("分析洋河股份今天是否适合买入", "code-delivery") == "stock-investment"
-    assert _pick_workflow_id("写一篇公众号文章", "default") == "wechat-article"
+    # agent-first：agent 给出的合法 workflow_id 是它的判定结果，直接尊重。
+    assert _pick_workflow_id("根据附件简历把内容写入 resume.html", "code-delivery") == "code-delivery"
+    assert _pick_workflow_id("分析洋河股份今天是否适合买入", "stock-investment") == "stock-investment"
+    assert _pick_workflow_id("写一篇公众号文章", "wechat-article") == "wechat-article"
+    # 只有缺失/非法声明才回落到服务端正则兜底。
+    assert _pick_workflow_id("分析洋河股份今天是否适合买入", "bogus-id") == "stock-investment"
+    assert _pick_workflow_id("写一篇公众号文章") == "wechat-article"
 
 
 def test_task_fallback_covers_main_chat_without_adapter():

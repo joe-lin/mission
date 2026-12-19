@@ -72,8 +72,15 @@ _SLOT_LABELS = {
 
 
 def _missing_workflow_slots(intent, workflow_starts: list[dict]) -> list[str]:
-    """工作流入参缺失检查：对每条 start 反查意图必填槽，缺失则拦下执行。"""
+    """工作流入参缺失检查：对每条 start 反查意图必填槽，缺失则拦下执行。
+
+    agent-first：必填槽优先取 start 上的显式字段；没有时从 agent 给出的
+    ``request``（即它转述的用户原始内容）做确定性兜底提取，只有两者都拿不到
+    才判缺槽。不再依赖 shadow 模式下为空的 intent 槽位——否则 agent 已明确
+    start 的工作流会被空 envelope 误拦。
+    """
     from agent.runtime.intent_catalog import intent_for_workflow
+    from app.workflows.default_task.materialize import pick_filename
 
     filled = dict(intent.filled_slots())
     for start in workflow_starts:
@@ -86,8 +93,19 @@ def _missing_workflow_slots(intent, workflow_starts: list[dict]) -> list[str]:
         definition = intent_for_workflow(str(start.get("workflow_id") or ""))
         if not definition:
             continue
+        request = str(start.get("request") or "")
         for slot in definition.required_slots:
-            if slot not in missing and not str(filled.get(slot) or "").strip():
+            if str(filled.get(slot) or "").strip():
+                continue
+            inferred = ""
+            if slot == "target_file":
+                inferred = pick_filename(request)
+            elif slot == "symbol":
+                inferred = _extract_symbol_fallback(request)
+            if inferred:
+                filled[slot] = inferred
+                continue
+            if slot not in missing:
                 missing.append(slot)
     return missing
 
@@ -248,11 +266,14 @@ async def chat(
                 from app.core.logging import get_logger
                 get_logger().warning("attachment save failed: %s", exc)
 
-    # 阶段一：统一意图识别。默认 shadow 模式——结果只写 trace，不参与路由；
-    # 本层再兜一层异常，意图层任何故障都不能影响主对话。
-    # 阶段二：先只读 task_state 快照补 known_slots，解决「那海外呢？」这类指代。
+    # 阶段一：统一意图识别。agent-first 原则——派发权在 agent，意图识别只有
+    # INTENT_ROUTER_ENABLED=True 时才真正运行并参与路由；默认 shadow 下不白跑
+    # 规则分类/槽位抽取，用轻量空 envelope 占位（审计/返回字段仍完整）。
+    # task_state 快照仍读取：grill 跨轮、known_slots 指代消解都依赖它。
+    import settings as _settings
+    _intent_active = bool(getattr(_settings, "intent_router_enabled", False))
     try:
-        from agent.runtime.intent_router import classify as classify_intent
+        from app.schemas.intent import IntentEnvelope
         from app.services import task_state_service
         task_key = task_state_service.chat_key(
             str(body.group_id or ""), str(body.session_id or ""))
@@ -260,15 +281,23 @@ async def chat(
             task_state = await task_state_service.load(session, task_key)
         except Exception:  # noqa: BLE001 - 状态读取失败按无状态处理
             task_state = {}
-        intent = await classify_intent(
-            body.message, declared="", window=_window(body),
-            attachments={
-                "image": bool(body.image),
-                "file": {"name": body.file.name} if body.file else None,
-            },
-            skill=str(body.skill or ""), mode=str(body.mode or ""),
-            known_slots=task_state.get("known_slots") or None,
-        )
+        if _intent_active:
+            from agent.runtime.intent_router import classify as classify_intent
+            intent = await classify_intent(
+                body.message, declared="", window=_window(body),
+                attachments={
+                    "image": bool(body.image),
+                    "file": {"name": body.file.name} if body.file else None,
+                },
+                skill=str(body.skill or ""), mode=str(body.mode or ""),
+                known_slots=task_state.get("known_slots") or None,
+            )
+        else:
+            # shadow 默认：不跑分类，仅保留带已知槽位的空 envelope 供审计占位。
+            intent = IntentEnvelope(
+                intent_name="chat", reason="shadow 模式未运行意图分类（agent-first）",
+                confidence=0.0,
+            )
     except Exception as exc:  # noqa: BLE001
         from app.schemas.intent import IntentEnvelope
         from app.services.task_state_service import chat_key as _chat_key
@@ -409,8 +438,8 @@ async def chat(
 
     # 工作流启动意图：SDK 工具捕获 + CLI 文本标记解析（CLI 无工具循环）。
     # 实际创建 run 延后到 user/agent 审计写入之后，保证历史顺序「用户→回复→卡片」。
-    # 服务端校正工作流路由：对所有派发路径生效（SDK start_workflow 工具 / CLI 文本标记）。
-    # agent 的 workflow_id 只作为弱信号，防止模型把写脚本/写页面误判成代码交付上线。
+    # 工作流路由：agent 给出的合法 workflow_id 直接尊重（agent-first）；
+    # 只有它没给或给了非法值时，才用关键词正则兜底（SDK/CLI 两条派发路径一致）。
     attachment_meta: dict = {}
     if image_path:
         attachment_meta["image"] = image_path
@@ -448,19 +477,14 @@ async def chat(
             reply = cleaned_reply
             workflow_starts.extend(marked_starts)
 
-    import settings as app_settings
-    intent_active = bool(getattr(app_settings, "intent_router_enabled", False))
+    intent_active = _intent_active  # 与阶段一复用同一开关判定，避免两处不一致
     explicit_starts = bool(workflow_starts)
 
-    # 统一意图路由开启后，派发权归 PraisonAI Agent（工具调用）与意图桥接；
-    # 服务端关键词兜底不再抢派发，避免「已理解意图却又立刻起工作流」。
-    if intent_active:
-        ack = ""
-    else:
-        # 仅 shadow 模式保留旧兜底，供未迁移场景/回归测试使用。
-        workflow_starts, ack = _task_fallback(body.message, workflow_starts)
-        if ack:
-            reply = ack
+    # agent-first：派发权完全归 PraisonAI Agent（function calling）与 CLI 文本标记。
+    # agent 看过原始内容后没起工作流，就是它判定"不需要行动"，服务端不再用关键词
+    # 正则（_task_fallback）替它抢判定。_task_fallback 函数保留供测试/CLI 直接调用，
+    # 但主聊天链路不再调用它。
+    ack = ""
 
     # 阶段一兼容桥接：IntentEnvelope → 既有 workflow_starts 契约。
     # 仅在「没有显式工具/CLI 派发」时让统一意图决定工作流。
@@ -513,10 +537,8 @@ async def chat(
             workflow_starts = []
             forced_clarification = True
 
-    # 关键：所有派发路径（SDK 工具 / CLI 标记 / _task_fallback 兜底）统一注入附件。
-    # 之前只在 SDK 工具分支合并 attachments，_task_fallback 新建的 start 完全没有
-    # 附件，导致用户上传的简历正文无法进入工作流，Agent 只能凭空编造占位内容
-    # （如「林知远 / example.com」模板）。必须在此处对全部 starts 兜底合并。
+    # 关键：所有派发路径（SDK 工具 / CLI 文本标记）统一注入附件，保证执行节点
+    # 拿得到用户上传的正文，而不是凭空编造占位内容。
     if attachment_meta and workflow_starts:
         workflow_starts = [
             {

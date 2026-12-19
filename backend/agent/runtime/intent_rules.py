@@ -47,19 +47,28 @@ _TASK_ACK = (
 
 
 def _pick_workflow_id(request: str, declared: str = "") -> str:
-    """服务端决定任务型请求用哪个工作流，agent 的选择只作为弱信号。
+    """选择工作流：agent 的判定优先，服务端正则只在 agent 没给时兜底。
 
-    只有明确涉及代码仓库合并/上线/发版的才走 code-delivery（含人工 gate）；
-    股票分析与公众号/头条内容分别走专用工作流；其余写脚本/生成页面/报告
-    一律走 default（AgentFlow 意图→执行→落盘→反馈，自动闭环）。
+    agent-first 原则：agent 看过用户原始内容后调用 start_workflow 时给出的
+    workflow_id 是它的判定结果，只要属于合法工作流就直接使用；只有 agent 没给
+    （declared 为空/非法）时，才用关键词正则兜底：
+    - 代码仓库合并/上线/发版 → code-delivery（含人工 gate）
+    - 股票分析 / 公众号头条内容 → 专用工作流
+    - 其余 → default（AgentFlow 意图→执行→落盘→反馈，自动闭环）
     """
     text = str(request or "")
     chosen = str(declared or "").strip()
+    # agent 明确给出合法工作流 → 尊重它的判定，不再用正则覆盖。
+    if chosen:
+        from agent.runtime.intent_catalog import INTENT_WORKFLOW_IDS
+        if chosen in INTENT_WORKFLOW_IDS:
+            return chosen
+    # 兜底：agent 没给或给了非法值，才由服务端正则决定。
     if _DELIVERY_RE.search(text):
         return "code-delivery"
-    if _STOCK_RE.search(text) or chosen == "stock-investment":
+    if _STOCK_RE.search(text):
         return "stock-investment"
-    if _WECHAT_RE.search(text) or chosen == "wechat-article":
+    if _WECHAT_RE.search(text):
         return "wechat-article"
     return "default"
 

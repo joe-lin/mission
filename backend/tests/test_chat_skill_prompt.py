@@ -227,8 +227,8 @@ async def test_chat_persists_process_logs(db_session, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_chat_overrides_sdk_workflow_route(db_session, monkeypatch):
-    """SDK 工具误报 code-delivery 时，服务端必须按内容路由到 default。"""
+async def test_chat_respects_sdk_workflow_route(db_session, monkeypatch):
+    """agent-first：agent 明确给出的合法 workflow_id 必须被尊重，服务端不再用关键词纠偏。"""
     from app.services import (
         agent_adapter_service, agent_chat_service, workflow_chat_service,
     )
@@ -265,7 +265,7 @@ async def test_chat_overrides_sdk_workflow_route(db_session, monkeypatch):
         db_session, body, actor_ref="tester", request_id="route-1"
     )
 
-    assert launched["workflow_id"] == "default"
+    assert launched["workflow_id"] == "code-delivery"
 
 
 @pytest.mark.asyncio
@@ -332,12 +332,11 @@ async def test_chat_passes_file_attachment_into_workflow(db_session, monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_task_fallback_also_carries_attachment(db_session, monkeypatch):
-    """LLM 未发起 start_workflow 时，_task_fallback 兜底的启动意图也必须携带附件正文。
+async def test_no_fallback_dispatch_when_agent_declines(db_session, monkeypatch):
+    """agent-first：agent 看过附件后没起工作流，服务端不再用 _task_fallback 抢派发。
 
-    这是「word 内容写入简历没跑通」的根因回归：之前附件只在 SDK 工具分支合并，
-    兜底分支新建的 start 没有 attachments，导致执行节点拿不到简历正文，
-    Agent 只能凭空编造「林知远 / example.com」占位内容。
+    历史 bug：模型只回文本时服务端正则兜底也会新建 start，违背 agent 判定。
+    附件正文仍要进入 prompt 供 agent 自己作答，但不能凭空产生工作流。
     """
     from app.services import (
         agent_adapter_service, agent_chat_service, attachment_service,
@@ -345,9 +344,11 @@ async def test_task_fallback_also_carries_attachment(db_session, monkeypatch):
     )
 
     captured: dict = {}
+    launched = []
 
     async def fake_run(prompt, mode, **kwargs):
-        # 模型没有调用工具，返回纯文本回复 → 走 _task_fallback。
+        captured["prompt"] = prompt
+        # agent 看过原始内容后判定不需要工作流：只回文本，没有 workflow_starts。
         return "我来帮你写", None, {"workflow_starts": []}
 
     async def fake_resolve(session, agent_id):
@@ -360,8 +361,8 @@ async def test_task_fallback_also_carries_attachment(db_session, monkeypatch):
         return "林海舟 阿里集团 实时数仓 数据仓库"
 
     async def fake_launch(session, *, workflow_id, request, attachments=None, **kwargs):
-        captured["attachments"] = attachments
-        return {"run_id": "fallback-run-1"}
+        launched.append({"workflow_id": workflow_id, "attachments": attachments})
+        return {"run_id": "should-not-happen"}
 
     monkeypatch.setattr(agent_chat_service.chat_agent, "run", fake_run)
     monkeypatch.setattr(agent_chat_service, "agent_catalog_prompt", _fake_catalog_prompt)
@@ -380,13 +381,13 @@ async def test_task_fallback_also_carries_attachment(db_session, monkeypatch):
             "size": 123, "url": "data:application/docx;base64,aGVsbG8=",
         },
     )
-    await agent_chat_service.chat(
+    out = await agent_chat_service.chat(
         db_session, body, actor_ref="tester", request_id="attach-fallback-1"
     )
 
-    assert captured.get("attachments"), "兜底启动意图必须携带附件"
-    assert captured["attachments"]["file"]["text"] == "林海舟 阿里集团 实时数仓 数据仓库"
-    assert captured["attachments"]["file"]["name"] == "林海舟.docx"
+    assert out.workflow_starts == []
+    assert launched == [], "agent 没起工作流时服务端不得兜底派发"
+    assert "林海舟 阿里集团 实时数仓 数据仓库" in captured["prompt"]
 
 
 def test_extract_text_reads_docx_textboxes(tmp_path):
