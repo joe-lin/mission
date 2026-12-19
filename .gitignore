@@ -22,6 +22,7 @@ docs/
 .vscode/
 .workbuddy/
 .codebuddy/
+.praisonai/
 node_modules/
 .DS_Store
 # 评测运行产物（trace 与判分结果，不入库；评测集本身要入库）

@@ -36,6 +36,19 @@ from utils.trace import RunResult, RunTrace, begin, end
 # 能力缺省描述：工具交由 PraisonAI 原生 function calling，schema 来自 callable 签名与 docstring。
 _DEFAULT_INSTRUCTIONS = "你是一个专业、简洁、可靠的助手。"
 
+# 技能/工具区分指引（来自 agent_factory_test 排查经验）：
+# PraisonAI 会把 tools 以 "You have access to the following tools: ..." 的强措辞注入
+# system prompt，而技能清单是描述性的 <available_skills>。若 prompt 里不显式区分，
+# 模型被问"你有哪些技能"时只会照 tools 行作答、漏掉技能。此段注入到 instructions，
+# 让模型明确两类能力的语义与回答口径。
+_SKILL_TOOL_GUIDANCE = """【能力说明：技能（skills）与工具（tools）的区别】
+- 技能（skills）：system prompt 中 <available_skills> 段落列出的每一项（含 name 与 description），
+  是可复用的专业能力。用户问"你有哪些技能/你有什么能力/介绍你自己"时，必须以此清单为准
+  逐项列出技能名与用途，不要只回答工具列表，也不要把工具当成技能。
+- 工具（tools）：由 "You have access to the following tools:" 列出的可执行函数
+  （如 web_search、start_workflow 等），是完成任务的手段，不等于技能清单，可作补充说明。
+- 用户明确点名某技能时，严格按该技能规则执行；技能型任务优先遵循技能，而非泛泛发挥。"""
+
 
 def _skill_instructions(skills: list[str] | None) -> str:
     """把指定 prompt_only 技能的 SKILL.md 正文拼成 instructions 片段。
@@ -141,6 +154,13 @@ def mission_context_config() -> ManagerConfig:
         compact_threshold=0.8,
         strategy=OptimizerStrategy.SMART,
         output_reserve=8000,
+        # llm_summarize 是 SMART 优化器工作的前提：框架仅在 llm_summarize=True 时
+        # 才把 llm_summarize_fn 接到 manager/optimizer；否则 SMART.optimize 在
+        # `not self.llm_summarize_fn` 处原样返回，auto_compact/compact_threshold/
+        # smart_tool_summarize 全部失效。开启后压缩时走 agent 自身 LLM 生成摘要
+        # （实测经 get_small_model 解析为 openai/hy3，不会回落 gpt-4o-mini 免费层），
+        # 仅在上下文超阈值时多一次 LLM 调用。
+        llm_summarize=True,
         monitor_enabled=False,
         redact_sensitive=True,
     )
@@ -157,6 +177,10 @@ def mission_hooks() -> HooksConfig:
         _append_process_log("after_llm", data)
 
     def on_tool_call(request: Any) -> None:
+        # 排查经验：HooksConfig(on_tool_call=...) 经 as_tool_call_hook →
+        # _invoke_observer(callback, request) 只传 1 个 ToolRequest 对象；
+        # 回调若写成 (tool_name, args) 双参数会报 "missing ... 'args'"。
+        # 这里保持单参数，并兼容 ToolRequest / dict 两种形态。
         data = request if isinstance(request, dict) else {
             "tool_name": getattr(request, "tool_name", ""),
             "arguments": getattr(request, "arguments", {}),
@@ -167,10 +191,37 @@ def mission_hooks() -> HooksConfig:
 
 
 def mission_skill_dirs() -> list[str]:
+    """收集技能目录，并校验 SKILL.md frontmatter 必填字段（name/description）。
+
+    PraisonAI 的 discover 会跳过缺 name/description 的技能并打 WARNING，
+    导致模型看不到该技能；这里提前校验并记录，避免"技能莫名消失"。
+    """
+    import logging
+
     root = _BACKEND_ROOT / "agent" / "skills"
     if not root.is_dir():
         return []
-    return [str(path) for path in sorted(root.iterdir()) if (path / "SKILL.md").is_file()]
+    dirs: list[str] = []
+    # 用正则取开头 frontmatter（兼容 CRLF、描述很长、截断等情形），不依赖固定字符数切片。
+    fm_re = re.compile(r"\A---\s*\r?\n(.*?)\r?\n---", re.DOTALL)
+    for path in sorted(root.iterdir()):
+        skill_md = path / "SKILL.md"
+        if not skill_md.is_file():
+            continue
+        try:
+            match = fm_re.search(skill_md.read_text(encoding="utf-8"))
+        except OSError:
+            continue
+        frontmatter = match.group(1) if match else ""
+        missing = [k for k in ("name:", "description:") if not re.search(rf"^{k}", frontmatter, re.M)]
+        if missing:
+            logging.getLogger(__name__).warning(
+                "跳过无效技能 %s：frontmatter 缺少 %s",
+                path.name, ", ".join(k.rstrip(":") for k in missing),
+            )
+            continue
+        dirs.append(str(path))
+    return dirs
 
 
 def build_agent(
@@ -182,8 +233,6 @@ def build_agent(
     guard: Callable[[str, dict], bool] | None = None,
     approver: Callable[[str, dict], bool] | None = None,
     role: str | None = None,
-    goal: str | None = None,
-    backstory: str | None = None,
     memory: Any = None,
     context: Any = None,
     skill_dirs: list[str] | None = None,
@@ -191,14 +240,30 @@ def build_agent(
 ) -> PraisonAgent:
     """构造一个生产可用的 PraisonAI Agent。
 
-    - instructions：调用方给出的人设/任务说明
+    - instructions：调用方给出的人设/任务/身份背景等全部文本（唯一指令入口）
     - tools：Python callable 列表，PraisonAI 自动做 function calling
     - skills：技能名列表，SKILL.md 正文注入 instructions（prompt_only 技能）
+    - role：Agent 身份标识，作为独立字段进 system prompt 的 "Your Role:" 行
     - guard：可选工具门禁，签名 guard(tool_name, arguments) -> bool；False 时工具返回拒绝文本
+
+    刻意不提供 goal/backstory 参数（排查经验）：PraisonAI 的 Agent.__init__ 用
+    `goal = goal or instructions` / `backstory = backstory or instructions` 赋值，
+    而 _build_system_prompt 只拼 backstory/role/goal。若把它们作为独立参数传给
+    Agent，详尽的 instructions 会被短字符串顶掉、不进 system prompt。因此统一
+    收敛到 instructions 单一入口，调用方把身份背景/目标自行写进 instructions，
+    Agent 只接收 role 与 instructions，从根源上消除该冲突。
     """
     base = (instructions or _DEFAULT_INSTRUCTIONS).strip()
     skill_block = _skill_instructions(skills)
-    full_instructions = f"{base}\n\n{skill_block}".strip() if skill_block else base
+    # 合并顺序：具体指令 → 技能正文 → 技能/工具区分指引。全部走 instructions 单一入口。
+    # 技能/工具区分指引仅在配置了技能目录时附加：无技能的 agent 保持 instructions 纯净，
+    # 也避免"你有哪些技能"类提问在无技能 agent 上产生误导。
+    parts = [p for p in (
+        base,
+        skill_block.strip() if skill_block else "",
+        _SKILL_TOOL_GUIDANCE if skill_dirs else "",
+    ) if p]
+    full_instructions = "\n\n".join(parts)
 
     guarded_tools: list[Callable] = []
     for fn in tools or []:
@@ -208,8 +273,6 @@ def build_agent(
     return PraisonAgent(
         name=name or "MissionAgent",
         role=role,
-        goal=goal,
-        backstory=backstory,
         instructions=full_instructions,
         tools=guarded_tools,
         memory=memory,
@@ -264,8 +327,16 @@ def build_mission_agent(
     approver: Callable[[str, dict], bool] | None = None,
     user_id: str = "default",
 ) -> PraisonAgent:
-    """构造 Mission 主 Agent：PraisonAI Agent + role/goal/backstory + SQLite memory + context + hooks。"""
-    full = _MISSION_INSTRUCTIONS + ("\n\n" + instructions.strip() if instructions and instructions.strip() else "")
+    """构造 Mission 主 Agent：PraisonAI Agent + role + SQLite memory + context + hooks。
+
+    身份背景/目标/行为指令统一并入 instructions（build_agent 不再接 goal/backstory）。
+    """
+    full = "\n\n".join(p for p in (
+        _MISSION_BACKSTORY,
+        _MISSION_GOAL,
+        _MISSION_INSTRUCTIONS,
+        instructions.strip() if instructions and instructions.strip() else "",
+    ) if p)
     return build_agent(
         name="MissionAgent",
         instructions=full,
@@ -274,8 +345,6 @@ def build_mission_agent(
         guard=guard,
         approver=approver,
         role=_MISSION_ROLE,
-        goal=_MISSION_GOAL,
-        backstory=_MISSION_BACKSTORY,
         memory=mission_memory_config(user_id),
         context=mission_context_config(),
         skill_dirs=mission_skill_dirs(),
@@ -303,16 +372,20 @@ def build_role_agent(
     from agent.roles import registry as role_registry
 
     fields = role_registry.role_to_praison_fields(role_id, persona=persona)
+    # 身份背景/目标并入 instructions（build_agent 只收 role + instructions 单一入口）。
+    full = "\n\n".join(p for p in (
+        (fields.get("backstory") or "").strip(),
+        (fields.get("goal") or "").strip(),
+        (fields.get("instructions") or "").strip(),
+    ) if p)
     return build_agent(
         name=fields["name"],
-        instructions=fields["instructions"],
+        instructions=full,
         tools=tools,
         skills=skills,
         guard=guard,
         approver=approver,
         role=fields["role"],
-        goal=fields["goal"],
-        backstory=fields["backstory"],
         memory=mission_memory_config(user_id),
         context=mission_context_config(),
         skill_dirs=mission_skill_dirs(),
