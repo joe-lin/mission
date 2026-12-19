@@ -9,6 +9,17 @@ describe('AgentDiscover 运行后端展示名', () => {
     setActivePinia(createPinia())
   })
 
+  it('分类栏只有一个「全部」按钮（catalog 未加载时也不重复）', () => {
+    const store = useMissionStore()
+    store.loadAgentAdapters = vi.fn(async () => {})
+    // 未登录 / 目录未加载：agentCatalog 为空，categories 走兜底。
+    store.agentCatalog = []
+    const w = mount(AgentDiscover, { props: { mode: 'agents' } })
+    const allButtons = w.findAll('.cat-pill').filter((b) => b.text().trim() === '全部')
+    expect(allButtons.length).toBe(1)
+    w.unmount()
+  })
+
   async function mountWithAdapters(bindings = { a1: 'codebuddy' }) {
     const store = useMissionStore()
     store.loadAgentAdapters = vi.fn(async () => {})

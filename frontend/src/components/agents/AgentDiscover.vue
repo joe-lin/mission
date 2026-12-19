@@ -323,7 +323,8 @@ const isSkills = computed(() => props.mode === 'skills')
 const isTools = computed(() => props.mode === 'tools')
 const catalog = computed(() => isTeams.value ? store.teamCatalog : store.agentCatalog)
 const items = computed(() => isTeams.value ? (store.teamCatalog.teams || []) : (store.agentCatalog.agents || []))
-const categories = computed(() => catalog.value.categories || [{ key: 'all', label: '全部' }])
+// 「全部」由 cat-bar 里的固定按钮提供；categories 只渲染真实分类，避免重复。
+const categories = computed(() => catalog.value.categories || [])
 const total = computed(() => items.value.length)
 
 // 技能库：后端 capability manifest（kind=skill）即事实源；前端已随目录一并加载

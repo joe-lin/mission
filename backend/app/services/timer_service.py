@@ -46,6 +46,8 @@ def _dump(row: AuditLog) -> dict[str, Any]:
     return {
         "timer_id": str(row.target_id or ""),
         "status": str(row.action or ""),
+        # 创建者归属取自 audit_log 行级 actor_ref（方案 B：timer 触发事件归属创建它的用户）。
+        "created_by": str(row.actor_ref or ""),
         "kind": str(data.get("kind") or "follow_up"),
         "due_at": str(data.get("due_at") or ""),
         "next_due_at": str(data.get("next_due_at") or ""),
@@ -125,7 +127,8 @@ async def advance_due_at(
         "occurred_at": _now(),
         "before_json": json.dumps({}, ensure_ascii=False),
         "after_json": json.dumps(after, ensure_ascii=False),
-        "actor_ref": actor_ref, "request_id": request_id,
+        # 周期推进沿用创建者，防止推进一次后归属丢失。
+        "actor_ref": actor_ref or current.get("created_by", ""), "request_id": request_id,
     })
     return {"timer_id": str(timer_id), "next_due_at": next_due_at}
 
@@ -195,6 +198,9 @@ async def dispatch_due_timers(session: AsyncSession) -> dict:
         timer_id = timer["timer_id"]
         due_at = str(timer.get("next_due_at") or timer.get("due_at") or "")
         event_id = timer.get("event_id") or f"timer:fire:{timer_id}:{due_at}"
+        # 方案 B：触发事件归属创建该 timer 的用户，事件箱才能按 actor_ref 隔离看到。
+        # 无创建者（老数据/系统 timer）时回落空串，保持全局可见兼容旧行为。
+        owner = str(timer.get("created_by") or "")
 
         # 写 inbox 事件（幂等：重复 event_id 返回 dropped）
         if event_id:
@@ -203,7 +209,7 @@ async def dispatch_due_timers(session: AsyncSession) -> dict:
                 subject=timer_id,
                 tx=f"定时器触发：{timer_id} · {timer.get('prompt', '')[:40]}",
                 payload={"status": "done", "session_id": f"timer:{timer_id}"},
-                actor_ref="server", request_id="",
+                actor_ref=owner, request_id="",
             )
 
         # 登记 worker task（topic=timer_fired）
@@ -214,9 +220,10 @@ async def dispatch_due_timers(session: AsyncSession) -> dict:
                 "prompt": timer.get("prompt", ""),
                 "run_id": timer.get("run_id", ""),
                 "workflow_id": timer.get("workflow_id", ""),
+                "created_by": owner,
             },
             idempotency_key=event_id, event_id=event_id,
-            actor_ref="server", request_id="",
+            actor_ref=owner, request_id="",
         )
         queued += 1
     if queued:

@@ -1,0 +1,74 @@
+"""定时器触发事件归属创建者（方案 B）：事件箱按 actor_ref 隔离时可见。"""
+import pytest
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import async_sessionmaker
+
+from app.core import scope
+from app.repositories import event_repo
+from app.services import timer_service
+
+
+@pytest.fixture
+async def db_session(migrated_engine):
+    Session = async_sessionmaker(migrated_engine, expire_on_commit=False)
+    async with Session() as s:
+        await s.execute(text(
+            "DELETE FROM audit_log WHERE target_id IN ('timer-owner-a','timer-owner-b','timer-legacy')"
+        ))
+        await s.execute(text(
+            "DELETE FROM event WHERE event_id LIKE 'timer:fire:timer-owner-a%' "
+            "OR event_id LIKE 'timer:fire:timer-owner-b%' "
+            "OR event_id LIKE 'timer:fire:timer-legacy%'"
+        ))
+        await s.commit()
+        yield s
+
+
+@pytest.mark.asyncio
+async def test_due_timer_event_is_owned_by_creator(db_session):
+    """创建者 A 的 timer 触发后，事件归属 A；B 的事件箱看不到。"""
+    await timer_service.set_timer(
+        db_session, timer_id="timer-owner-a", kind="follow_up",
+        due_at="2000-01-01T00:00:00Z", prompt="提醒 A", actor_ref="user:A",
+    )
+    await db_session.commit()
+
+    out = await timer_service.dispatch_due_timers(db_session)
+    assert out["due"] >= 1 and out["queued"] >= 1
+
+    ev = await event_repo.get_event(
+        db_session, "timer:fire:timer-owner-a:2000-01-01T00:00:00Z", actor_ref=""
+    )
+    assert ev is not None
+    assert ev.actor_ref == "user:A"
+
+    tok_a = scope.set_actor_ref("user:A")
+    try:
+        ids_a = {e.event_id for e in await event_repo.list_events(db_session, actor_ref=None)}
+    finally:
+        scope.reset_actor_ref(tok_a)
+    tok_b = scope.set_actor_ref("user:B")
+    try:
+        ids_b = {e.event_id for e in await event_repo.list_events(db_session, actor_ref=None)}
+    finally:
+        scope.reset_actor_ref(tok_b)
+
+    assert ev.event_id in ids_a
+    assert ev.event_id not in ids_b
+
+
+@pytest.mark.asyncio
+async def test_legacy_timer_without_owner_stays_globally_visible(db_session):
+    """老 timer（无创建者）触发后归属空串，任何用户都能看到，保持兼容。"""
+    await timer_service.set_timer(
+        db_session, timer_id="timer-legacy", kind="follow_up",
+        due_at="2000-01-01T00:00:00Z", prompt="系统提醒", actor_ref="",
+    )
+    await db_session.commit()
+
+    await timer_service.dispatch_due_timers(db_session)
+    ev = await event_repo.get_event(
+        db_session, "timer:fire:timer-legacy:2000-01-01T00:00:00Z", actor_ref=""
+    )
+    assert ev is not None
+    assert ev.actor_ref in ("", None)
