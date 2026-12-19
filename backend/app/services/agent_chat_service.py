@@ -692,11 +692,31 @@ async def chat(
     # 访谈结束信号：
     #   1) 模型输出了 ready 的 TOPIC_BRIEF（frontier 已空、访谈聊透）—— 正常闭环；
     #   2) 用户明确要求执行/启动工作流；
+    #   3) 用户主动退出访谈（"退出/不聊了/exit" 等）—— 必须清除 active_task，
+    #      否则下一轮普通问题仍被判为 grill_active、走进访谈 prompt 导致答非所问。
+    #   4) 模型在回复里输出 <<GRILL_EXIT>> 标记（用户表达退出意图时的兜底信号）。
     # 注意：用户逐轮回答「是/可以/好的」是采纳推荐答案的常规动作，不能当退出，
-    # 否则第一轮就退出；真正结束由 brief 完成信号决定。
-    _grill_exit_words = ("确认需求", "确认开始", "开始执行", "可以开始", "启动工作流", "就这样做", "就这样吧")
+    # 否则第一轮就退出；真正结束由 brief 完成信号或明确的退出意图决定。
+    _grill_confirm_words = ("确认需求", "确认开始", "开始执行", "可以开始", "启动工作流", "就这样做", "就这样吧")
+    # 用户主动退出词：宁可误退（用户可再说"grill 一下"从断点续问），不可漏退
+    # （漏退会让后续所有问题持续答非所问）。访谈中用户不会把这些当"采纳推荐"的回答。
+    _grill_abort_words = (
+        "退出访谈", "结束访谈", "取消访谈", "停止访谈", "不聊了", "不谈了", "不弄了",
+        "先不聊了", "算了不弄", "退出grill", "退出 grill", "结束grill", "结束 grill",
+        "不访谈了", "不用访谈", "exit", "quit", "退出",
+    )
+    _user_msg_l = str(body.message or "").strip().lower()
+    _grill_abort = any(w in _user_msg_l for w in _grill_abort_words)
+    _grill_marked_exit = grill_mode and "<<GRILL_EXIT>>" in (reply or "")
+    if _grill_marked_exit:
+        # 从回复里剥掉内部标记，避免暴露给用户。
+        reply = (reply or "").replace("<<GRILL_EXIT>>", "").strip()
     _grill_done = bool(_brief)  # parse_brief 仅返回 ready 的简报
-    _grill_exit = _grill_done or any(w in str(body.message) for w in _grill_exit_words) or bool(workflow_starts)
+    _grill_exit = (
+        _grill_done or _grill_abort or _grill_marked_exit
+        or any(w in str(body.message) for w in _grill_confirm_words)
+        or bool(workflow_starts)
+    )
     if _grill_done and grill_mode:
         # 访谈聊透：给用户一个明确的收尾，避免只显示追问后突然沉默。
         # 仅在模型没有自己请用户确认时补一句，避免重复。

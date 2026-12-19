@@ -568,3 +568,61 @@ async def test_grill_interview_ends_on_ready_brief(db_session, monkeypatch):
 
     state = await task_state_service.load(db_session, key)
     assert state.get("active_task") != "grill_interview"  # 访谈已结束
+
+
+@pytest.mark.asyncio
+async def test_grill_user_exit_clears_state_and_next_question_is_normal(db_session, monkeypatch):
+    """用户主动说「退出访谈」后状态清除，下一轮普通问题不再走访谈 prompt（避免答非所问）。"""
+    from app.services import agent_chat_service, agent_adapter_service
+    from app.services import task_state_service
+
+    sid = "grill-user-exit"
+    key = task_state_service.chat_key("", sid)
+    await db_session.execute(text(
+        "DELETE FROM audit_log WHERE target_type='task_state' AND target_id=:k"
+    ), {"k": key})
+    await db_session.commit()
+
+    prompts = []
+    round_no = {"n": 0}
+
+    async def fake_run(prompt, mode, **kwargs):
+        prompts.append(prompt)
+        round_no["n"] += 1
+        if round_no["n"] == 1:
+            return ("❓ **Q1** - **目标平台**: 做小程序吗？", None, {"tool_calls": []})
+        if round_no["n"] == 2:
+            # 用户表达退出：模型给结语并输出内部退出标记。
+            return ("好的，已退出访谈 <<GRILL_EXIT>>", None, {"tool_calls": []})
+        return ("这是普通回答", None, {"tool_calls": []})
+
+    monkeypatch.setattr(agent_chat_service.chat_agent, "run", fake_run)
+    monkeypatch.setattr(agent_chat_service, "agent_catalog_prompt", _fake_catalog_prompt)
+    monkeypatch.setattr(agent_chat_service, "agent_catalog_capabilities", _fake_empty_list)
+    monkeypatch.setattr(agent_chat_service, "agent_catalog_skills", _fake_empty_list)
+
+    async def fake_resolve(session, agent_id):
+        return "", {}
+
+    monkeypatch.setattr(agent_adapter_service, "resolve", fake_resolve)
+
+    # 第 1 轮：进入访谈
+    await agent_chat_service.chat(db_session, AgentChatIn(
+        message="帮我聊透需求", skill="grill-me", mode="dry_run", session_id=sid,
+    ), actor_ref="tester", request_id="ge-1")
+    assert (await task_state_service.load(db_session, key)).get("active_task") == "grill_interview"
+
+    # 第 2 轮：用户主动退出（命中退出词 + 模型标记），状态应清除，标记不暴露给用户。
+    out2 = await agent_chat_service.chat(db_session, AgentChatIn(
+        message="退出访谈", mode="dry_run", session_id=sid,
+    ), actor_ref="tester", request_id="ge-2")
+    assert "<<GRILL_EXIT>>" not in out2.reply
+    state = await task_state_service.load(db_session, key)
+    assert state.get("active_task") != "grill_interview"
+
+    # 第 3 轮：普通问题「你有哪些技能？」不应再走访谈 prompt，也不应带访谈状态包。
+    await agent_chat_service.chat(db_session, AgentChatIn(
+        message="你有哪些技能？", mode="dry_run", session_id=sid,
+    ), actor_ref="tester", request_id="ge-3")
+    assert "grill-me 访谈协议" not in prompts[2]
+    assert "访谈状态" not in prompts[2]
