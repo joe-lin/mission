@@ -15,7 +15,8 @@ from app.core.auth_session import (
 )
 from app.core.responses import success
 from settings import (
-    AUTH_ENABLED, LOGTO_APP_ID, LOGTO_APP_SECRET, LOGTO_BASE_URL, LOGTO_ENDPOINT,
+    AUTH_ENABLED, LOGTO_ACCOUNT_PASSWORD_URL, LOGTO_APP_ID, LOGTO_APP_SECRET,
+    LOGTO_BASE_URL, LOGTO_ENDPOINT, LOGTO_FORGOT_PASSWORD_URL,
     LOGTO_POST_LOGOUT_REDIRECT_URI, LOGTO_RESOURCE_INDICATOR,
 )
 
@@ -150,4 +151,8 @@ async def me(request: Request):
         "authenticated": bool(user),
         "user": user,
         "auth_enabled": AUTH_ENABLED,
+        # Logto 托管页面：登录后改密码 / 忘记密码重置。前端据此渲染入口，
+        # 不硬编码 Logto 域名；未开启认证时返回空串，前端自动隐藏。
+        "account_password_url": LOGTO_ACCOUNT_PASSWORD_URL if AUTH_ENABLED else "",
+        "forgot_password_url": LOGTO_FORGOT_PASSWORD_URL if AUTH_ENABLED else "",
     })

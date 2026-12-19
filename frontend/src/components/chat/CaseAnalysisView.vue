@@ -124,7 +124,15 @@ function stepTime(step) { return localTime(step.occurred_at) }
 function actorLabel(ref) {
   const s = String(ref || '').trim()
   if (!s) return ''
-  return s.replace(/^user:/, '').replace(/^anon-[0-9a-f]+$/, '匿名用户')
+  if (s.startsWith('user:')) {
+    // 复盘链路按 actor_ref 隔离，能看到的基本都是当前登录用户自己的记录，
+    // 直接用 /auth/me 的显示名替换 Logto sub，避免暴露 user id。
+    const me = store.authUser || {}
+    const isMe = me.actor_ref === s || (me.sub && s === `user:${me.sub}`)
+    if (isMe) return me.name || me.username || String(s).slice(5)
+    return String(s).slice(5)
+  }
+  return /^anon-[0-9a-f]+$/.test(s) ? '匿名用户' : s
 }
 function stepText(step) {
   const p = step.payload || {}

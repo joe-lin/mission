@@ -7,6 +7,11 @@ describe('事件工作台 store', () => {
   beforeEach(() => setActivePinia(createPinia()))
   afterEach(() => vi.restoreAllMocks())
 
+  it('首页默认定位到聊天视图', () => {
+    const store = useMissionStore()
+    expect(store.topView).toBe('chat')
+  })
+
   it('authBlocked 仅在认证开启且未登录时为真', () => {
     const store = useMissionStore()
     expect(store.authBlocked).toBe(false)

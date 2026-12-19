@@ -68,7 +68,11 @@ async def test_me_without_cookie_is_unauthenticated(monkeypatch):
     result = await auth_module.me(_Request())
     assert result == {
         "code": 0,
-        "data": {"authenticated": False, "user": None, "auth_enabled": False},
+        "data": {
+            "authenticated": False, "user": None, "auth_enabled": False,
+            # 认证关闭时不下发密码管理入口，前端自动隐藏。
+            "account_password_url": "", "forgot_password_url": "",
+        },
         "message": "ok",
     }
 
@@ -83,6 +87,21 @@ async def test_me_reports_auth_enabled(monkeypatch):
     result = await auth_module.me(_Request())
     assert result["data"]["auth_enabled"] is True
     assert result["data"]["authenticated"] is False
+
+
+@pytest.mark.asyncio
+async def test_me_exposes_password_urls(monkeypatch):
+    """开启认证时下发 Logto 改密码/忘记密码入口，前端不硬编码域名。"""
+    monkeypatch.setattr(auth_module, "AUTH_ENABLED", True)
+    monkeypatch.setattr(auth_module, "LOGTO_ACCOUNT_PASSWORD_URL", "https://auth.example.com/account/password?redirect=x")
+    monkeypatch.setattr(auth_module, "LOGTO_FORGOT_PASSWORD_URL", "https://auth.example.com/forgot-password")
+
+    class _Request:
+        cookies = {}
+
+    data = (await auth_module.me(_Request()))["data"]
+    assert data["account_password_url"].startswith("https://auth.example.com/account/password")
+    assert data["forgot_password_url"] == "https://auth.example.com/forgot-password"
 
 
 @pytest.mark.asyncio

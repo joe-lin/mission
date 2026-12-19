@@ -10,6 +10,8 @@ const userLabel = computed(() =>
 )
 function signIn() { window.location.assign(MissionRepository.signInUrl()) }
 function signOut() { window.location.assign(MissionRepository.signOutUrl()) }
+function changePassword() { if (store.accountPasswordUrl) window.location.assign(store.accountPasswordUrl) }
+function forgotPassword() { if (store.forgotPasswordUrl) window.location.assign(store.forgotPasswordUrl) }
 function onBrandClick() { if (collapsed.value) collapsed.value = false }
 
 const items = [
@@ -48,9 +50,13 @@ const items = [
     <div class="side-auth">
       <template v-if="store.authUser">
         <span v-if="!collapsed" class="side-user" :title="userLabel">{{ userLabel }}</span>
+        <button v-if="!collapsed && store.accountPasswordUrl" type="button" class="side-auth-btn" title="修改密码（需输入旧密码）" @click="changePassword">改密</button>
         <button v-if="!collapsed" type="button" class="side-auth-btn" title="退出登录" @click="signOut">退出</button>
       </template>
-      <button v-else-if="!collapsed" type="button" class="side-auth-btn" title="登录" @click="signIn">登录</button>
+      <template v-else-if="!collapsed">
+        <button v-if="store.forgotPasswordUrl" type="button" class="side-auth-btn" title="忘记密码：邮箱验证码重置" @click="forgotPassword">忘记密码</button>
+        <button type="button" class="side-auth-btn" title="登录" @click="signIn">登录</button>
+      </template>
     </div>
     <div class="side-foot"><span v-if="!collapsed">Mission · event-driven</span></div>
   </aside>

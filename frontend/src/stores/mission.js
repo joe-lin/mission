@@ -30,12 +30,16 @@ export const useMissionStore = defineStore('mission', {
     workflows: [],
     error: null,
     // ===== 顶层视图（兼容模块）=====
-    topView: 'event-inbox',
+    // 首页默认进入聊天：事件箱仍由 bootstrap() 预加载，切过去时数据已就绪。
+    topView: 'chat',
     // 聊天卡片跳工作流实例：{ workflow_id, run_id }，由 WorkflowView 消费后清空
     workflowDeepLink: null,
     toast: null,
     // ===== Logto 登录态（BFF Cookie 会话）=====
-    authUser: null, authReady: false, authRequired: false,
+    authUser: null,
+    // Logto 托管页面：登录后改密码 / 忘记密码重置（由 /auth/me 下发，不硬编码域名）。
+    accountPasswordUrl: '',
+    forgotPasswordUrl: '', authReady: false, authRequired: false,
     // ===== 议题兼容（新架构用 event_id 替代）=====
     missionId: 0,
     topic: '',
@@ -83,6 +87,8 @@ export const useMissionStore = defineStore('mission', {
         const me = await MissionRepository.authMe()
         this.authUser = me?.authenticated ? me.user : null
         this.authRequired = me?.auth_enabled !== false
+        this.accountPasswordUrl = me?.account_password_url || ''
+        this.forgotPasswordUrl = me?.forgot_password_url || ''
       } catch {
         this.authUser = null
       } finally {

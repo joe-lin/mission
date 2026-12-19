@@ -359,6 +359,19 @@ AUTH_SESSION_SECRET = _get("AUTH_SESSION_SECRET").strip()
 AUTH_SESSION_TTL = int(_get("AUTH_SESSION_TTL", str(14 * 86400)))
 AUTH_COOKIE_NAME = "mission_session"
 
+# Logto 托管页面：登录后改密码（Account Center）与忘记密码（Sign-in Experience）。
+# 默认由 LOGTO_ENDPOINT 派生，如需自定义域名/路径可用同名环境变量覆盖。
+# account/password 带 redirect 参数，改密完成后回到 Mission 前端。
+from urllib.parse import quote as _urlquote
+
+LOGTO_ACCOUNT_PASSWORD_URL = _get("LOGTO_ACCOUNT_PASSWORD_URL").strip() or (
+    f"{LOGTO_ENDPOINT}/account/password?redirect={_urlquote(LOGTO_POST_LOGOUT_REDIRECT_URI, safe='')}"
+    if LOGTO_ENDPOINT else ""
+)
+LOGTO_FORGOT_PASSWORD_URL = _get("LOGTO_FORGOT_PASSWORD_URL").strip() or (
+    f"{LOGTO_ENDPOINT}/forgot-password" if LOGTO_ENDPOINT else ""
+)
+
 if AUTH_ENABLED:
     missing = [
         name for name, value in (
