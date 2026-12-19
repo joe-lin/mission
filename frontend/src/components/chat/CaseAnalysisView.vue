@@ -121,25 +121,44 @@ async function selectChain(c) {
 const chainSteps = computed(() => store.traceChain?.items || [])
 
 function stepTime(step) { return localTime(step.occurred_at) }
+function actorLabel(ref) {
+  const s = String(ref || '').trim()
+  if (!s) return ''
+  return s.replace(/^user:/, '').replace(/^anon-[0-9a-f]+$/, '匿名用户')
+}
 function stepText(step) {
   const p = step.payload || {}
+  const actor = actorLabel(step.actor_ref)
   if (step.action === 'chat_chain_summary') {
     const parts = []
+    // 问答双方要一眼可辨：问 = 用户原话（提问者），答 = Agent 回复（回复者）。
+    if (p.message) parts.push(`问${actor ? `（${actor}）` : ''}: ${p.message}`)
+    if (p.reply_summary) parts.push(`答（${p.agent_name || 'Mission'}）: ${p.reply_summary}`)
     if (p.intent_name) parts.push(`意图: ${p.intent_name}`)
     if (p.tool_names?.length) parts.push(`工具: ${p.tool_names.join(', ')}`)
     if (p.skill_names?.length) parts.push(`技能: ${p.skill_names.join(', ')}`)
     if (p.workflow_ids?.length) parts.push(`工作流: ${p.workflow_ids.join(', ')}`)
-    if (p.reply_summary) parts.push(`回复: ${p.reply_summary}`)
-    return parts.join(' · ') || p.message || ''
+    return parts.join(' · ')
   }
   if (step.action === 'skill_invocation') {
     return `技能: ${p.skill_name}（来源 ${p.source || 'unknown'}）`
   }
   if (step.action === 'agent_tool_call') {
-    return `工具调用: ${p.tool_name || p.name || ''}`
+    return `工具调用: ${p.tool_name || p.name || ''}${actor ? `（执行者 ${p.agent_name || actor}）` : ''}`
   }
   if (step.action === 'intent_trace') {
     return `意图: ${p.intent_name || ''}${p.confidence != null ? ` (${p.confidence})` : ''}`
+  }
+  if (step.action === 'case_label') {
+    const who = actor ? `（${actor}）` : ''
+    const q = p.message ? ` · 问: ${p.message}` : ''
+    const note = p.note ? ` · 说明: ${p.note}` : ''
+    return `标记${who}: ${p.label || ''}${q}${note}`
+  }
+  // 群聊审计行自带 role（user / agent 名），同样标出问答身份。
+  if (p.role) {
+    const who = p.role === 'user' ? (actor || '用户') : p.role
+    return `${p.role === 'user' ? '问' : '答'}（${who}）: ${p.text || ''}`
   }
   return p.message || p.skill_name || p.intent_name || JSON.stringify(p).slice(0, 160)
 }

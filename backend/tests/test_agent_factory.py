@@ -27,6 +27,19 @@ def test_build_agent_no_skill_keeps_instructions():
     assert agent.instructions.strip() == "你是助手。"
 
 
+def test_build_agent_injects_full_skill_catalog_for_skill_questions():
+    """配了技能目录时，instructions 必须带完整技能清单，防止回答"有哪些技能"漏项。"""
+    from agent.agent_factory import mission_skill_dirs
+
+    agent = build_agent("mission", "你是助手。", tools=[], skill_dirs=mission_skill_dirs())
+    assert "【当前已配置技能清单（回答技能问题时必须逐项列全）】" in agent.instructions
+    for name in ("frontend-design", "grilling", "skill-creator", "workflow"):
+        assert f"- {name}：" in agent.instructions
+    # grill-me 标了 disable-model-invocation，SDK 的 <available_skills> 也看不到，不能列。
+    assert "- grill-me：" not in agent.instructions
+    assert "禁止使用" in agent.instructions  # 禁止"主要有两个/除此之外"这类取舍表述
+
+
 def test_guard_wrap_blocks_unauthorized_tool():
     calls = []
 

@@ -393,15 +393,24 @@ function toggleToolMenu(which) {
   target.value = willOpen
 }
 
-const skills = [
+// 技能下拉与后端 /agents/capabilities 同源，避免前端显示的和模型看到的清单不一致。
+// capability 拉取失败时退回最小清单，保证菜单仍可用。
+const FALLBACK_SKILLS = [
   { id: 'grill-me', label: 'grill-me', desc: '深度需求访谈，层层追问厘清目标与约束' },
   { id: 'workflow', label: 'workflow', desc: '把共识交给 Mission 调度工作流推进落地（缺参会先追问）' },
   { id: 'skill-creator', label: 'skill-creator', desc: '创建新技能或更新现有技能，扩展 agent 的专用知识、工作流与工具' },
   { id: 'frontend-design', label: 'frontend-design', desc: '生成有设计感、生产级的前端界面，避免千篇一律的 AI 风格' }
 ]
+const skills = computed(() => {
+  const list = (store.capabilityManifests?.skills || [])
+    .filter(s => s.enabled !== false)
+    .map(s => ({ id: s.name, label: s.name, desc: s.description || '' }))
+  return list.length ? list : FALLBACK_SKILLS
+})
 const filteredSkills = computed(() => {
   const q = skillQuery.value.trim().toLowerCase()
-  return q ? skills.filter(s => s.label.toLowerCase().includes(q) || s.id.toLowerCase().includes(q)) : skills
+  const list = skills.value
+  return q ? list.filter(s => s.label.toLowerCase().includes(q) || s.id.toLowerCase().includes(q)) : list
 })
 const connections = [
   { id: 'web_search', icon: '🔍', label: '联网搜索', desc: 'web_search · 按需自动调用' },
@@ -412,7 +421,10 @@ const filteredConnections = computed(() => {
   return q ? connections.filter(c => c.label.toLowerCase().includes(q) || c.id.toLowerCase().includes(q)) : connections
 })
 function skillIcon(id) {
-  return ({ 'grill-me': '🔥', workflow: '⚡', 'skill-creator': '◇', 'frontend-design': '🎨' })[id] || '⚡'
+  return ({
+    'grill-me': '🔥', grilling: '🔥', workflow: '⚡', 'skill-creator': '◇',
+    'frontend-design': '🎨', 'wechat-publisher': '📣', 'toutiao-publisher-maxpro': '📰',
+  })[id] || '⚡'
 }
 // 富文本技能编辑器：chip 嵌入光标位置，发送时提取结构化 skills。
 const {
@@ -556,7 +568,7 @@ async function submit() {
   let skill = chips[0] || null // 单轮主技能；多个 chip 时第一个作为主 skill 传给 agent
   // 兼容行首 /xxx 文本写法（旧习惯）：命中则作为技能，前缀不作为正文发送。
   const skillMatch = raw.match(/^\/([\w-]+)\b\s*([\s\S]*)$/)
-  if (skillMatch && skills.some((s) => s.id === skillMatch[1])) {
+  if (skillMatch && skills.value.some((s) => s.id === skillMatch[1])) {
     if (!skill) skill = skillMatch[1]
     text = skillMatch[2].trim()
   } else if (chips.length) {
@@ -605,9 +617,12 @@ function retry() {
   store.sendChat(payload.message, payload.image, abortController.signal, payload.skill, payload.file)
 }
 
+// 消息列表变更后滚到底部：deep 覆盖历史异步替换、工作流卡片原位更新（长度不变），
+// flush:'post' 等 DOM 真正渲染完再滚，chatLoading/phase 变化会改变「正在输入」气泡高度。
 watch(
-  () => [visibleMessages.value.length, store.chatLoading, store.chatPhase],
-  () => nextTick(scrollToBottom)
+  [visibleMessages, () => store.chatLoading, () => store.chatPhase],
+  () => nextTick(scrollToBottom),
+  { deep: true, flush: 'post' }
 )
 
 onMounted(() => {

@@ -42,12 +42,48 @@ _DEFAULT_INSTRUCTIONS = "你是一个专业、简洁、可靠的助手。"
 # 模型被问"你有哪些技能"时只会照 tools 行作答、漏掉技能。此段注入到 instructions，
 # 让模型明确两类能力的语义与回答口径。
 _SKILL_TOOL_GUIDANCE = """【能力说明：技能（skills）与工具（tools）的区别】
-- 技能（skills）：system prompt 中 <available_skills> 段落列出的每一项（含 name 与 description），
-  是可复用的专业能力。用户问"你有哪些技能/你有什么能力/介绍你自己"时，必须以此清单为准
-  逐项列出技能名与用途，不要只回答工具列表，也不要把工具当成技能。
+- 技能（skills）：下面是你被明确赋予的可复用专业能力，与 system prompt 的 <available_skills> 同源。
+  用户问"你有哪些技能/你有什么能力/你会什么/介绍你自己"时，必须把清单里的每一项都列出来
+  （技能名 + 一句话用途），一项都不能少；禁止使用"主要有两个""除此之外""等"这类取舍、
+  概括或省略表述，禁止只回答工具列表，也禁止把工具当成技能。
 - 工具（tools）：由 "You have access to the following tools:" 列出的可执行函数
   （如 web_search、start_workflow 等），是完成任务的手段，不等于技能清单，可作补充说明。
-- 用户明确点名某技能时，严格按该技能规则执行；技能型任务优先遵循技能，而非泛泛发挥。"""
+- 用户明确点名某技能时，严格按该技能规则执行；技能型任务优先遵循技能，而非泛泛发挥。
+
+【当前已配置技能清单（回答技能问题时必须逐项列全）】
+{skill_catalog}"""
+
+
+def _skill_catalog_from_dirs(skill_dirs: list[str] | None) -> str:
+    """从 SKILL.md frontmatter 生成显式技能清单，与 SDK 的 <available_skills> 同源。
+
+    <available_skills> 在 system prompt 中位置靠后且措辞描述性，模型回答"你有哪些技能"
+    时容易只挑权重高的两三项。这里在 instructions 前部再放一份同源清单，消除遗漏。
+    """
+    import re
+    from pathlib import Path
+
+    fm_re = re.compile(r"\A---\s*\r?\n(.*?)\r?\n---", re.DOTALL)
+    lines: list[str] = []
+    for raw in skill_dirs or []:
+        try:
+            text = (Path(raw) / "SKILL.md").read_text(encoding="utf-8")
+        except OSError:
+            continue
+        match = fm_re.search(text)
+        if not match:
+            continue
+        frontmatter = match.group(1)
+        if re.search(r"^disable-model-invocation:\s*true", frontmatter, re.M | re.I):
+            continue
+        name = re.search(r"^name:\s*(.+?)\s*$", frontmatter, re.M)
+        desc = re.search(r"^description:\s*(.+?)\s*$", frontmatter, re.M)
+        if not (name and desc):
+            continue
+        lines.append(
+            f"- {name.group(1)}：{desc.group(1).strip().strip(chr(34)).strip(chr(39))[:200]}"
+        )
+    return "\n".join(lines)
 
 
 def _skill_instructions(skills: list[str] | None) -> str:
@@ -258,10 +294,14 @@ def build_agent(
     # 合并顺序：具体指令 → 技能正文 → 技能/工具区分指引。全部走 instructions 单一入口。
     # 技能/工具区分指引仅在配置了技能目录时附加：无技能的 agent 保持 instructions 纯净，
     # 也避免"你有哪些技能"类提问在无技能 agent 上产生误导。
+    guidance = ""
+    if skill_dirs:
+        catalog = _skill_catalog_from_dirs(skill_dirs)
+        guidance = _SKILL_TOOL_GUIDANCE.replace("{skill_catalog}", catalog or "（无）")
     parts = [p for p in (
         base,
         skill_block.strip() if skill_block else "",
-        _SKILL_TOOL_GUIDANCE if skill_dirs else "",
+        guidance,
     ) if p]
     full_instructions = "\n\n".join(parts)
 
