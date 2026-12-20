@@ -362,6 +362,12 @@ async def chat(
             )
 
         declared_tools = await agent_catalog_capabilities(session, body.agent_id)
+        # 自动化任务属于所有 agent 的通用能力：即便 agent 配置未勾选，也必须把
+        # timer_create 纳入声明，否则主聊里「每天9点提醒我」这类请求在工具门禁
+        # 阶段被拦下，agent 只能给文字承诺。与工作流/记忆写入一样是平台级能力。
+        if declared_tools is not None:
+            if "timer_create" not in declared_tools:
+                declared_tools = [*declared_tools, "timer_create"]
         declared_skills = await agent_catalog_skills(session, body.agent_id)
         # 用户当轮明确选中的技能：把 SKILL.md 正文直接注入 prompt。
         # 这一步必须在 prompt 拼好之后、run() 之前做，才能同时覆盖 SDK 与 CLI(adapter)
@@ -539,6 +545,35 @@ async def chat(
             workflow_starts = []
             forced_clarification = True
 
+    # 自动化任务意图优先于工作流派发：定时/周期请求必须由 timer_create（或服务端
+    # 兜底）处理。若 agent 误把它派发成产物工作流，或意图层走了缺槽澄清，这里撤销
+    # 派发，保证 timer 一定创建，且不会同时启动一个无关工作流。
+    timer_starts = [
+        s for s in (usage.get("timer_starts") or []) if isinstance(s, dict)
+    ]
+    timer_fallback_created = False
+    if str(body.mode or "") == "live":
+        try:
+            from agent.runtime.intent_rules import is_timer_request
+            from tools.timer_tool import parse_due_at
+
+            if is_timer_request(body.message):
+                if not timer_starts:
+                    due, interval = parse_due_at(due_at_text=body.message)
+                    if due:
+                        timer_starts.append({
+                            "kind": "schedule" if interval > 0 else "follow_up",
+                            "due_at": due,
+                            "prompt": str(body.message)[:2000],
+                            "interval_s": interval,
+                        })
+                        timer_fallback_created = True
+                if timer_starts:
+                    workflow_starts = []
+                    forced_clarification = False
+        except Exception:  # noqa: BLE001 - 兜底解析失败不影响主链路
+            pass
+
     # 关键：所有派发路径（SDK 工具 / CLI 文本标记）统一注入附件，保证执行节点
     # 拿得到用户上传的正文，而不是凭空编造占位内容。
     if attachment_meta and workflow_starts:
@@ -651,32 +686,8 @@ async def chat(
                     "start_workflow launch failed: %s: %s", type(exc).__name__, exc
                 )
 
-    # 自动化任务创建意图：由 timer_create 工具捕获，用当前登录 actor_ref 落库，
-    # 保证每个用户只能看到/管控自己创建的自动化任务（与 UI 自动化模块一致）。
-    timer_starts = [
-        s for s in (usage.get("timer_starts") or []) if isinstance(s, dict)
-    ]
-    # 兜底：强定时请求且 agent 未派发任何工具/工作流时，从消息确定性解析并创建，
-    # 避免旧模型/未挂载工具时把「每天9点提醒我」误导向工作流缺槽澄清。
-    timer_fallback_created = False
-    if (not timer_starts and not workflow_starts
-            and str(body.mode or "") == "live"):
-        try:
-            from agent.runtime.intent_rules import is_timer_request
-            from tools.timer_tool import parse_due_at
-
-            if is_timer_request(body.message):
-                due, interval = parse_due_at(due_at_text=body.message)
-                if due:
-                    timer_starts.append({
-                        "kind": "schedule" if interval > 0 else "follow_up",
-                        "due_at": due,
-                        "prompt": str(body.message)[:2000],
-                        "interval_s": interval,
-                    })
-                    timer_fallback_created = True
-        except Exception:  # noqa: BLE001 - 兜底解析失败不影响主链路
-            pass
+    # 自动化任务落账：timer_starts/timer_fallback_created 已在工作流派发判定前
+    # 计算，这里统一用当前登录 actor_ref 落库，保证每个用户只能看到/管控自己的任务。
     if timer_starts and str(body.mode or "") == "live":
         import uuid
         from app.services import timer_service
