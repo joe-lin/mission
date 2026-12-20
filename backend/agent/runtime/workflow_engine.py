@@ -494,6 +494,19 @@ _SCRIPT_BASE = Path(__file__).resolve().parents[2]  # backend/
 _SCRIPT_OUTPUT_MAX = 65536
 
 
+def _script_scratch_dir() -> Path:
+    """沙箱内脚本唯一可写目录。优先用部署配置，否则 backend/.script_scratch。"""
+    configured = str(settings.agent_script_scratch_dir or "").strip()
+    path = Path(configured) if configured else (_SCRIPT_BASE / ".script_scratch")
+    if not path.is_absolute():
+        path = (_SCRIPT_BASE / path).resolve()
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise RuntimeError(f"无法创建脚本沙箱可写目录 {path}: {exc}") from exc
+    return path
+
+
 def _resolve_script_path(value: str) -> Path:
     path = Path(value)
     if path.is_absolute() or ".." in path.parts:
@@ -528,16 +541,39 @@ def _script_env(meta: dict) -> dict[str, str]:
 def _execute_script_sync(
     *, language: str, script: str, script_path: Path | None,
     cwd: Path, timeout_s: int, env: dict[str, str], inputs: dict,
+    sandbox: dict | None = None,
 ) -> tuple[str, str]:
     if script_path is not None:
         argv = [sys.executable, str(script_path)] if language == "python" else ["/bin/sh", str(script_path)]
     else:
         argv = [sys.executable, "-c", script] if language == "python" else ["/bin/sh", "-c", script]
-    proc = subprocess.Popen(
-        argv, cwd=str(cwd), env=env,
-        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        text=True, start_new_session=True,
-    )
+
+    popen_kwargs: dict = {}
+    ruleset_fd = -1
+    if sandbox:
+        from agent.runtime import landlock_guard
+
+        # 父进程准备 ruleset；fork 后子进程只做一次 restrict_self syscall，
+        # 避免在多线程进程里用 preexec_fn 触发 Python 锁死锁。
+        ruleset_fd = landlock_guard.prepare_ruleset(
+            sandbox["writable_dir"], allow_net=bool(sandbox.get("allow_net"))
+        )
+
+        def _apply_sandbox() -> None:
+            landlock_guard.apply_ruleset(ruleset_fd)
+
+        popen_kwargs["preexec_fn"] = _apply_sandbox
+
+    try:
+        proc = subprocess.Popen(
+            argv, cwd=str(cwd), env=env,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, start_new_session=True, **popen_kwargs,
+        )
+    finally:
+        # 子进程已继承 fd，父进程持有的副本立即关闭，避免 fd 泄漏。
+        if ruleset_fd >= 0:
+            os.close(ruleset_fd)
     try:
         out, err = proc.communicate(input=json.dumps(inputs or {}, ensure_ascii=False), timeout=timeout_s)
     except subprocess.TimeoutExpired:
@@ -583,16 +619,30 @@ async def _script_handler(inputs: dict, meta: dict) -> tuple[str, str]:
         preview_source = script_path.read_text(encoding="utf-8", errors="replace") if script_path else rendered
         return f"[{reason} · {language} 脚本预览]\n{_render_script_template(preview_source, inputs)[:2000]}", ""
 
+    # Landlock 脚本沙箱：开关开启时必须能建沙箱，否则 fail-closed。
+    # 预置脚本文件（管理员维护、常需联网）默认放行网络；用户内联脚本默认禁网。
+    sandbox = None
+    if settings.agent_script_sandbox_enabled:
+        from agent.runtime import landlock_guard
+        if not landlock_guard.available():
+            raise RuntimeError(
+                "脚本沙箱已开启但内核 Landlock ABI < 4，拒绝执行脚本（fail-closed）"
+            )
+        scratch = _script_scratch_dir()
+        allow_net = bool(meta.get("script_allow_net", bool(script_path)))
+        sandbox = {"writable_dir": str(scratch), "allow_net": allow_net}
+
     emit = ctx.get("emit")
     if callable(emit):
         emit({
             "event": "script_exec", "language": language,
             "timeout_s": timeout_s, "script_path": path_value,
+            "sandboxed": bool(sandbox),
         })
     output, error = await asyncio.to_thread(
         _execute_script_sync, language=language, script=rendered,
         script_path=script_path, cwd=cwd, timeout_s=timeout_s,
-        env=env, inputs=inputs,
+        env=env, inputs=inputs, sandbox=sandbox,
     )
     # 兜底：脚本以退出码 0 但 stdout JSON 里带 ❌ 错误结果时，判为节点失败，
     # 避免「输出明明失败、状态却 succeeded」（如发布类脚本返回错误字符串而非抛异常）。

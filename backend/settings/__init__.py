@@ -191,6 +191,13 @@ agent_llm_max_retries = _int("AGENT_LLM_MAX_RETRIES", 2)
 agent_llm_verbose = _get("AGENT_LLM_VERBOSE", "false").lower() in ("1", "true", "yes")
 agent_live_enabled = _bool("AGENT_LIVE_ENABLED", False)
 
+# 工作流脚本节点 Landlock 沙箱（docs/script-sandbox-landlock.md）。
+# 默认关闭：需要在 Linux 内核 Landlock ABI>=4 的部署环境显式开启；开启后
+# 脚本子进程在沙箱内运行，唯一的写权限目录是 SCRATCH_SCRIPT_DIR。
+# fail-closed：开启但内核不支持时，live 脚本节点直接拒绝执行，不降级裸奔。
+agent_script_sandbox_enabled = _bool("AGENT_SCRIPT_SANDBOX_ENABLED", False)
+agent_script_scratch_dir = _get("SCRATCH_SCRIPT_DIR", "")
+
 # ── 意图识别体系（docs/intent-redesign.md）──────────────────────────────
 # 阶段一默认 shadow：classify() 只写 intent_trace 审计，不参与实际路由。
 # 开启 router 后才把 IntentEnvelope 桥接到既有 workflow_starts 契约；
