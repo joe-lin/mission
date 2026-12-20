@@ -99,6 +99,7 @@
           <button type="button" class="wf-props-close" title="关闭" @pointerdown.stop @click="selected = ''; propsExpanded = false">✕</button>
         </span>
       </div>
+      <fieldset class="wf-props-fields" :disabled="readonly">
       <label>名称<input v-model="selectedNode.name" @change="commit" /></label>
       <label>类型<select v-model="selectedNode.kind" @change="commit">
         <option value="agent">agent</option>
@@ -186,17 +187,21 @@
         </template>
       </details>
       <button
-        type="button" class="wf-node-rerun" :disabled="!runState?.run_id"
+        type="button" class="wf-node-rerun" :disabled="readonly || !runState?.run_id"
         title="重跑该节点及其全部下游节点"
         @click="$emit('rerunNode', { nodeId: selectedNode.id, includeDownstream: true })"
       >↻ 重跑节点及下游</button>
       <button
-        type="button" class="wf-node-rerun is-only" :disabled="!runState?.run_id"
+        type="button" class="wf-node-rerun is-only" :disabled="readonly || !runState?.run_id"
         title="只重跑该节点，下游节点保持原状态与产出"
         @click="$emit('rerunNode', { nodeId: selectedNode.id, includeDownstream: false })"
       >↻ 重跑节点</button>
-      <button type="button" class="wf-node-duplicate" title="复制节点（不含连线）" @click="duplicateNode">⧉ 复制节点</button>
-      <button type="button" class="wf-del" @click="removeNode">删除节点</button>
+      <button
+        type="button" class="wf-node-duplicate" :disabled="readonly"
+        title="复制节点（不含连线）" @click="duplicateNode"
+      >⧉ 复制节点</button>
+      <button type="button" class="wf-del" :disabled="readonly" @click="removeNode">删除节点</button>
+      </fieldset>
       <div
         v-if="!propsExpanded" class="wf-props-resizer" title="拖动调整面板宽度"
         @pointerdown.stop="onPropsResizeDown" @pointermove.stop="onPropsResizeMove"
@@ -218,13 +223,15 @@
       <div class="wf-edge-detail">连线：{{ selectedEdgeDetail.id }}</div>
       <div class="wf-edge-detail">起点：{{ selectedEdgeDetail.source }}</div>
       <div class="wf-edge-detail">终点：{{ selectedEdgeDetail.target }}</div>
-      <label>连线名称<input v-model="selectedEdgeDetail.label" placeholder="可选，如：通过 / 驳回" @change="commit" /></label>
-      <label>触发条件<select v-model="selectedEdgeDetail.when" @change="commit">
-        <option value="success">success</option>
-        <option value="failure">failure</option>
-        <option value="always">always</option>
-      </select></label>
-      <button type="button" class="wf-del" @click="removeEdge">删除连线</button>
+      <fieldset class="wf-props-fields" :disabled="readonly">
+        <label>连线名称<input v-model="selectedEdgeDetail.label" placeholder="可选，如：通过 / 驳回" @change="commit" /></label>
+        <label>触发条件<select v-model="selectedEdgeDetail.when" @change="commit">
+          <option value="success">success</option>
+          <option value="failure">failure</option>
+          <option value="always">always</option>
+        </select></label>
+        <button type="button" class="wf-del" :disabled="readonly" @click="removeEdge">删除连线</button>
+      </fieldset>
     </aside>
   </div>
 </template>
@@ -356,7 +363,7 @@ function toggleUseLlm() {
   commit()
 }
 function removeEdge() {
-  if (!selectedEdgeDetail.value) return
+  if (props.readonly || !selectedEdgeDetail.value) return
   const edge = selectedEdgeDetail.value
   props.definition.edges = props.definition.edges.filter(e => e.id !== edge.id)
   for (const n of props.definition.nodes) {
@@ -638,7 +645,7 @@ function addNode() {
   commit()
 }
 function removeNode() {
-  if (!selectedNode.value) return
+  if (props.readonly || !selectedNode.value) return
   const id = selectedNode.value.id
   props.definition.nodes = props.definition.nodes.filter(n => n.id !== id)
   props.definition.edges = props.definition.edges.filter(e => e.source !== id && e.target !== id)
@@ -647,7 +654,7 @@ function removeNode() {
   commit()
 }
 function duplicateNode() {
-  if (!selectedNode.value) return
+  if (props.readonly || !selectedNode.value) return
   const copy = JSON.parse(JSON.stringify(selectedNode.value))
   const id = `n-${Date.now().toString(36)}`
   copy.id = id
@@ -830,6 +837,12 @@ watch(() => props.definition, async () => {
   display: flex; flex-direction: column; gap: 8px; z-index: 10;
 }
 .wf-props > * { flex-shrink: 0; }
+.wf-props-fields {
+  border: 0; margin: 0; padding: 0; min-width: 0;
+  display: flex; flex-direction: column; gap: 8px;
+}
+.wf-props-fields:disabled { opacity: 0.7; }
+.wf-props-fields:disabled button { cursor: not-allowed; }
 .wf-props-resizer {
   position: absolute; top: 0; left: 0; bottom: 0; width: 9px;
   cursor: ew-resize; touch-action: none; z-index: 2;

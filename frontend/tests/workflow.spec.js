@@ -58,6 +58,21 @@ describe('工作流画布', () => {
     const saveBtnAfter = w.findAll('.wf-toolbar button').find((b) => b.text() === '保存')
     expect(saveBtnAfter.attributes('disabled')).toBeDefined()
     expect(w.emitted('save')).toBeUndefined()
+
+    // 双击打开节点配置面板：表单区只读，操作按钮禁用。
+    const nodeEl = w.find('.wf-node').element
+    Object.defineProperty(document, 'elementFromPoint', {
+      configurable: true, value: vi.fn(() => nodeEl),
+    })
+    for (const pid of [1, 2]) {
+      await w.find('.wf-node').trigger('pointerdown', { pointerId: pid, clientX: 10, clientY: 10 })
+      await w.find('.wf-canvas').trigger('pointerup', { pointerId: pid, clientX: 10, clientY: 10 })
+    }
+    const fields = w.find('.wf-props-fields')
+    expect(fields.exists()).toBe(true)
+    expect(fields.attributes('disabled')).toBeDefined()
+    expect(w.find('.wf-node-duplicate').attributes('disabled')).toBeDefined()
+    expect(w.find('.wf-del').attributes('disabled')).toBeDefined()
     w.unmount()
   })
 

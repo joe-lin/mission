@@ -12,12 +12,13 @@ from typing import Any
 
 from tools.memory_tool import MEMORY_WRITE_TOOL, dispatch_memory_tool
 from tools.stock_data_tool import STOCK_DATA_TOOL, dispatch_stock_data
+from tools.timer_tool import TIMER_TOOL, dispatch_timer_tool
 from tools.web_search_tool import WEB_SEARCH_TOOL, dispatch_web_tool
 from tools.wechat_publish_tool import dispatch_wechat_publish
 from tools.workflow_tool import WORKFLOW_TOOL, dispatch_workflow_tool
 
 # 公众号发布不进默认 CHAT_TOOLS：它只在 agent 显式声明 wechat-publisher 时由 chat_agent 挂载。
-CHAT_TOOLS = [WEB_SEARCH_TOOL, STOCK_DATA_TOOL, MEMORY_WRITE_TOOL, WORKFLOW_TOOL]
+CHAT_TOOLS = [WEB_SEARCH_TOOL, STOCK_DATA_TOOL, MEMORY_WRITE_TOOL, WORKFLOW_TOOL, TIMER_TOOL]
 
 
 def dispatch_chat_tool(function_name: str, arguments: dict | None = None, **kwargs: Any) -> str:
@@ -29,6 +30,8 @@ def dispatch_chat_tool(function_name: str, arguments: dict | None = None, **kwar
         return dispatch_memory_tool(name, arguments, **kwargs)
     if name in ("start_workflow", "launch_workflow", "run_workflow"):
         return dispatch_workflow_tool(name, arguments, **kwargs)
+    if name in ("timer_create", "create_automation", "create_timer"):
+        return dispatch_timer_tool(name, arguments, **kwargs)
     if name in ("wechat-publisher", "publish_wechat_article", "publish_wechat_oa"):
         return dispatch_wechat_publish(name, arguments, **kwargs)
     if name.startswith("mcp__"):

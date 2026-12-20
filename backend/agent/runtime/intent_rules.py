@@ -32,6 +32,19 @@ _STOCK_RE = re.compile(
 )
 _WECHAT_RE = re.compile(r"(公众号|微信文章|微信公号|wechat|草稿箱|头条)")
 _PICTURE_RE = re.compile(r"(绘本|图画书|picture[\s-]?book)", re.IGNORECASE)
+# 自动化/定时任务：由 timer_create 工具处理，不派发工作流。
+# 命中「创建/设置 + 定时/周期词」或明确的时间频率表达时视为 timer 请求。
+_TIMER_RE = re.compile(
+    r"(自动化任务|定时任务|提醒我|每天\s*\d{1,2}\s*[:：点]?|每日\s*\d{1,2}"
+    r"|每周[一二三四五六日天]|每隔?\s*\d+\s*(分钟|小时|天)|周期性?任务"
+    r"|定时执行|按时执行|schedule\s+a?\s*timer|remind\s+me|every\s+day)",
+    re.IGNORECASE,
+)
+
+
+def is_timer_request(text: str) -> bool:
+    """确定性识别定时/自动化任务请求（交由 timer_create 工具而非工作流）。"""
+    return bool(_TIMER_RE.search(str(text or "")))
 # 规则层新增信号（不动历史 _is_task_request / _pick_workflow_id 的行为）：
 # 1) 纯 6 位代码 + 交易语境；2) 任务动词 + 任意白名单扩展名文件。
 _STOCK_CONTEXT_RE = re.compile(r"(买|卖|股|行情|投资|分析|涨|跌|基金)")
@@ -116,6 +129,8 @@ def match_workflow(request: str, declared: str = "") -> tuple[str, float, str]:
     """
     text = str(request or "")
     chosen = str(declared or "").strip()
+    if is_timer_request(text):
+        return "", 0.0, "定时任务意图（由 timer_create 工具处理）"
     if _DELIVERY_RE.search(text):
         return "code-delivery", 0.95, "代码交付关键词"
     pure_code = re.search(r"\b\d{6}\b", text)

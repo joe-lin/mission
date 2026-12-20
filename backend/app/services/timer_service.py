@@ -145,11 +145,29 @@ async def advance_due_at(
     return {"timer_id": str(timer_id), "next_due_at": next_due_at}
 
 
+async def latest_timer_set(session: AsyncSession, timer_id: str) -> dict | None:
+    """读取 timer 最新一行（含 cancel/fired），用于归属校验。"""
+    row = (await session.execute(
+        select(AuditLog).where(
+            AuditLog.target_type == TARGET_TYPE,
+            AuditLog.target_id == str(timer_id),
+            AuditLog.action == "timer_set",
+        ).order_by(AuditLog.id.desc()).limit(1)
+    )).scalars().first()
+    return _dump(row) if row is not None else None
+
+
 async def cancel_timer(
     session: AsyncSession, *, timer_id: str, event_id: int | None = None,
     actor_ref: str = "", request_id: str = "",
 ) -> dict:
     """取消定时器（追加 cancel 行，后行覆盖即不再活跃）。"""
+    # 用户隔离：只允许创建者取消；历史空 actor_ref 的 timer 不限制。
+    if actor_ref:
+        latest = await latest_timer_set(session, timer_id)
+        owner = str((latest or {}).get("created_by") or "")
+        if owner and owner != actor_ref:
+            raise ValueError("只能取消自己创建的自动化任务")
     await audit_repo.insert_audit(session, {
         "event_id": event_id,
         "action": "timer_cancel",
@@ -165,11 +183,18 @@ async def cancel_timer(
 
 async def list_timers(
     session: AsyncSession, *, event_id: int | None = None,
+    actor_ref: str | None = None,
 ) -> list[dict]:
-    """列出活跃定时器；每个 timer_id 只取最新一行，cancel/fired 视为不活跃。"""
+    """列出活跃定时器；每个 timer_id 只取最新一行，cancel/fired 视为不活跃。
+
+    actor_ref 非空时只返回该用户创建的 timer（用户隔离）；为空时返回全部，
+    供 worker 到期扫描（due_timers）使用——定时任务不因用户隔离而漏触发。
+    """
+    stmt = select(AuditLog).where(AuditLog.target_type == TARGET_TYPE)
+    if actor_ref is not None:
+        stmt = stmt.where(AuditLog.actor_ref == actor_ref)
     rows = (await session.execute(
-        select(AuditLog).where(AuditLog.target_type == TARGET_TYPE)
-        .order_by(AuditLog.id.desc())
+        stmt.order_by(AuditLog.id.desc())
     )).scalars().all()
     seen: set[str] = set()
     out: list[dict] = []

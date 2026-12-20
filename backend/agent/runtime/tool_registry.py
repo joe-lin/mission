@@ -50,6 +50,13 @@ MANIFESTS: dict[str, CapabilityManifest] = {
             timeout_s=5, retry=0,
         ),
         CapabilityManifest(
+            name="timer_create", kind="tool", version="1.0",
+            description="创建自动化任务（一次性提醒或周期任务，如「每天9点生成日报」）；任务归属当前用户，只在该用户的自动化模块可见",
+            permissions=["workflow_write"], enabled=True,
+            executor_binding="tools.chat_tools.dispatch_chat_tool",
+            timeout_s=5, retry=0,
+        ),
+        CapabilityManifest(
             name="grill-me", kind="skill", version="1.0",
             description="按设计树逐轮追问，直到边界条件全部明确",
             permissions=[], enabled=True,

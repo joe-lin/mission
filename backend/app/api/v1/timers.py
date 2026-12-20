@@ -49,9 +49,13 @@ async def create_timer(request: Request, body: dict, session: AsyncSession = Dep
 
 @router.get("")
 async def list_timers(
-    event_id: int | None = None, session: AsyncSession = Depends(get_session)
+    request: Request, event_id: int | None = None,
+    session: AsyncSession = Depends(get_session),
 ):
-    return success({"timers": await timer_service.list_timers(session, event_id=event_id)})
+    actor_ref, _request_id = _ctx(request)
+    return success({"timers": await timer_service.list_timers(
+        session, event_id=event_id, actor_ref=actor_ref,
+    )})
 
 
 @router.delete("/{timer_id}")
@@ -59,9 +63,12 @@ async def cancel_timer(
     timer_id: str, request: Request, session: AsyncSession = Depends(get_session)
 ):
     actor_ref, request_id = _ctx(request)
-    out = await timer_service.cancel_timer(
-        session, timer_id=timer_id, actor_ref=actor_ref, request_id=request_id,
-    )
+    try:
+        out = await timer_service.cancel_timer(
+            session, timer_id=timer_id, actor_ref=actor_ref, request_id=request_id,
+        )
+    except ValueError as exc:
+        raise ValidationError(str(exc))
     await session.commit()
     return success(out)
 

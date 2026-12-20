@@ -651,6 +651,64 @@ async def chat(
                     "start_workflow launch failed: %s: %s", type(exc).__name__, exc
                 )
 
+    # 自动化任务创建意图：由 timer_create 工具捕获，用当前登录 actor_ref 落库，
+    # 保证每个用户只能看到/管控自己创建的自动化任务（与 UI 自动化模块一致）。
+    timer_starts = [
+        s for s in (usage.get("timer_starts") or []) if isinstance(s, dict)
+    ]
+    # 兜底：强定时请求且 agent 未派发任何工具/工作流时，从消息确定性解析并创建，
+    # 避免旧模型/未挂载工具时把「每天9点提醒我」误导向工作流缺槽澄清。
+    timer_fallback_created = False
+    if (not timer_starts and not workflow_starts
+            and str(body.mode or "") == "live"):
+        try:
+            from agent.runtime.intent_rules import is_timer_request
+            from tools.timer_tool import parse_due_at
+
+            if is_timer_request(body.message):
+                due, interval = parse_due_at(due_at_text=body.message)
+                if due:
+                    timer_starts.append({
+                        "kind": "schedule" if interval > 0 else "follow_up",
+                        "due_at": due,
+                        "prompt": str(body.message)[:2000],
+                        "interval_s": interval,
+                    })
+                    timer_fallback_created = True
+        except Exception:  # noqa: BLE001 - 兜底解析失败不影响主链路
+            pass
+    if timer_starts and str(body.mode or "") == "live":
+        import uuid
+        from app.services import timer_service
+
+        for raw in timer_starts:
+            try:
+                timer_id = str(raw.get("timer_id") or "").strip() or (
+                    f"agent-timer-{uuid.uuid4().hex[:12]}"
+                )
+                await timer_service.set_timer(
+                    session,
+                    timer_id=timer_id,
+                    kind=str(raw.get("kind") or "follow_up"),
+                    due_at=str(raw.get("due_at") or ""),
+                    prompt=str(raw.get("prompt") or ""),
+                    interval_s=int(raw.get("interval_s") or 0),
+                    actor_ref=actor_ref, request_id=request_id,
+                )
+            except Exception as exc:  # noqa: BLE001 - 创建失败不影响主对话
+                from app.core.logging import get_logger
+                get_logger().warning(
+                    "timer_create failed: %s: %s", type(exc).__name__, exc
+                )
+        await session.commit()
+        from app.services import event_worker
+        event_worker.notify()
+        if timer_fallback_created:
+            first = timer_starts[0]
+            when = str(first.get("due_at") or "")
+            kind_label = "周期任务" if first.get("kind") == "schedule" else "一次性任务"
+            reply = f"已为你创建{kind_label}，首次触发时间 {when}。任务内容：{str(first.get('prompt') or '')[:60]}"
+
     from agent.runtime import tool_registry
     from app.repositories import chat_repo
     for raw_call in usage.get("tool_calls") or []:

@@ -443,6 +443,11 @@ async def run(
         from agent.runtime import tool_registry
         from tools.memory_tool import MEMORY_WRITE_TOOL, drain_capture, start_capture
         from tools.stock_data_tool import STOCK_DATA_TOOL
+        from tools.timer_tool import (
+            TIMER_TOOL,
+            drain_capture as drain_timer_capture,
+            start_capture as start_timer_capture,
+        )
         from tools.web_search_tool import WEB_SEARCH_TOOL
         from tools.wechat_publish_tool import WECHAT_PUBLISH_TOOL
         from tools.workflow_tool import (
@@ -463,6 +468,7 @@ async def run(
             "stock_data_search": STOCK_DATA_TOOL,
             "memory_write": MEMORY_WRITE_TOOL,
             "start_workflow": WORKFLOW_TOOL,
+            "timer_create": TIMER_TOOL,
         }
         # 公众号发布：高风险外部写，仅显式声明时挂载。
         if "wechat-publisher" in declared:
@@ -493,6 +499,8 @@ async def run(
                 manifest = tool_registry.get_manifest("memory_write", "tool")
             if manifest is None and name in ("launch_workflow", "run_workflow"):
                 manifest = tool_registry.get_manifest("start_workflow", "tool")
+            if manifest is None and name in ("create_automation", "create_timer"):
+                manifest = tool_registry.get_manifest("timer_create", "tool")
             if manifest is None and name == "wechat-publisher":
                 manifest = tool_registry.get_manifest("wechat-publisher", "skill")
             return bool(get_permission_provider().check_capability(manifest, declared, mode=mode).allowed)
@@ -522,6 +530,7 @@ async def run(
         usage: dict = {}
         capture_token = start_capture()
         workflow_token = start_workflow_capture()
+        timer_token = start_timer_capture()
         tool_call_token = start_tool_call_capture()
         process_log_token = start_process_log_capture()
         try:
@@ -533,8 +542,13 @@ async def run(
                 "\n当用户明确要求启动工作流或执行复杂任务（如「分析某股票是否买入」「跑一遍代码交付」）时，"
                 "调用 start_workflow 填好 workflow_id 与 request；股票分析还要填 symbol；"
                 "不要用纯文字承诺代替实际启动。"
+                "\n当用户要求创建自动化/定时任务（如「每天9点生成日报」「一小时后提醒我」「每隔30分钟拉取数据」）时，"
+                "调用 timer_create 填好 prompt 与 due_at（标准时间）或 due_at_text（用户原话时间，如「每天9点」）；"
+                "周期任务可填 interval_min；不要用纯文字承诺代替实际创建。"
                 "\n关于工作流的调度机制（后台执行、进度/结论以卡片回推、召集专家团等）是系统内部实现，"
                 "不要向用户描述、转述或据此作出承诺；只有真正调用了 start_workflow 才可按结果说明。"
+                "\n自动化任务同理：只有真正调用了 timer_create 才能说已创建；"
+                "未调用时不得承诺「可以安排定时」「会配上调度」等，先补齐任务内容与触发时间再调用工具。"
                 "\n若用户只是说「不知道怎么开始 / 还没想好 / 先聊聊 / 怎么规划」等探索式澄清，"
                 "即使提到了产品/程序，也不要调用 start_workflow；先在对话里把需求、范围、交付物问清楚，"
                 "等用户明确要求执行后再启动工作流。"
@@ -582,6 +596,10 @@ async def run(
             if workflow_pending:
                 usage = dict(usage or {})
                 usage["workflow_starts"] = workflow_pending
+            timer_pending = drain_timer_capture(timer_token)
+            if timer_pending:
+                usage = dict(usage or {})
+                usage["timer_starts"] = timer_pending
             tool_calls = drain_tool_call_capture(tool_call_token)
             if tool_calls:
                 usage = dict(usage or {})
