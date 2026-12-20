@@ -30,6 +30,11 @@ import ctypes
 import os
 import platform
 
+# ---- 通用 syscall 常量 ----
+# prctl 的 syscall 号随架构不同；Landlock 三兄弟一致，故单独区分。
+_PR_SET_NO_NEW_PRIVS = 38
+_SYS_PRCTL = 157 if platform.machine() in ("x86_64", "amd64") else 167  # aarch64
+
 # ---- Landlock UAPI 常量（x86_64 / aarch64 syscall 号一致）----
 _SYS_CREATE_RULESET = 444
 _SYS_ADD_RULE = 445
@@ -172,11 +177,21 @@ def prepare_ruleset(writable_dir, *, allow_net: bool = False) -> int:
 def apply_ruleset(ruleset_fd: int) -> None:
     """在 fork 后的子进程中施加已配置好的 ruleset。
 
-    只做一次 landlock_restrict_self syscall，随后关闭 fd；不获取任何 Python
+    先 prctl(PR_SET_NO_NEW_PRIVS, 1)——landlock_restrict_self 要求进程
+    处于 no_new_privs 状态或具备 CAP_SYS_ADMIN，容器内 appuser 无该 capability，
+    必须显式设置，否则 restrict_self 返回 EPERM（表现为 preexec_fn 抛异常）。
+    随后只做 landlock_restrict_self 一次 syscall 并关闭 fd；不获取任何 Python
     锁，适合作为 Popen 的 preexec_fn 在多线程父进程场景使用。
     """
     libc = _libc()
     libc.syscall.restype = ctypes.c_long
+    rc = libc.syscall(
+        _SYS_PRCTL, ctypes.c_int(_PR_SET_NO_NEW_PRIVS), ctypes.c_int(1),
+        ctypes.c_int(0), ctypes.c_int(0),
+    )
+    if rc < 0:
+        e = ctypes.get_errno()
+        raise OSError(e, f"prctl(PR_SET_NO_NEW_PRIVS) 失败: {os.strerror(e)}")
     rc = libc.syscall(_SYS_RESTRICT_SELF, ctypes.c_int(ruleset_fd), ctypes.c_uint32(0))
     if rc < 0:
         e = ctypes.get_errno()

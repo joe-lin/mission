@@ -66,6 +66,18 @@ def test_script_handler_fail_closed_when_sandbox_on_but_unavailable(monkeypatch,
         asyncio.run(_call())
 
 
+def _diagnosable_apply(fn):
+    """preexec_fn 里抛异常会被 subprocess 吞成 SubprocessError，丢失 errno；
+    这里把异常写进子进程 stdout，便于失败时看到具体 Landlock/OSError 原因。"""
+    def _wrapped():
+        try:
+            fn()
+        except BaseException as exc:  # noqa: BLE001 - 测试诊断用
+            os.write(1, f"PREEXEC_FAIL {type(exc).__name__}: {exc}\n".encode())
+            os._exit(97)
+    return _wrapped
+
+
 @_NEED_LANDLOCK
 def test_sandbox_blocks_delete_outside_scratch_and_allows_write_inside():
     with tempfile.TemporaryDirectory() as root:
@@ -75,8 +87,7 @@ def test_sandbox_blocks_delete_outside_scratch_and_allows_write_inside():
         victim = root / "victim.txt"          # 沙箱外：不可删
         victim.write_text("do not delete", encoding="utf-8")
 
-        def apply():
-            lg.restrict_self(str(scratch))
+        apply = _diagnosable_apply(lambda: lg.restrict_self(str(scratch)))
 
         # 子进程尝试删除沙箱外文件 —— 必须失败
         script = (
@@ -94,7 +105,7 @@ def test_sandbox_blocks_delete_outside_scratch_and_allows_write_inside():
             text=True, preexec_fn=apply,
         )
         out, err = proc.communicate(timeout=15)
-        assert proc.returncode == 0, err
+        assert proc.returncode == 0, f"stdout={out!r} stderr={err!r}"
         assert out.strip() == "BLOCKED"
         assert victim.exists(), "沙箱外文件不应被删除"
 
@@ -111,15 +122,14 @@ def test_sandbox_blocks_delete_outside_scratch_and_allows_write_inside():
             text=True, preexec_fn=apply,
         )
         out2, err2 = proc2.communicate(timeout=15)
-        assert proc2.returncode == 0, err2
+        assert proc2.returncode == 0, f"stdout={out2!r} stderr={err2!r}"
         assert out2.strip() == "WROTE"
         assert (scratch / "out.txt").read_text(encoding="utf-8") == "ok"
 
 
 @_NEED_LANDLOCK
 def test_sandbox_blocks_network_when_disabled():
-    def apply():
-        lg.restrict_self(tempfile.gettempdir(), allow_net=False)
+    apply = _diagnosable_apply(lambda: lg.restrict_self(tempfile.gettempdir(), allow_net=False))
 
     script = (
         "import socket\n"
@@ -138,5 +148,5 @@ def test_sandbox_blocks_network_when_disabled():
         text=True, preexec_fn=apply,
     )
     out, err = proc.communicate(timeout=15)
-    assert proc.returncode == 0, err
+    assert proc.returncode == 0, f"stdout={out!r} stderr={err!r}"
     assert out.strip() == "BLOCKED"

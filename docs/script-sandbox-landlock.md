@@ -89,7 +89,14 @@ landlock_abi_version = 4
 - syscall：`create_ruleset=444`、`add_rule=445`、`restrict_self=446`
 - 两阶段设计（规避多线程 fork 死锁）：
   - `prepare_ruleset(writable_dir, allow_net)`：父进程创建 ruleset、添加 path 规则、返回 fd
-  - `apply_ruleset(fd)`：子进程 `preexec_fn` 中只做一次 `restrict_self` syscall
+  - `apply_ruleset(fd)`：子进程 `preexec_fn` 中先 `prctl(PR_SET_NO_NEW_PRIVS, 1)`，
+    再做一次 `landlock_restrict_self` syscall、关闭 fd
+- **关键坑（服务器实测踩到）**：`landlock_restrict_self` 要求调用线程处于
+  `no_new_privs` 状态，或具备 `CAP_SYS_ADMIN`。容器内 `appuser` 两者皆无，
+  直接调用返回 **EPERM**，在 Popen 里表现为 `SubprocessError: Exception occurred
+  in preexec_fn`。必须在 restrict_self 之前 `prctl(PR_SET_NO_NEW_PRIVS=38, 1)`
+  （x86_64 prctl syscall=157，aarch64=167）。no_new_privs 不可撤销且会继承给
+  exec 的脚本进程，正好防止 setuid 提权绕过 Landlock。
 - libc 模块级缓存，避免 fork 后重复加载动态库
 
 **安全模型（关键决策）**：
@@ -128,13 +135,22 @@ SCRATCH_SCRIPT_DIR=/app/backend/.script_scratch
   - `test_sandbox_blocks_delete_outside_scratch_and_allows_write_inside`：沙箱外文件删除被拒、scratch 内写成功
   - `test_sandbox_blocks_network_when_disabled`：禁网时 TCP connect 被拒
 
-结果（本机 macOS）：`6 passed, 2 skipped`；连同既有脚本回归共 `7 passed, 2 skipped`。**真实沙箱用例需在 Linux ABI≥4 的部署环境复跑**。
+结果（本机 macOS）：`5 passed, 2 skipped`。**真实沙箱用例需在 Linux ABI≥4 的部署环境复跑**。
+
+**服务器实测记录**：首次在容器（Ubuntu 6.8 / ABI 4）跑时，两个真实沙箱用例报
+`subprocess.SubprocessError: Exception occurred in preexec_fn`——即上文
+`no_new_privs` 缺失导致的 `landlock_restrict_self` EPERM。已补 `prctl` 修复，
+并把测试的 `preexec_fn` 异常包装成写入 stdout 的 `PREEXEC_FAIL ...`，下次失败
+可直接看到具体 OSError 而非笼统的 SubprocessError。
 
 服务器一键验证（容器内）：
 
 ```bash
 docker compose exec -u 1000:1001 mission python3 -m pytest backend/tests/test_landlock_guard.py -q   # 若在容器内路径为 /app/backend 则相应调整
 ```
+
+预期：全部通过（macOS 上跳过 2 个真实沙箱用例；Linux ABI4 上 7 个全跑）。
+若仍失败，断言消息会带 `stdout='PREEXEC_FAIL ...'`，据此定位 syscall 错误。
 
 ## 6. 防护边界与后续建议
 
