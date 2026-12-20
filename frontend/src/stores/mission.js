@@ -79,6 +79,15 @@ export const useMissionStore = defineStore('mission', {
     authBlocked(state) {
       return state.authRequired && !state.authUser
     },
+    // 预置工作流改名/删除仅管理员可用；从 Logto organization_roles 判定，
+    // 兼容服务端下发的 is_admin 标志与老会话未刷新字段的场景。
+    isAdmin(state) {
+      const user = state.authUser
+      if (!user) return false
+      if (user.is_admin === true) return true
+      const roles = Array.isArray(user.organization_roles) ? user.organization_roles : []
+      return roles.some((r) => (typeof r === 'string' ? r : r?.role_name) === 'admin')
+    },
   },
 
   actions: {

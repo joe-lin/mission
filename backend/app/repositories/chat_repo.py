@@ -114,6 +114,14 @@ async def latest_workflow(
 
     最新一行是 workflow_deleted 时返回 None（已删除）。用户自建工作流按 actor_ref 隔离。
     """
+    row = await latest_workflow_row(session, workflow_id, actor_ref)
+    return None if row is not None and row.action == "workflow_deleted" else row
+
+
+async def latest_workflow_row(
+    session: AsyncSession, workflow_id: str, actor_ref: str | None = None,
+) -> AuditLog | None:
+    """读取工作流最新原始行（含删除墓碑），不把墓碑过滤成 None。"""
     actor = _scope(actor_ref)
     stmt = (
         select(AuditLog)
@@ -126,8 +134,15 @@ async def latest_workflow(
         .order_by(AuditLog.id.desc())
         .limit(1)
     )
-    row = (await session.execute(_scoped_stmt(stmt, actor))).scalars().first()
-    return None if row is not None and row.action == "workflow_deleted" else row
+    return (await session.execute(_scoped_stmt(stmt, actor))).scalars().first()
+
+
+async def workflow_is_deleted(
+    session: AsyncSession, workflow_id: str, actor_ref: str | None = None,
+) -> bool:
+    """最新一行是否为删除墓碑（用于预置工作流列表补齐判断）。"""
+    row = await latest_workflow_row(session, workflow_id, actor_ref)
+    return row is not None and row.action == "workflow_deleted"
 
 
 async def list_workflow_versions(

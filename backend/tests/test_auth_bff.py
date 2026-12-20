@@ -58,6 +58,49 @@ async def test_callback_awaits_access_token(monkeypatch):
     assert resp.status_code == 302
 
 
+def test_client_requests_org_role_scopes(monkeypatch):
+    """LogtoConfig 必须申请组织 scope，否则 ID token 不含 organization_roles。"""
+    import sys
+    import types
+
+    captured = {}
+
+    class _FakeConfig:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+    class _FakeClient:
+        def __init__(self, config, storage=None):
+            self.config = config
+
+    fake_logto = types.ModuleType("logto")
+    fake_logto.LogtoClient = _FakeClient
+    fake_logto.LogtoConfig = _FakeConfig
+    monkeypatch.setitem(sys.modules, "logto", fake_logto)
+
+    auth_module._client("sid-test")
+
+    scopes = captured.get("scopes") or []
+    assert "urn:logto:scope:organizations" in scopes
+    assert "urn:logto:scope:organization_roles" in scopes
+
+
+def test_claims_to_user_extracts_admin_role():
+    class _AdminClaims(_Claims):
+        organization_roles = [
+            {"organization_id": "org1", "role_name": "user"},
+            {"organization_id": "org1", "role_name": "admin"},
+        ]
+
+    admin_user = auth_module._claims_to_user(_AdminClaims())
+    assert admin_user["is_admin"] is True
+    assert admin_user["roles"] == ["user", "admin"]
+
+    normal_user = auth_module._claims_to_user(_Claims())
+    assert normal_user["is_admin"] is False
+    assert normal_user["roles"] == []
+
+
 @pytest.mark.asyncio
 async def test_me_without_cookie_is_unauthenticated(monkeypatch):
     monkeypatch.setattr(auth_module, "AUTH_ENABLED", False)

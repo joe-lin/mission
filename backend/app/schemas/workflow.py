@@ -126,6 +126,7 @@ class WorkflowOut(BaseModel):
     version: int = 1
     definition: WorkflowDefinition
     updated_at: str = ""
+    is_builtin: bool = False
 
 
 class WorkflowRunIn(BaseModel):

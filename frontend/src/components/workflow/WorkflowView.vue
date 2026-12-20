@@ -60,15 +60,20 @@
                   <span class="wf-list-ver">v{{ wf.version || 1 }}</span>
                 </div>
                 <div class="wf-list-id" :title="`工作流 ID（创建后不可修改，运行实例按此绑定）：${wf.workflow_id}`">{{ wf.workflow_id }}</div>
-                <div class="wf-list-meta" :title="wf.updated_at || ''">{{ wf.updated_at ? `更新 ${formatUpdatedAt(wf.updated_at)}` : '预置工作流' }}</div>
+                <div class="wf-list-meta" :title="wf.updated_at || ''">{{ isBuiltin(wf) ? '预置工作流' : (wf.updated_at ? `更新 ${formatUpdatedAt(wf.updated_at)}` : '') }}</div>
                 <div class="wf-list-tools">
-                  <button type="button" title="重命名工作流" @click.stop="renameWorkflow(wf)">改名</button>
+                  <button
+                    type="button"
+                    :disabled="builtinLocked(wf)"
+                    :title="builtinLocked(wf) ? '预置工作流仅管理员可改名' : '重命名工作流'"
+                    @click.stop="renameWorkflow(wf)"
+                  >改名</button>
                   <button type="button" title="复制工作流 ID" @click.stop="copyWorkflowId(wf.workflow_id)">复制ID</button>
                   <button type="button" title="复制为新工作流" @click.stop="cloneSelected(wf)">复制</button>
                   <button
                     type="button" class="is-del"
-                    :disabled="isBuiltin(wf.workflow_id)"
-                    :title="isBuiltin(wf.workflow_id) ? '预置工作流不可删除' : '删除工作流'"
+                    :disabled="builtinLocked(wf)"
+                    :title="builtinLocked(wf) ? '预置工作流仅管理员可删除' : '删除工作流'"
                     @click.stop="askDeleteWorkflow(wf)"
                   >删除</button>
                   <button
@@ -372,8 +377,12 @@ import { markdownView } from '@/domain/flowArtifact.js'
 
 const store = useMissionStore()
 const DEFAULT = 'default-five-step'
-const BUILTIN_IDS = [DEFAULT, 'stock-investment', 'code-delivery', 'picture-book', 'wechat-article']
-const isBuiltin = (id) => BUILTIN_IDS.includes(id)
+const BUILTIN_IDS = [DEFAULT, 'default', 'stock-investment', 'code-delivery', 'picture-book', 'wechat-article']
+const isBuiltin = (wf) => Boolean(wf?.is_builtin) || BUILTIN_IDS.includes(
+  typeof wf === 'string' ? wf : wf?.workflow_id
+)
+// 预置工作流改名/删除仅管理员可用（Logto admin 组织角色）。
+const builtinLocked = (wf) => isBuiltin(wf) && !store.isAdmin
 const workflowId = ref(DEFAULT)
 const page = ref('manage')  // manage | instances
 const wfSearch = ref('')
@@ -563,7 +572,7 @@ async function runWorkflow(wf) {
   await start()
 }
 async function renameWorkflow(wf) {
-  if (!wf?.workflow_id) return
+  if (!wf?.workflow_id || builtinLocked(wf)) return
   const currentName = wf.name || wf.workflow_id
   const name = window.prompt('重命名工作流', currentName)
   if (!name || !name.trim() || name.trim() === currentName) return
@@ -584,7 +593,7 @@ async function copyWorkflowId(id) {
   }
 }
 function askDeleteWorkflow(wf) {
-  if (!wf?.workflow_id || isBuiltin(wf.workflow_id)) return
+  if (!wf?.workflow_id || builtinLocked(wf)) return
   deleteTarget.value = wf
 }
 function cancelDeleteWorkflow() {
@@ -596,7 +605,7 @@ async function confirmDeleteWorkflow() {
   await removeWorkflow(deleteTarget.value.workflow_id)
 }
 async function removeWorkflow(id) {
-  if (!id || isBuiltin(id)) return
+  if (!id || builtinLocked(id)) return
   deleting.value = true
   try {
     const ok = await store.deleteWorkflow(id)

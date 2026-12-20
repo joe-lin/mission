@@ -58,6 +58,14 @@ class _SessionStorage:
         self._flush()
 
 
+# 组织角色管控依赖 ID token 下发 organization_roles claim；Logto 要求登录时
+# 显式申请这两个 URN scope，否则 claim 不会出现（空角色 → admin 判定失效）。
+_ORG_SCOPES = [
+    "urn:logto:scope:organizations",
+    "urn:logto:scope:organization_roles",
+]
+
+
 def _client(sid: str):
     # 延迟导入：AUTH_ENABLED=false 的环境无需安装 logto SDK。
     from logto import LogtoClient, LogtoConfig
@@ -67,12 +75,31 @@ def _client(sid: str):
         appId=LOGTO_APP_ID,
         appSecret=LOGTO_APP_SECRET,
         resources=[LOGTO_RESOURCE_INDICATOR] if LOGTO_RESOURCE_INDICATOR else [],
+        scopes=_ORG_SCOPES,
     )
     return LogtoClient(config, storage=_SessionStorage(sid))
 
 
+def _role_names(claims: Any) -> list[str]:
+    """从 Logto organization_roles claim 提取角色名。
+
+    Logto 的组织角色 claim 形如 [{organization_id, role_name}]；不同 SDK
+    版本可能给出 dict 或带属性的对象，这里都兼容，只取 role_name。
+    """
+    names: list[str] = []
+    for item in (getattr(claims, "organization_roles", []) or []):
+        if isinstance(item, dict):
+            name = item.get("role_name") or ""
+        else:
+            name = getattr(item, "role_name", "") or ""
+        if name:
+            names.append(str(name))
+    return names
+
+
 def _claims_to_user(claims: Any, access_token: str | None = None) -> dict:
     sub = getattr(claims, "sub", "") or ""
+    role_names = _role_names(claims)
     return {
         "sub": sub,
         "actor_ref": f"user:{sub}" if sub else "",
@@ -82,6 +109,8 @@ def _claims_to_user(claims: Any, access_token: str | None = None) -> dict:
         "picture": getattr(claims, "picture", "") or "",
         "organizations": list(getattr(claims, "organizations", []) or []),
         "organization_roles": list(getattr(claims, "organization_roles", []) or []),
+        "roles": role_names,
+        "is_admin": "admin" in role_names,
         "has_api_token": bool(access_token),
     }
 

@@ -493,6 +493,71 @@ describe('工作流实例节点审批', () => {
     w.unmount()
   })
 
+  it('预置工作流禁用改名与删除，自定义工作流可用', async () => {
+    const store = useMissionStore()
+    vi.spyOn(store, 'loadWorkflows').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflow').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflowVersions').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflowRuns').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflowRun').mockResolvedValue()
+    vi.spyOn(store, 'loadCatalogs').mockResolvedValue()
+    vi.stubGlobal('EventSource', class { close() {} })
+    store.workflow = { definition: { version: 1, name: 'demo', nodes: [], edges: [] } }
+    store.workflowList = [
+      { workflow_id: 'default', name: '通用任务', is_builtin: true },
+      { workflow_id: 'wf-custom', name: '自定义', updated_at: '2026-12-19 10:00:00', is_builtin: false },
+    ]
+    store.workflowRuns = []
+
+    const w = mount(WorkflowView)
+    await flushPromises()
+
+    const items = w.findAll('.wf-list-item')
+    const byId = (id) => items.find((el) => el.find('.wf-list-id').text() === id)
+    const builtin = byId('default')
+    const custom = byId('wf-custom')
+    expect(builtin.find('.wf-list-meta').text()).toBe('预置工作流')
+    for (const btn of builtin.findAll('.wf-list-tools button')) {
+      const text = btn.text()
+      if (text === '改名' || text === '删除') expect(btn.attributes('disabled')).toBeDefined()
+      else expect(btn.attributes('disabled')).toBeUndefined()
+    }
+    const customButtons = custom.findAll('.wf-list-tools button')
+    expect(customButtons.find((b) => b.text() === '改名').attributes('disabled')).toBeUndefined()
+    expect(customButtons.find((b) => b.text() === '删除').attributes('disabled')).toBeUndefined()
+    w.unmount()
+  })
+
+  it('管理员登录后可改名与删除预置工作流', async () => {
+    const store = useMissionStore()
+    vi.spyOn(store, 'loadWorkflows').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflow').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflowVersions').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflowRuns').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflowRun').mockResolvedValue()
+    vi.spyOn(store, 'loadCatalogs').mockResolvedValue()
+    vi.stubGlobal('EventSource', class { close() {} })
+    store.authUser = {
+      is_admin: true,
+      organization_roles: [{ organization_id: 'org1', role_name: 'admin' }],
+    }
+    store.workflow = { definition: { version: 1, name: 'demo', nodes: [], edges: [] } }
+    store.workflowList = [
+      { workflow_id: 'default', name: '通用任务', is_builtin: true },
+    ]
+    store.workflowRuns = []
+
+    const w = mount(WorkflowView)
+    await flushPromises()
+
+    const builtin = w.find('.wf-list-item')
+    expect(builtin.find('.wf-list-meta').text()).toBe('预置工作流')
+    const buttons = builtin.findAll('.wf-list-tools button')
+    expect(buttons.find((b) => b.text() === '改名').attributes('disabled')).toBeUndefined()
+    expect(buttons.find((b) => b.text() === '删除').attributes('disabled')).toBeUndefined()
+    w.unmount()
+  })
+
   it('工作流列表收拢为按钮，展开后按更新时间倒序并分页', async () => {
     const store = useMissionStore()
     vi.spyOn(store, 'loadWorkflows').mockResolvedValue()

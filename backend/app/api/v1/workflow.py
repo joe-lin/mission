@@ -66,6 +66,32 @@ def _ctx(request: Request) -> tuple[str, str]:
     return server_actor_ref(request), request.headers.get("x-request-id", "")
 
 
+def _is_admin(request: Request) -> bool:
+    """判断当前用户是否为 Logto admin 角色。
+
+    优先读 request.state.user（get_current_user 注入）；兜底读会话快照，兼容
+    老快照未刷新 is_admin 字段的场景。AUTH_ENABLED=false 时无用户，返回 False。
+    """
+    user = getattr(request.state, "user", None)
+    if not isinstance(user, dict):
+        try:
+            from app.core.auth_session import session_from_request
+            user = (session_from_request(request) or {}).get("user")
+        except Exception:  # noqa: BLE001 - 会话不可用时保守视为非管理员
+            user = None
+    if not isinstance(user, dict):
+        return False
+    if user.get("is_admin") is True:
+        return True
+    # 兼容老会话：直接从 organization_roles claim 判定。
+    for item in (user.get("organization_roles") or []):
+        if isinstance(item, dict) and str(item.get("role_name") or "") == "admin":
+            return True
+        if isinstance(item, str) and item == "admin":
+            return True
+    return False
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
@@ -158,15 +184,18 @@ async def list_workflows(session: AsyncSession = Depends(get_session)):
         out.append(WorkflowOut(
             workflow_id=wid, name=definition.name, version=definition.version,
             definition=definition, updated_at=chat_repo.payload(row).get("at", ""),
+            is_builtin=wid in _BUILTIN,
         ).model_dump())
     # 预置工作流始终在列：已保存快照用快照，未保存用内置定义，排在最前。
+    # 已被管理员删除（墓碑）的预置项不再补回。
     for wid in reversed(list(_BUILTIN)):
-        if wid not in seen:
+        if wid not in seen and not await chat_repo.workflow_is_deleted(session, wid):
             row = await chat_repo.latest_workflow(session, wid)
             definition = _definition_from_row(row) or _builtin(wid)
             out.insert(0, WorkflowOut(
                 workflow_id=wid, name=definition.name, version=definition.version,
                 definition=definition, updated_at=chat_repo.payload(row).get("at", "") if row else "",
+                is_builtin=True,
             ).model_dump())
     return success(out)
 
@@ -210,6 +239,7 @@ async def get_workflow(
     return success(WorkflowOut(
         workflow_id=workflow_id, name=definition.name, version=definition.version,
         definition=definition, updated_at=updated_at,
+        is_builtin=workflow_id in _BUILTIN,
     ).model_dump())
 
 
@@ -237,6 +267,8 @@ async def rename_workflow(
     session: AsyncSession = Depends(get_session),
 ):
     """只改名称：沿用最新节点定义追加新版本，历史实例仍绑定原版本。"""
+    if workflow_id in _BUILTIN and not _is_admin(request):
+        raise ValidationError("预置工作流不可改名，仅管理员可操作（需重新登录刷新角色）")
     actor_ref, request_id = _ctx(request)
     name = body.name.strip()
     if not name:
@@ -258,13 +290,15 @@ async def delete_workflow(
     workflow_id: str, request: Request,
     session: AsyncSession = Depends(get_session),
 ):
-    """删除自定义工作流（append-only tombstone）；预置默认工作流不可删除。"""
-    if workflow_id in _BUILTIN:
-        raise ValidationError("预置工作流不可删除")
+    """删除自定义工作流（append-only tombstone）；预置工作流仅管理员可删。"""
+    if workflow_id in _BUILTIN and not _is_admin(request):
+        raise ValidationError("预置工作流不可删除，仅管理员可操作（需重新登录刷新角色）")
     actor_ref, request_id = _ctx(request)
-    row = await chat_repo.latest_workflow(session, workflow_id)
-    if row is None:
-        raise NotFoundError()
+    # 预置工作流默认无快照，允许直接写墓碑（admin 专属）；自定义项须存在。
+    if workflow_id not in _BUILTIN:
+        row = await chat_repo.latest_workflow(session, workflow_id)
+        if row is None:
+            raise NotFoundError()
     await chat_repo.insert_workflow_deleted(
         session, workflow_id, actor_ref=actor_ref, request_id=request_id
     )
