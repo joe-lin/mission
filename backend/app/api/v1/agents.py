@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from agent.runtime import tool_registry
 from app.core.actor_ref import server_actor_ref
-from app.core.errors import NotFoundError
+from app.core.errors import NotFoundError, ValidationError
 from app.core.responses import success
 from app.schemas.agent_catalog import (
     AgentChatIn, AgentChatOut, AgentConfigIn, CustomAgentIn, CustomTeamIn,
@@ -85,6 +85,9 @@ async def save_agent_config(
     request: Request,
     session: AsyncSession = Depends(get_session),
 ):
+    from app.core.roles import is_admin
+    if not is_admin(request):
+        raise ValidationError("智能体配置仅管理员可操作（需重新登录刷新角色）")
     actor_ref, request_id = _ctx(request)
     body.actor_ref, body.request_id = actor_ref, request_id
     out = await agent_catalog_service.save_agent_config(session, agent_id, body)

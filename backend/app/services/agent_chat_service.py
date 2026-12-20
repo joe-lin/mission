@@ -229,7 +229,9 @@ async def chat(
 ) -> AgentChatOut:
     _chain_started = time.perf_counter()
     _custom_skill_names: list[str] = []
-    memory_text = await get_memory_provider().recall_text(session, body.message)
+    memory_text = await get_memory_provider().recall_text(
+        session, body.message, actor_ref=actor_ref,
+    )
 
     persona, agent_name = "", ""
     if body.agent_id:

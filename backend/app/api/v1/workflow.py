@@ -67,29 +67,9 @@ def _ctx(request: Request) -> tuple[str, str]:
 
 
 def _is_admin(request: Request) -> bool:
-    """判断当前用户是否为 Logto admin 角色。
-
-    优先读 request.state.user（get_current_user 注入）；兜底读会话快照，兼容
-    老快照未刷新 is_admin 字段的场景。AUTH_ENABLED=false 时无用户，返回 False。
-    """
-    user = getattr(request.state, "user", None)
-    if not isinstance(user, dict):
-        try:
-            from app.core.auth_session import session_from_request
-            user = (session_from_request(request) or {}).get("user")
-        except Exception:  # noqa: BLE001 - 会话不可用时保守视为非管理员
-            user = None
-    if not isinstance(user, dict):
-        return False
-    if user.get("is_admin") is True:
-        return True
-    # 兼容老会话：直接从 organization_roles claim 判定。
-    for item in (user.get("organization_roles") or []):
-        if isinstance(item, dict) and str(item.get("role_name") or "") == "admin":
-            return True
-        if isinstance(item, str) and item == "admin":
-            return True
-    return False
+    """保留别名，判定逻辑见 app.core.roles.is_admin。"""
+    from app.core.roles import is_admin
+    return is_admin(request)
 
 
 def _now() -> str:
@@ -248,6 +228,8 @@ async def save_workflow(
     workflow_id: str, body: WorkflowSaveIn, request: Request,
     session: AsyncSession = Depends(get_session),
 ):
+    if workflow_id in _BUILTIN and not _is_admin(request):
+        raise ValidationError("预置工作流不可保存修改，仅管理员可操作（需重新登录刷新角色）")
     actor_ref, request_id = _ctx(request)
     definition = _normalize_script_meta(body.definition)
     definition.name = body.name or definition.name

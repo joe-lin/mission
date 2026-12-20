@@ -85,8 +85,16 @@ export const useMissionStore = defineStore('mission', {
       const user = state.authUser
       if (!user) return false
       if (user.is_admin === true) return true
+      if ((user.roles || []).includes('admin')) return true
+      // 兼容 Logto organization_roles 的两种格式：
+      // [{organization_id, role_name:'admin'}] 与 [{<org_id>:'admin'}]（本租户实际下发）。
       const roles = Array.isArray(user.organization_roles) ? user.organization_roles : []
-      return roles.some((r) => (typeof r === 'string' ? r : r?.role_name) === 'admin')
+      return roles.some((r) => {
+        if (typeof r === 'string') return r === 'admin'
+        if (!r || typeof r !== 'object') return false
+        if (r.role_name === 'admin') return true
+        return Object.values(r).some((v) => v === 'admin')
+      })
     },
   },
 
@@ -94,7 +102,13 @@ export const useMissionStore = defineStore('mission', {
     async loadAuthUser() {
       try {
         const me = await MissionRepository.authMe()
-        this.authUser = me?.authenticated ? me.user : null
+        const nextUser = me?.authenticated ? me.user : null
+        // 用户切换/登出时清空上一个用户的全局记忆，避免短暂残留。
+        if ((nextUser?.sub || '') !== (this.authUser?.sub || '')) {
+          this.globalMemory = { text: '', version: 0, updated_at: '', entries: [], index: '' }
+          this.globalMemoryError = null
+        }
+        this.authUser = nextUser
         this.authRequired = me?.auth_enabled !== false
         this.accountPasswordUrl = me?.account_password_url || ''
         this.forgotPasswordUrl = me?.forgot_password_url || ''

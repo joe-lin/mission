@@ -94,7 +94,7 @@
         <div class="wf-canvas-wrap">
           <WorkflowCanvas
             :definition="definition" run-mode="dry_run" :run-state="store.workflowRun"
-            :decision-busy="deciding"
+            :decision-busy="deciding" :readonly="canvasReadonly"
             @save="save" @decide="decideNode" @rerun-node="rerunNodeAt"
           />
         </div>
@@ -381,8 +381,9 @@ const BUILTIN_IDS = [DEFAULT, 'default', 'stock-investment', 'code-delivery', 'p
 const isBuiltin = (wf) => Boolean(wf?.is_builtin) || BUILTIN_IDS.includes(
   typeof wf === 'string' ? wf : wf?.workflow_id
 )
-// 预置工作流改名/删除仅管理员可用（Logto admin 组织角色）。
+// 预置工作流改名/删除/编辑保存仅管理员可用（Logto admin 组织角色）。
 const builtinLocked = (wf) => isBuiltin(wf) && !store.isAdmin
+const canvasReadonly = computed(() => builtinLocked(workflowId.value))
 const workflowId = ref(DEFAULT)
 const page = ref('manage')  // manage | instances
 const wfSearch = ref('')
@@ -726,6 +727,10 @@ async function refreshRun() {
   }
 }
 async function save(def) {
+  if (canvasReadonly.value) {
+    store.showToast('预置工作流仅管理员可保存修改')
+    return
+  }
   const out = await store.saveWorkflow(workflowId.value, def.name || '工作流', def)
   if (out) {
     // 用服务端返回的最新快照覆盖本地：version 变化触发画布 watch，dirty 清零、按钮回到禁用态，

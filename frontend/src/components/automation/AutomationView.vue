@@ -1,5 +1,11 @@
 <template>
-  <section class="automation-view" role="region" aria-label="自动化">
+  <section v-if="store.authBlocked" class="automation-view auth-required" role="region" aria-label="自动化">
+    <div class="auth-required-box">
+      <h2 class="auto-title">需要登录</h2>
+      <p class="auto-sub">自动化模块登录后可用，请先登录。</p>
+    </div>
+  </section>
+  <section v-else class="automation-view" role="region" aria-label="自动化">
     <header class="auto-head">
       <div>
         <h2 class="auto-title">自动化</h2>
@@ -155,6 +161,7 @@ function defaultDueAt() {
 }
 
 function onCreate(tpl) {
+  if (store.authBlocked) return
   selected.value = tpl
   form.kind = tpl.kind
   form.dueAt = defaultDueAt()
@@ -164,7 +171,7 @@ function onCreate(tpl) {
 }
 
 async function submit() {
-  if (!selected.value || !form.dueAt) return
+  if (store.authBlocked || !selected.value || !form.dueAt) return
   submitting.value = true
   try {
     const body = {
@@ -183,6 +190,7 @@ async function submit() {
 }
 
 async function onCancel(t) {
+  if (store.authBlocked) return
   await store.removeTimer(t.timer_id)
 }
 
@@ -204,6 +212,9 @@ function formatDue(value) {
 
 <style scoped>
 .automation-view { padding: var(--s5); max-width: 1180px; margin: 0 auto; }
+.automation-view.auth-required { display: flex; align-items: center; justify-content: center; min-height: 320px; }
+.auth-required-box { text-align: center; padding: var(--s6); color: var(--muted); }
+.auth-required-box .auto-title { margin-bottom: 8px; }
 .auto-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s4); margin-bottom: var(--s4); }
 .auto-title { font-size: 20px; font-weight: 650; color: var(--ink); margin: 0 0 4px; }
 .auto-sub { font-size: 13px; color: var(--muted); margin: 0; }

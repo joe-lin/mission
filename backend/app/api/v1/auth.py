@@ -81,20 +81,9 @@ def _client(sid: str):
 
 
 def _role_names(claims: Any) -> list[str]:
-    """从 Logto organization_roles claim 提取角色名。
-
-    Logto 的组织角色 claim 形如 [{organization_id, role_name}]；不同 SDK
-    版本可能给出 dict 或带属性的对象，这里都兼容，只取 role_name。
-    """
-    names: list[str] = []
-    for item in (getattr(claims, "organization_roles", []) or []):
-        if isinstance(item, dict):
-            name = item.get("role_name") or ""
-        else:
-            name = getattr(item, "role_name", "") or ""
-        if name:
-            names.append(str(name))
-    return names
+    """从 Logto organization_roles claim 提取角色名（格式兼容见 core.roles）。"""
+    from app.core.roles import extract_role_names
+    return extract_role_names(getattr(claims, "organization_roles", []) or [])
 
 
 def _claims_to_user(claims: Any, access_token: str | None = None) -> dict:

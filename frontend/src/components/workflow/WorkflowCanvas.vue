@@ -12,8 +12,12 @@
       <button type="button" title="撤销" :disabled="!undoStack.length" @click="undo">↶</button>
       <button type="button" title="重做" :disabled="!redoStack.length" @click="redo">↷</button>
       <span class="wf-sep" />
-      <button type="button" title="添加节点" @click="addNode">＋节点</button>
-      <button type="button" title="保存" :disabled="!dirty" @click="$emit('save', definition)">保存</button>
+      <button type="button" title="添加节点" :disabled="readonly" @click="addNode">＋节点</button>
+      <button
+        type="button" title="保存"
+        :disabled="readonly || !dirty"
+        @click="$emit('save', definition)"
+      >保存</button>
     </div>
 
     <div v-if="runState" class="wf-run-strip" role="status">
@@ -233,7 +237,9 @@ const props = defineProps({
   definition: { type: Object, required: true },
   runState: { type: Object, default: null },
   runMode: { type: String, default: 'dry_run' },
-  decisionBusy: { type: Boolean, default: false }
+  decisionBusy: { type: Boolean, default: false },
+  // 预置工作流对普通用户只读：禁止编辑与保存，运行/审批不受影响。
+  readonly: { type: Boolean, default: false }
 })
 const emit = defineEmits(['save', 'change', 'decide', 'rerunNode'])
 const store = useMissionStore()
@@ -379,6 +385,7 @@ function selectEdge(id) {
   propsExpanded.value = false
 }
 function commit() {
+  if (props.readonly) return
   const current = JSON.stringify(props.definition)
   if (current !== lastSnapshot) {
     undoStack.value.push(lastSnapshot)
@@ -583,15 +590,18 @@ function toCanvas(e) {
   return { x: (e.clientX - rect.left - tx.value) / scale.value, y: (e.clientY - rect.top - ty.value) / scale.value }
 }
 function onNodeDown(e, node) {
+  if (props.readonly) return
   const pos = toCanvas(e)
   drag.value = { id: node.id, dx: pos.x - node.position.x, dy: pos.y - node.position.y, moved: false }
   stage.value?.setPointerCapture?.(e.pointerId)
 }
 function onPortDown(e, nodeId) {
+  if (props.readonly) return
   linking.value = { target: nodeId }
   stage.value?.setPointerCapture?.(e.pointerId)
 }
 function onPortOutDown(e, nodeId) {
+  if (props.readonly) return
   linking.value = { source: nodeId }
   stage.value?.setPointerCapture?.(e.pointerId)
 }
@@ -680,7 +690,7 @@ function onKeydown(e) {
   const key = e.key.toLowerCase()
   if (mod && key === 's') {
     e.preventDefault()
-    if (dirty.value) emit('save', props.definition)
+    if (dirty.value && !props.readonly) emit('save', props.definition)
     return
   }
   const active = document.activeElement

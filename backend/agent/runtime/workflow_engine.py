@@ -685,7 +685,10 @@ async def _real_agent_handler(inputs: dict, meta: dict) -> tuple[str, str]:
     prompt_parts.append(f"【工作流上下文】\n{context}" if context else "")
     try:
         from app.services.memory_service import recall_text
-        memory_block = await recall_text(session, f"{user_input}\n{meta.get('prompt') or ''}")
+        memory_block = await recall_text(
+            session, f"{user_input}\n{meta.get('prompt') or ''}",
+            actor_ref=str(ctx.get("actor_ref") or ""),
+        )
         if memory_block:
             prompt_parts.append(f"【长期记忆】\n{memory_block}")
     except Exception:  # noqa: BLE001

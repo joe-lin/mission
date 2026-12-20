@@ -61,8 +61,9 @@ async def put_dreaming_config(
 
 
 @router.get("")
-async def get_memory(session: AsyncSession = Depends(get_session)):
-    out = await get_memory_provider().get_memory(session)
+async def get_memory(request: Request, session: AsyncSession = Depends(get_session)):
+    actor_ref, _request_id = _ctx(request)
+    out = await get_memory_provider().get_memory(session, actor_ref=actor_ref)
     return success(_dump(out))
 
 

@@ -9,6 +9,7 @@ describe('AgentDiscover 配置弹窗工具勾选', () => {
 
   function mountWith(loadAgentConfig) {
     const store = useMissionStore()
+    store.authUser = { is_admin: true }
     store.loadAgentAdapters = vi.fn(async () => {})
     store.loadAgentConfig = vi.fn(loadAgentConfig)
     store.updateAgentConfig = vi.fn(async (id, config) => config)

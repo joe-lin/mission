@@ -21,6 +21,25 @@ describe('事件工作台 store', () => {
     expect(store.authBlocked).toBe(false)
   })
 
+  it('isAdmin 兼容 Logto 两种 organization_roles 格式', () => {
+    const store = useMissionStore()
+    store.authUser = {
+      is_admin: false,
+      organization_roles: [{ g2c13pq3uof: 'admin' }],
+    }
+    expect(store.isAdmin).toBe(true)
+    store.authUser = {
+      organization_roles: [{ organization_id: 'org1', role_name: 'admin' }],
+    }
+    expect(store.isAdmin).toBe(true)
+    store.authUser = {
+      organization_roles: [{ organization_id: 'org1', role_name: 'user' }],
+    }
+    expect(store.isAdmin).toBe(false)
+    store.authUser = { is_admin: true }
+    expect(store.isAdmin).toBe(true)
+  })
+
   it('loadChatHistory 超时不写 chatError', async () => {
     vi.spyOn(MissionRepository, 'getAgentChatHistory').mockRejectedValue(
       new Error('请求超时（30s）：/agents/chat/history'),

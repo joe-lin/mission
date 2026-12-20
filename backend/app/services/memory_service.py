@@ -43,8 +43,11 @@ def _entries_from_payload(data: dict) -> list[MemoryEntry]:
     return out
 
 
-async def get_memory(session: AsyncSession) -> GlobalMemoryOut:
-    row = await chat_repo.latest_global_memory(session)
+async def get_memory(
+    session: AsyncSession, actor_ref: str | None = None,
+) -> GlobalMemoryOut:
+    """读取当前用户的全局记忆（严格按 actor_ref 隔离，互不共享）。"""
+    row = await chat_repo.latest_global_memory(session, actor_ref, strict=True)
     if row is None:
         return GlobalMemoryOut()
     data = chat_repo.payload(row)
@@ -67,7 +70,7 @@ async def save_memory(
     request_id: str = "",
 ) -> GlobalMemoryOut:
     """追加一条新快照（后行覆盖前行），不改历史。"""
-    current = await get_memory(session)
+    current = await get_memory(session, actor_ref)
     next_version = current.version + 1
     plain_entries = [
         e.model_dump() if isinstance(e, MemoryEntry) else dict(e)
@@ -79,7 +82,7 @@ async def save_memory(
         index=index, actor_ref=actor_ref, request_id=request_id,
     )
     await session.commit()
-    return await get_memory(session)
+    return await get_memory(session, actor_ref)
 
 
 async def upsert_entry(
@@ -90,7 +93,7 @@ async def upsert_entry(
     request_id: str = "",
 ) -> GlobalMemoryOut:
     """单条增量写入：合并到最新快照后追加新行；同 id 覆盖。"""
-    current = await get_memory(session)
+    current = await get_memory(session, actor_ref)
     merged = {e.id: e for e in current.entries}
     merged[entry.id] = entry
     entries = list(merged.values())
@@ -105,11 +108,12 @@ async def recall_text(
     session: AsyncSession,
     query: str = "",
     *,
+    actor_ref: str | None = None,
     max_chars: int = MAX_MEMORY_CHARS,
 ) -> str:
-    """按 query 相关性召回分层记忆；异常降级为空串，不阻断主链路。"""
+    """按 query 相关性召回当前用户的分层记忆；异常降级为空串，不阻断主链路。"""
     try:
-        row = await chat_repo.latest_global_memory(session)
+        row = await chat_repo.latest_global_memory(session, actor_ref, strict=True)
     except Exception:  # noqa: BLE001 - 记忆是增强项
         return ""
     if row is None:

@@ -9,6 +9,23 @@ describe('AgentDiscover 运行后端展示名', () => {
     setActivePinia(createPinia())
   })
 
+  it('普通用户的智能体配置按钮禁用且点击无效', async () => {
+    const store = useMissionStore()
+    store.authUser = { is_admin: false, organization_roles: [{ role_name: 'user' }] }
+    store.loadAgentAdapters = vi.fn(async () => {})
+    store.agentCatalog = {
+      agents: [{ id: 'a1', name: '测试智能体', builtin: true, tags: [], prompt: '', tools: [], skills: [] }],
+      teams: [],
+    }
+    const w = mount(AgentDiscover, { props: { mode: 'agents' } })
+    await w.vm.$nextTick()
+
+    const cfg = w.find('.card-config')
+    expect(cfg.attributes('disabled')).toBeDefined()
+    expect(cfg.attributes('title')).toContain('仅管理员')
+    w.unmount()
+  })
+
   it('分类栏只有一个「全部」按钮（catalog 未加载时也不重复）', () => {
     const store = useMissionStore()
     store.loadAgentAdapters = vi.fn(async () => {})
@@ -22,6 +39,7 @@ describe('AgentDiscover 运行后端展示名', () => {
 
   async function mountWithAdapters(bindings = { a1: 'codebuddy' }) {
     const store = useMissionStore()
+    store.authUser = { is_admin: true }
     store.loadAgentAdapters = vi.fn(async () => {})
     store.loadAgentConfig = vi.fn(async () => null)
     store.agentCatalog = {

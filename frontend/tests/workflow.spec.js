@@ -30,6 +30,37 @@ describe('工作流画布', () => {
     w.unmount()
   })
 
+  it('只读模式下保存按钮禁用且编辑不触发保存', async () => {
+    const store = useMissionStore()
+    vi.spyOn(store, 'loadCatalogs').mockResolvedValue()
+    const definition = {
+      version: 1, name: 'demo',
+      nodes: [{ id: 'n1', name: '开始', kind: 'echo', position: { x: 0, y: 0 }, depends_on: [], retry: 0, meta: {} }],
+      edges: [],
+    }
+    const w = mount(WorkflowCanvas, {
+      props: { definition, readonly: true },
+    })
+    await flushPromises()
+
+    const saveBtn = w.findAll('.wf-toolbar button').find((b) => b.text() === '保存')
+    expect(saveBtn.attributes('disabled')).toBeDefined()
+
+    // 选中节点后修改其名称，readonly 下 commit 被拦截，保存按钮仍禁用。
+    await w.find('.wf-node').trigger('pointerdown')
+    await w.setProps({
+      definition: {
+        ...definition,
+        nodes: [{ ...definition.nodes[0], name: '被改名' }],
+      },
+    })
+    await flushPromises()
+    const saveBtnAfter = w.findAll('.wf-toolbar button').find((b) => b.text() === '保存')
+    expect(saveBtnAfter.attributes('disabled')).toBeDefined()
+    expect(w.emitted('save')).toBeUndefined()
+    w.unmount()
+  })
+
   it('节点内运行参数字段可在配置面板编辑', async () => {
     const store = useMissionStore()
     vi.spyOn(store, 'loadCatalogs').mockResolvedValue()
@@ -477,10 +508,12 @@ describe('工作流实例节点审批', () => {
     const saved = { name: 'demo', version: 2, definition: { version: 2, name: 'demo', nodes: [], edges: [] } }
     vi.spyOn(store, 'saveWorkflow').mockResolvedValue(saved)
     store.workflow = { definition: { version: 1, name: 'demo', nodes: [], edges: [] } }
-    store.workflowList = [{ workflow_id: 'default-five-step', name: '默认' }]
+    store.workflowList = [{ workflow_id: 'wf-custom', name: '自定义' }]
     store.workflowRuns = []
 
     const w = mount(WorkflowView)
+    await flushPromises()
+    await w.find('.wf-list-item').trigger('click')
     await flushPromises()
     const canvas = w.findComponent(WorkflowCanvas)
     canvas.vm.$emit('save', { version: 1, name: 'demo', nodes: [], edges: [] })

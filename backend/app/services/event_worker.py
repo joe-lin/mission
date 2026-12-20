@@ -578,7 +578,7 @@ async def memory_dreaming_handler(
     from app.services import memory_dreaming, memory_service
 
     data = data or {}
-    current = await memory_service.get_memory(session)
+    current = await memory_service.get_memory(session, actor_ref)
     out = memory_dreaming.dream(
         [e.model_dump() for e in current.entries],
         now=None,

@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from agent.adapters import registry
 from app.core.actor_ref import server_actor_ref
-from app.core.errors import NotFoundError
+from app.core.errors import NotFoundError, ValidationError
 from app.core.responses import success
 from app.schemas.agent_adapters import (
     AgentAdapterIn, BindingIn, PreviewIn,
@@ -25,6 +25,13 @@ def _ctx(request: Request) -> tuple[str, str]:
     return server_actor_ref(request), request.headers.get("x-request-id", "")
 
 
+def _require_admin(request: Request) -> None:
+    """智能体配置（含运行后端绑定）仅管理员可操作。"""
+    from app.core.roles import is_admin
+    if not is_admin(request):
+        raise ValidationError("智能体运行后端配置仅管理员可操作（需重新登录刷新角色）")
+
+
 @router.get("")
 async def list_adapters(session: AsyncSession = Depends(get_session)):
     return success(await agent_adapter_service.list_view(session))
@@ -36,6 +43,7 @@ async def save_adapter(
     request: Request,
     session: AsyncSession = Depends(get_session),
 ):
+    _require_admin(request)
     actor_ref, request_id = _ctx(request)
     body.actor_ref, body.request_id = actor_ref, request_id
     return success(await agent_adapter_service.save_adapter(
@@ -50,6 +58,7 @@ async def update_adapter(
     request: Request,
     session: AsyncSession = Depends(get_session),
 ):
+    _require_admin(request)
     actor_ref, request_id = _ctx(request)
     body.name = name
     body.actor_ref, body.request_id = actor_ref, request_id
@@ -64,6 +73,7 @@ async def delete_adapter(
     request: Request,
     session: AsyncSession = Depends(get_session),
 ):
+    _require_admin(request)
     actor_ref, request_id = _ctx(request)
     deleted = await agent_adapter_service.delete_adapter(
         session, name, actor_ref=actor_ref, request_id=request_id,
@@ -86,6 +96,7 @@ async def bind_agent(
     request: Request,
     session: AsyncSession = Depends(get_session),
 ):
+    _require_admin(request)
     actor_ref, request_id = _ctx(request)
     bindings = await agent_adapter_service.bind(
         session, agent_id, body.adapter_id,

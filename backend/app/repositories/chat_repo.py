@@ -56,9 +56,13 @@ def _owned(row: AuditLog, actor_ref: str) -> bool:
 
 
 async def latest_global_memory(
-    session: AsyncSession, actor_ref: str | None = None,
+    session: AsyncSession, actor_ref: str | None = None, *, strict: bool = False,
 ) -> AuditLog | None:
-    """读取最新一条记忆配置（按用户隔离；空 actor_ref 为全局旧数据）。"""
+    """读取最新一条记忆配置。
+
+    strict=True 时只查本人 actor_ref 的行（每个用户独立全局记忆）；
+    strict=False 保留旧行为（本人 + 空 actor_ref 历史全局行），供兼容调用。
+    """
     actor = _scope(actor_ref)
     stmt = (
         select(AuditLog)
@@ -70,6 +74,9 @@ async def latest_global_memory(
         .order_by(AuditLog.id.desc())
         .limit(1)
     )
+    if strict:
+        stmt = stmt.where(AuditLog.actor_ref == actor)
+        return (await session.execute(stmt)).scalars().first()
     return (await session.execute(_scoped_stmt(stmt, actor))).scalars().first()
 
 

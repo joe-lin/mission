@@ -53,6 +53,39 @@ async def test_admin_can_delete_builtin_workflow(app_client, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_save_builtin_workflow_rejected_for_non_admin(app_client):
+    definition = {
+        "version": 1, "name": "被改的面目全非",
+        "nodes": [{"id": "x", "name": "x", "kind": "echo", "position": {"x": 0, "y": 0},
+                   "depends_on": [], "retry": 0, "meta": {"output": "x"}}],
+        "edges": [],
+    }
+    r = await app_client.put(
+        f"/api/v1/workflows/{DEFAULT_ID}", json={"name": "被改", "definition": definition}
+    )
+    assert r.status_code != 200
+    assert "预置工作流不可保存修改" in r.text
+
+
+@pytest.mark.asyncio
+async def test_admin_can_save_builtin_workflow(app_client, monkeypatch):
+    from app.workflows import default_workflow
+    monkeypatch.setattr(workflow_api, "_is_admin", lambda _request: True)
+    definition = default_workflow().model_dump(mode="json")
+    definition["name"] = "管理员编辑"
+    r = await app_client.put(
+        f"/api/v1/workflows/{DEFAULT_ID}", json={"name": "管理员编辑", "definition": definition}
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["data"]["name"] == "管理员编辑"
+    # 恢复默认名称，避免污染后续用例。
+    definition["name"] = default_workflow().name
+    await app_client.put(
+        f"/api/v1/workflows/{DEFAULT_ID}", json={"name": definition["name"], "definition": definition}
+    )
+
+
+@pytest.mark.asyncio
 async def test_rename_custom_workflow_allowed(app_client):
     r = await app_client.put("/api/v1/workflows/wf-custom", json={
         "name": "自定义",

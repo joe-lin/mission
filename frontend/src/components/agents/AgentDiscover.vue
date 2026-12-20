@@ -100,7 +100,12 @@
               <AppButton variant="primary" size="sm" @click="onPrimary(item)">
                 {{ isTeams ? '创建' : '聊天' }}
               </AppButton>
-              <button v-if="!isTeams" type="button" class="card-config" title="配置提示词、工具、技能" @click="openConfig(item)">配置</button>
+              <button
+                v-if="!isTeams" type="button" class="card-config"
+                :disabled="!store.isAdmin"
+                :title="store.isAdmin ? '配置提示词、工具、技能' : '智能体配置仅管理员可操作'"
+                @click="openConfig(item)"
+              >配置</button>
               <button v-if="!item.builtin" type="button" class="card-del" title="删除" @click="onDelete(item)">删除</button>
             </div>
           </article>
@@ -396,6 +401,10 @@ async function submitCreate() {
   else formError.value = '创建失败，请稍后重试'
 }
 async function openConfig(item) {
+  if (!store.isAdmin) {
+    store.showToast('智能体配置仅管理员可操作')
+    return
+  }
   configAgent.value = item
   configForm.prompt = item.prompt || ''
   configForm.tools = [...(item.tools || [])]
