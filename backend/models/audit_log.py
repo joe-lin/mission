@@ -18,6 +18,9 @@ class AuditLog(Base):
         Index("ix_audit_log_event_occurred", "event_id", "occurred_at"),
         # 聊天历史读回：按 action + target_type + target_id 过滤、id 倒序取最近 N 条
         Index("ix_audit_log_chat_history", "action", "target_type", "target_id", "id"),
+        # 链路复盘 / 案例库：按 action + target_type 过滤、id 倒序；id 紧随前导列，
+        # 避免 ORDER BY id DESC 触发临时排序（案例分析页加载慢的根因）。
+        Index("ix_audit_log_action_type_id", "action", "target_type", "id"),
         CheckConstraint("version >= 1", name="ck_audit_log_version"),
     )
 

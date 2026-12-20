@@ -346,4 +346,35 @@ describe('鉴权态下的启动加载', () => {
     await store.loadTimers()
     expect(store.timers).toEqual([])
   })
+
+  it('fetchTraceChains 去重：已有数据不重复请求，force 才强制刷新', async () => {
+    const store = useMissionStore()
+    const spy = vi.spyOn(MissionRepository, 'listTraceChains')
+      .mockResolvedValue({ items: [{ trace_id: 'tc-1', payload: {} }] })
+
+    await store.fetchTraceChains()
+    expect(spy).toHaveBeenCalledTimes(1)
+    expect(store.traceChains).toHaveLength(1)
+
+    // 再次切换进入案例分析：已有数据，不重复请求。
+    await store.fetchTraceChains()
+    expect(spy).toHaveBeenCalledTimes(1)
+
+    // 用户主动刷新：force=true 强制重新拉取。
+    await store.fetchTraceChains(true)
+    expect(spy).toHaveBeenCalledTimes(2)
+  })
+
+  it('fetchTraceChains 加载中不重复发起请求', async () => {
+    const store = useMissionStore()
+    let resolve
+    const spy = vi.spyOn(MissionRepository, 'listTraceChains')
+      .mockImplementation(() => new Promise(r => { resolve = r }))
+
+    const p1 = store.fetchTraceChains()
+    const p2 = store.fetchTraceChains() // 第一次仍在飞
+    expect(spy).toHaveBeenCalledTimes(1)
+    resolve({ items: [] })
+    await Promise.all([p1, p2])
+  })
 })

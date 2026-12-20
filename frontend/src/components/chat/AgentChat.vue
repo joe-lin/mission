@@ -298,8 +298,8 @@ defineProps({
 const store = useMissionStore()
 const chatTab = ref('dialogue')
 function switchToCases() {
+  // 加载由 CaseAnalysisView.onMounted 统一负责，避免重复请求同一批链路。
   chatTab.value = 'cases'
-  store.fetchTraceChains()
 }
 const draft = ref('')
 const msgScrollRef = ref(null)

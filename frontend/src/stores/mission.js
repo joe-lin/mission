@@ -326,7 +326,10 @@ export const useMissionStore = defineStore('mission', {
         return id
       } catch (e) { return '' }
     },
-    async fetchTraceChains() {
+    async fetchTraceChains(force = false) {
+      // 去重：切 tab 会重新挂载组件，onMounted 与 switchToCases 曾各自请求一次；
+      // 已有数据或正在加载时不重复拉取，刷新/标记后由调用方传 force=true 强制更新。
+      if (!force && (this.traceChainLoading || this.traceChains.length)) return
       this.traceChainLoading = true; this.traceChainError = null
       try {
         const out = await MissionRepository.listTraceChains({ client_id: this.traceClientId(), limit: 100 })
@@ -367,7 +370,7 @@ export const useMissionStore = defineStore('mission', {
         message: meta.message || '', intent_name: meta.intent_name || '',
         skill_names: meta.skill_names || [],
       })
-      await Promise.all([this.fetchTraceChains(), this.fetchTraceCases()])
+      await Promise.all([this.fetchTraceChains(true), this.fetchTraceCases()])
       if (this.traceChain) await this.fetchTraceChain(traceId)
       return out
     },

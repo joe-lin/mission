@@ -88,7 +88,7 @@ const filters = [
 
 onMounted(() => { store.fetchTraceChains() })
 
-function refresh() { store.fetchTraceChains() }
+function refresh() { store.fetchTraceChains(true) }
 
 function chainPayload(c) { return c?.payload || {} }
 function chainMessage(c) { return chainPayload(c).message || '（无需求摘要）' }
