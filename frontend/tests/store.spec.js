@@ -321,4 +321,29 @@ describe('鉴权态下的启动加载', () => {
     expect(events).not.toHaveBeenCalled()
     expect(connectors).not.toHaveBeenCalled()
   })
+
+  it('loadTimers 解包 {timers:[...]} 包装，保证是数组', async () => {
+    const store = useMissionStore()
+    vi.spyOn(MissionRepository, 'listTimers').mockResolvedValue({
+      timers: [{ timer_id: 't1', kind: 'schedule' }],
+    })
+
+    await store.loadTimers()
+
+    expect(Array.isArray(store.timers)).toBe(true)
+    expect(store.timers).toHaveLength(1)
+    expect(store.timers[0].timer_id).toBe('t1')
+  })
+
+  it('loadTimers 兼容裸数组与空响应', async () => {
+    const store = useMissionStore()
+    const spy = vi.spyOn(MissionRepository, 'listTimers')
+    spy.mockResolvedValueOnce([{ timer_id: 't2' }])
+    await store.loadTimers()
+    expect(store.timers[0].timer_id).toBe('t2')
+
+    spy.mockResolvedValueOnce({})
+    await store.loadTimers()
+    expect(store.timers).toEqual([])
+  })
 })

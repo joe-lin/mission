@@ -944,7 +944,12 @@ export const useMissionStore = defineStore('mission', {
     // ===== 定时器 =====
     async loadTimers() {
       this.timersLoading = true
-      try { this.timers = await MissionRepository.listTimers() }
+      try {
+        const out = await MissionRepository.listTimers()
+        // /timers 返回 {timers:[...]}；兼容直接给数组的形态，避免把包装对象
+        // 当成列表赋值（否则 length 为 undefined、v-for 渲染不出任何自动化）。
+        this.timers = Array.isArray(out) ? out : (Array.isArray(out?.timers) ? out.timers : [])
+      }
       catch (e) { this.timersError = e.message }
       finally { this.timersLoading = false }
     },
