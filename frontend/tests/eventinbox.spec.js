@@ -57,6 +57,24 @@ describe('事件收件箱（event-driven）', () => {
     w.unmount()
   })
 
+  it('详情正文里内嵌的 UTC ISO 时间统一显示为本地时间格式', async () => {
+    const store = useMissionStore()
+    store.events = [item('evt-time', 'done')]
+    vi.spyOn(store, 'fetchEvents').mockResolvedValue()
+    store.timeline = [{
+      seq: 1, action: 'notify', actor_type: 'system', status: 'succeeded',
+      at: '2026-12-19 14:32:08',
+      detail: { text: '定时器触发 2026-12-19T14:32:00.000Z 事件处理完成' },
+    }]
+    vi.spyOn(store, 'fetchTimeline').mockResolvedValue()
+    const w = mount(EventInboxView)
+    await w.find('.inbox-row').trigger('click')
+    const detailText = w.find('.step-detail').text()
+    expect(detailText).not.toContain('T14:32:00.000Z')
+    expect(detailText).toMatch(/\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/)
+    w.unmount()
+  })
+
   it('状态筛选切换重置页码并重新加载', async () => {
     const store = useMissionStore()
     store.events = [item('evt-3', 'pending')]
@@ -176,5 +194,61 @@ describe('事件收件箱（event-driven）', () => {
     expect(w.text()).toContain('evt-5')
     expect(w.text()).toContain('failed')
     w.unmount()
+  })
+
+  it('刷新模式可切换：手动默认无间隔选项，自动模式暴露间隔并持久化', async () => {
+    const store = useMissionStore()
+    vi.spyOn(store, 'fetchEvents').mockResolvedValue()
+    localStorage.removeItem('mission_event_inbox_refresh_mode')
+    localStorage.removeItem('mission_event_inbox_refresh_interval')
+    const w = mount(EventInboxView)
+
+    const modeBtns = w.findAll('.refresh-mode button')
+    expect(modeBtns.length).toBe(2)
+    expect(modeBtns[0].text()).toContain('手动')
+    expect(modeBtns[1].text()).toContain('自动')
+    expect(w.find('.refresh-interval').exists()).toBe(false) // 手动模式不显示间隔
+
+    await modeBtns[1].trigger('click') // 切到自动
+    expect(w.find('.refresh-interval').exists()).toBe(true)
+    expect(localStorage.getItem('mission_event_inbox_refresh_mode')).toBe('auto')
+
+    const select = w.find('.refresh-interval select')
+    await select.setValue('30')
+    expect(localStorage.getItem('mission_event_inbox_refresh_interval')).toBe('30')
+
+    await modeBtns[0].trigger('click') // 切回手动
+    expect(w.find('.refresh-interval').exists()).toBe(false)
+    expect(localStorage.getItem('mission_event_inbox_refresh_mode')).toBe('manual')
+    w.unmount()
+  })
+
+  it('自动模式下按间隔定时刷新，手动模式下不定时刷新', async () => {
+    vi.useFakeTimers()
+    try {
+      const store = useMissionStore()
+      const fetchSpy = vi.spyOn(store, 'fetchEvents').mockResolvedValue()
+      localStorage.setItem('mission_event_inbox_refresh_mode', 'auto')
+      localStorage.setItem('mission_event_inbox_refresh_interval', '5')
+      const w = mount(EventInboxView)
+      await flushPromises()
+      fetchSpy.mockClear()
+
+      vi.advanceTimersByTime(5000)
+      await flushPromises()
+      expect(fetchSpy).toHaveBeenCalledTimes(1)
+
+      vi.advanceTimersByTime(5000)
+      await flushPromises()
+      expect(fetchSpy).toHaveBeenCalledTimes(2)
+
+      w.unmount()
+      fetchSpy.mockClear()
+      vi.advanceTimersByTime(5000)
+      await flushPromises()
+      expect(fetchSpy).not.toHaveBeenCalled() // 卸载后定时器已清理
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

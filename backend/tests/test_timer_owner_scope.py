@@ -24,6 +24,13 @@ async def db_session(migrated_engine):
         yield s
 
 
+def test_due_at_format_normalization_is_idempotent():
+    """标准格式与历史 ISO 串都归一到统一的 UTC 时间戳。"""
+    assert timer_service._fmt("2026-12-19 14:32:00") == "2026-12-19 14:32:00"
+    assert timer_service._fmt("2026-12-19T14:32:00.000Z") == "2026-12-19 14:32:00"
+    assert timer_service._fmt("2026-12-19T22:32:00+08:00") == "2026-12-19 14:32:00"
+
+
 @pytest.mark.asyncio
 async def test_due_timer_event_is_owned_by_creator(db_session):
     """创建者 A 的 timer 触发后，事件归属 A；B 的事件箱看不到。"""

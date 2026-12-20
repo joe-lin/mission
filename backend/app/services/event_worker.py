@@ -467,10 +467,13 @@ async def dispatch(
             if current and int(current.get("interval_s") or 0) > 0:
                 from datetime import datetime, timedelta, timezone
                 try:
-                    due = datetime.fromisoformat(due_at.replace("Z", "+00:00"))
+                    due = datetime.fromisoformat(due_at.replace("Z", "+00:00").replace(" ", "T"))
                     if due.tzinfo is None:
                         due = due.replace(tzinfo=timezone.utc)
-                    next_due = (due + timedelta(seconds=int(current["interval_s"]))).isoformat()
+                    # 统一为项目标准 UTC 格式，避免周期推进反复产生带 +00:00 的 ISO 串。
+                    next_due = (due + timedelta(seconds=int(current["interval_s"]))).astimezone(
+                        timezone.utc
+                    ).strftime("%Y-%m-%d %H:%M:%S")
                     await timer_service.advance_due_at(
                         session, timer_id=timer_id, next_due_at=next_due,
                         actor_ref="server", request_id=request_id,

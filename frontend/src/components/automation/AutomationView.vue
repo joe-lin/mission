@@ -108,6 +108,7 @@
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useMissionStore } from '@/stores/mission.js'
+import { toUtcStamp } from '@/domain/format.js'
 import AppButton from '@/components/common/AppButton.vue'
 
 const store = useMissionStore()
@@ -169,7 +170,7 @@ async function submit() {
     const body = {
       timer_id: `${selected.value.id}-${Date.now().toString(36)}`,
       kind: form.kind,
-      due_at: new Date(form.dueAt).toISOString(),
+      due_at: toUtcStamp(form.dueAt),
       prompt: form.prompt.trim() || selected.value.prompt,
       mission_id: store.missionId ?? null
     }

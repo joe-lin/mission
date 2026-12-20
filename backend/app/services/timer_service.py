@@ -41,6 +41,18 @@ def _parse(value: str | None) -> datetime | None:
     return dt.replace(tzinfo=dt.tzinfo or timezone.utc)
 
 
+def _fmt(value: str | None) -> str:
+    """把任意 due_at（ISO 带 Z / 标准空格格式）归一到项目标准 UTC 时间戳。
+
+    兼容历史数据里带 T/.000Z 的 ISO 串；新数据前端已按标准格式写入，此函数
+    幂等。用于事件/文本拼接，避免详情正文混入两种时间格式。
+    """
+    dt = _parse(value)
+    if not dt:
+        return str(value or "")
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
 def _dump(row: AuditLog) -> dict[str, Any]:
     data = json.loads(row.after_json or "{}")
     return {

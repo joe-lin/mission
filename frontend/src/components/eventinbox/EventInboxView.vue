@@ -1,8 +1,8 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useMissionStore } from '../../stores/mission'
 import MissionRepository from '../../services/repository'
-import { toUtcIso, formatGeneratedAt } from '../../domain/format.js'
+import { toUtcIso, formatGeneratedAt, formatEmbeddedTimestamps } from '../../domain/format.js'
 import StatusBadge from '../common/StatusBadge.vue'
 import AppButton from '../common/AppButton.vue'
 
@@ -23,6 +23,57 @@ function refreshAll() {
   const listRefresh = viewTab.value === 'cases' ? store.fetchCases() : store.fetchEvents()
   return Promise.all([listRefresh, store.fetchUsage()])
 }
+
+// ===== 刷新模式：auto（按间隔轮询）/ manual（仅手动点刷新）=====
+const MODE_KEY = 'mission_event_inbox_refresh_mode'
+const INTERVAL_KEY = 'mission_event_inbox_refresh_interval'
+const intervalOptions = [5, 10, 15, 30, 60]
+
+function readSetting(key, fallback) {
+  try { return localStorage.getItem(key) ?? fallback } catch { return fallback }
+}
+function writeSetting(key, value) {
+  try { localStorage.setItem(key, String(value)) } catch { /* localStorage 不可用时忽略 */ }
+}
+
+const savedMode = readSetting(MODE_KEY, 'manual')
+const refreshMode = ref(savedMode === 'auto' ? 'auto' : 'manual')
+const savedInterval = Number(readSetting(INTERVAL_KEY, '15'))
+const refreshInterval = ref(intervalOptions.includes(savedInterval) ? savedInterval : 15)
+
+let refreshTimer = null
+
+function stopAutoRefresh() {
+  if (refreshTimer !== null) {
+    clearInterval(refreshTimer)
+    refreshTimer = null
+  }
+}
+
+function startAutoRefresh() {
+  stopAutoRefresh()
+  if (refreshMode.value !== 'auto') return
+  // 有请求在飞时跳过，避免轮询叠加导致重复拉取。
+  refreshTimer = setInterval(() => {
+    if (store.eventsLoading || store.casesLoading) return
+    if (document.visibilityState === 'hidden') return
+    refreshAll()
+  }, refreshInterval.value * 1000)
+}
+
+function setRefreshMode(mode) {
+  refreshMode.value = mode === 'auto' ? 'auto' : 'manual'
+  writeSetting(MODE_KEY, refreshMode.value)
+}
+
+function setRefreshInterval(seconds) {
+  const n = Number(seconds)
+  if (!intervalOptions.includes(n)) return
+  refreshInterval.value = n
+  writeSetting(INTERVAL_KEY, n)
+}
+
+watch([refreshMode, refreshInterval], startAutoRefresh)
 
 async function markCase(key, label) {
   const current = store.currentCaseKey === key
@@ -83,7 +134,8 @@ function stepSummary(step) {
   const long = []
   for (const [key, value] of Object.entries(detail)) {
     if (value === null || value === undefined || value === '') continue
-    const text = typeof value === 'object' ? JSON.stringify(value) : String(value)
+    const raw = typeof value === 'object' ? JSON.stringify(value) : String(value)
+    const text = formatEmbeddedTimestamps(raw)
     const label = detailLabels[key] || key
     if (longDetailFields.has(key)) {
       long.push(`${label}:\n${text.slice(0, 800)}`)
@@ -171,7 +223,10 @@ onMounted(() => {
   store.fetchEvents()
   store.fetchCases()
   store.fetchUsage()
+  startAutoRefresh()
 })
+
+onUnmounted(stopAutoRefresh)
 </script>
 
 <template>
@@ -181,7 +236,19 @@ onMounted(() => {
         <h3>事件箱</h3>
         <p class="inbox-sub">事件驱动处理链路 · 共 {{ store.eventsTotal }} 个事件</p>
       </div>
-      <AppButton variant="ghost" size="sm" :loading="viewTab === 'cases' ? store.casesLoading : store.eventsLoading" @click="refreshAll">刷新</AppButton>
+      <div class="refresh-controls">
+        <div class="refresh-mode" role="group" aria-label="刷新模式">
+          <button type="button" :class="{ active: refreshMode === 'manual' }" @click="setRefreshMode('manual')">手动</button>
+          <button type="button" :class="{ active: refreshMode === 'auto' }" @click="setRefreshMode('auto')">自动</button>
+        </div>
+        <label v-if="refreshMode === 'auto'" class="refresh-interval">
+          间隔
+          <select :value="refreshInterval" aria-label="自动刷新间隔" @change="setRefreshInterval($event.target.value)">
+            <option v-for="s in intervalOptions" :key="s" :value="s">{{ s }} 秒</option>
+          </select>
+        </label>
+        <AppButton variant="ghost" size="sm" :loading="viewTab === 'cases' ? store.casesLoading : store.eventsLoading" @click="refreshAll">刷新</AppButton>
+      </div>
     </header>
 
     <div class="usage-strip">
@@ -374,6 +441,12 @@ onMounted(() => {
 .inbox-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: var(--s3); }
 .inbox-head h3 { margin: 0; font-size: var(--fs-16); }
 .inbox-sub { margin: var(--s1) 0 0; color: var(--muted); font-size: var(--fs-12); }
+.refresh-controls { display: flex; align-items: center; gap: var(--s2); }
+.refresh-mode { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.refresh-mode button { border: 0; background: transparent; color: var(--muted); padding: 4px 10px; font-size: var(--fs-11); cursor: pointer; }
+.refresh-mode button.active { background: var(--accent-soft); color: var(--accent-strong); font-weight: var(--fw-600); }
+.refresh-interval { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: var(--fs-11); }
+.refresh-interval select { border: 1px solid var(--line); border-radius: 6px; background: var(--paper, #fff); color: var(--ink); padding: 3px 6px; font-size: var(--fs-11); }
 .usage-strip { display: flex; align-items: center; gap: var(--s3); flex-wrap: wrap; padding: 8px 12px; margin-bottom: var(--s3); border: 1px solid var(--line); border-radius: 8px; background: var(--paper-2, #F3EFE9); font-size: var(--fs-11); color: var(--muted); }
 .usage-title { font-weight: var(--fw-600); color: var(--ink); }
 .usage-scope { color: var(--muted); font-size: var(--fs-10); }

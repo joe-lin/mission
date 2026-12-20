@@ -29,6 +29,17 @@ export function toUtcIso(raw) {
   return m ? `${m[1]}T${m[2]}Z` : null
 }
 
+// datetime-local 输入（本地时间字符串）→ 项目标准 UTC 时间戳 'YYYY-MM-DD HH:MM:SS'。
+// 与后端 _now() / event.created_at 同格式，避免 timer 链路里混入带 T/.000Z 的 ISO 串。
+export function toUtcStamp(localInput) {
+  if (!localInput) return ''
+  const d = new Date(localInput)
+  if (Number.isNaN(d.getTime())) return ''
+  const p = (n) => String(n).padStart(2, '0')
+  return `${d.getUTCFullYear()}-${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())} `
+    + `${p(d.getUTCHours())}:${p(d.getUTCMinutes())}:${p(d.getUTCSeconds())}`
+}
+
 // D4：服务端真实生成时刻（UTC ISO）→ 本机时区字符串。
 // mode='time' 只给 HH:MM（左侧时钟列）；默认给含年月日的完整日期时间。
 // 无效值回空串，调用方据此回落到离线基线逐字 tm，不改写 fixtures。
@@ -40,6 +51,17 @@ export function formatGeneratedAt(iso, mode = 'full') {
   const hhmm = `${p(d.getHours())}:${p(d.getMinutes())}`
   if (mode === 'time') return hhmm
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${hhmm}:${p(d.getSeconds())}`
+}
+
+// 把任意文本里内嵌的 ISO 时间戳（带 Z / ±HH:MM 时区）统一替换为本地时间格式，
+// 与列表行、步骤列保持一致（YYYY-MM-DD HH:MM:SS）。用于事件详情正文等自由文本，
+// 这些文本来自后端/模型输出，里面可能夹着 UTC ISO 串（如 2026-12-19T14:32:00.000Z）。
+// 只匹配带时区标识的 ISO 串，避免误伤业务数据里不带时区的日期。
+const ISO_IN_TEXT = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})/g
+
+export function formatEmbeddedTimestamps(text) {
+  const s = String(text == null ? '' : text)
+  return s.replace(ISO_IN_TEXT, (iso) => formatGeneratedAt(iso) || iso)
 }
 
 // 四舍五入百分比
