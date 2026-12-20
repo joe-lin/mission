@@ -15,13 +15,13 @@
     </header>
 
     <div class="cat-bar" role="group" aria-label="分类筛选">
-      <button type="button" class="cat-pill" :class="{ active: category === 'all' }" @click="category = 'all'">全部</button>
+      <button type="button" class="cat-pill" :class="{ active: !showMine && category === 'all' }" @click="selectCategory('all')">全部</button>
       <button
         v-for="c in categories" :key="c.key" type="button" class="cat-pill"
-        :class="{ active: category === c.key }" @click="category = c.key"
+        :class="{ active: !showMine && category === c.key }" @click="selectCategory(c.key)"
       >{{ c.label }}</button>
       <span class="cat-spacer"></span>
-      <button type="button" class="cat-pill is-mine" :class="{ active: showMine }" @click="showMine = !showMine">
+      <button type="button" class="cat-pill is-mine" :class="{ active: showMine }" @click="showMine = true">
         我的自动化 <span class="cat-count">{{ store.timers.length }}</span>
       </button>
     </div>
@@ -32,8 +32,11 @@
     <template v-else>
       <!-- 已创建的自动化 -->
       <section v-if="showMine" class="auto-section" aria-label="我的自动化">
-        <h3 class="section-title">我的自动化</h3>
-        <p v-if="!store.timers.length" class="auto-empty">还没有自动化，从下面的模板创建一个吧。</p>
+        <div class="section-head">
+          <h3 class="section-title">我的自动化</h3>
+          <AppButton variant="accent" size="sm" @click="onNew">新建</AppButton>
+        </div>
+        <p v-if="!store.timers.length" class="auto-empty">还没有自动化，点右上角「新建」或从「全部」里选一个模板创建。</p>
         <div v-else class="card-grid">
           <article v-for="t in store.timers" :key="t.timer_id" class="auto-card is-active">
             <span class="card-icon" aria-hidden="true">{{ t.kind === 'schedule' ? '⟳' : '⏱' }}</span>
@@ -47,8 +50,9 @@
               <p class="card-desc">{{ t.kind === 'schedule' ? `每 ${formatInterval(t.interval_s)} 触发` : '到点触发一次' }} · 下次 {{ formatDue(t.next_due_at || t.due_at) }}</p>
               <p class="card-id mono">{{ t.timer_id }}</p>
             </div>
-            <div class="card-foot">
-              <AppButton variant="primary" size="sm" @click="onCancel(t)">取消</AppButton>
+            <div class="card-foot card-actions">
+              <AppButton variant="ghost" size="sm" @click="onEdit(t)">修改</AppButton>
+              <AppButton variant="primary" size="sm" @click="onCancel(t)">删除</AppButton>
             </div>
           </article>
         </div>
@@ -78,11 +82,11 @@
       </section>
     </template>
 
-    <!-- 创建弹窗 -->
+    <!-- 创建/编辑弹窗 -->
     <div v-if="createOpen" class="modal-mask" @click.self="createOpen = false">
-      <div class="modal-box" role="dialog" aria-modal="true" aria-label="创建自动化">
-        <div class="modal-title">创建自动化 · {{ selected?.name }}</div>
-        <p class="modal-desc">{{ selected?.desc }}</p>
+      <div class="modal-box" role="dialog" aria-modal="true" :aria-label="isEdit ? '修改自动化' : '创建自动化'">
+        <div class="modal-title">{{ isEdit ? '修改自动化' : (selected?.name ? `创建自动化 · ${selected.name}` : '新建自动化') }}</div>
+        <p v-if="!isEdit && selected?.desc" class="modal-desc">{{ selected.desc }}</p>
         <label class="field">
           <span>类型</span>
           <select v-model="form.kind" class="field-input">
@@ -100,11 +104,11 @@
         </label>
         <label class="field">
           <span>提醒内容</span>
-          <input v-model="form.prompt" class="field-input" maxlength="200" :placeholder="selected?.prompt" />
+          <input v-model="form.prompt" class="field-input" maxlength="200" :placeholder="selected?.prompt || '要执行的任务内容'" />
         </label>
         <div class="modal-actions">
           <AppButton variant="ghost" size="sm" @click="createOpen = false">取消</AppButton>
-          <AppButton variant="accent" size="sm" :disabled="submitting" @click="submit">{{ submitting ? '创建中…' : '创建' }}</AppButton>
+          <AppButton variant="accent" size="sm" :disabled="submitting" @click="submit">{{ submitting ? (isEdit ? '保存中…' : '创建中…') : (isEdit ? '保存' : '创建') }}</AppButton>
         </div>
       </div>
     </div>
@@ -114,7 +118,7 @@
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useMissionStore } from '@/stores/mission.js'
-import { toUtcStamp } from '@/domain/format.js'
+import { fromUtcStamp, toUtcStamp } from '@/domain/format.js'
 import AppButton from '@/components/common/AppButton.vue'
 
 const store = useMissionStore()
@@ -124,6 +128,8 @@ const showMine = ref(false)
 const createOpen = ref(false)
 const submitting = ref(false)
 const selected = ref(null)
+const isEdit = ref(false)
+const editId = ref('')
 
 const form = reactive({ kind: 'follow_up', dueAt: '', intervalMin: 60, prompt: '' })
 
@@ -160,25 +166,68 @@ function defaultDueAt() {
   return d.toISOString().slice(0, 16)
 }
 
+function selectCategory(key) {
+  category.value = key
+  showMine.value = false
+}
+
+function fillForm({ kind, dueAt, intervalMin, prompt }) {
+  form.kind = kind
+  form.dueAt = dueAt
+  form.intervalMin = intervalMin
+  form.prompt = prompt
+}
+
 function onCreate(tpl) {
   if (store.authBlocked) return
+  isEdit.value = false
+  editId.value = ''
   selected.value = tpl
-  form.kind = tpl.kind
-  form.dueAt = defaultDueAt()
-  form.intervalMin = tpl.kind === 'schedule' ? 1440 : 60
-  form.prompt = ''
+  fillForm({
+    kind: tpl.kind,
+    dueAt: defaultDueAt(),
+    intervalMin: tpl.kind === 'schedule' ? 1440 : 60,
+    prompt: '',
+  })
+  createOpen.value = true
+}
+
+function onNew() {
+  if (store.authBlocked) return
+  isEdit.value = false
+  editId.value = ''
+  selected.value = null
+  fillForm({ kind: 'follow_up', dueAt: defaultDueAt(), intervalMin: 60, prompt: '' })
+  createOpen.value = true
+}
+
+function onEdit(t) {
+  if (store.authBlocked) return
+  isEdit.value = true
+  editId.value = t.timer_id
+  selected.value = null
+  fillForm({
+    kind: t.kind === 'schedule' ? 'schedule' : 'follow_up',
+    dueAt: fromUtcStamp(t.next_due_at || t.due_at) || defaultDueAt(),
+    intervalMin: Math.max(1, Math.round((Number(t.interval_s) || 86400) / 60)),
+    prompt: t.prompt || '',
+  })
   createOpen.value = true
 }
 
 async function submit() {
-  if (store.authBlocked || !selected.value || !form.dueAt) return
+  if (store.authBlocked || !form.dueAt) return
+  if (!isEdit.value && !selected.value && !form.prompt.trim()) return
   submitting.value = true
   try {
     const body = {
-      timer_id: `${selected.value.id}-${Date.now().toString(36)}`,
+      // 修改沿用原 timer_id：set_timer 是 append-only，同 id 后行覆盖前行即更新。
+      timer_id: isEdit.value
+        ? editId.value
+        : `${selected.value?.id || 'custom'}-${Date.now().toString(36)}`,
       kind: form.kind,
       due_at: toUtcStamp(form.dueAt),
-      prompt: form.prompt.trim() || selected.value.prompt,
+      prompt: form.prompt.trim() || selected.value?.prompt || '',
       mission_id: store.missionId ?? null
     }
     if (form.kind === 'schedule') body.interval_s = Math.max(1, Number(form.intervalMin) || 60) * 60
@@ -227,7 +276,9 @@ function formatDue(value) {
 .cat-spacer { flex: 1; }
 .cat-count { display: inline-block; min-width: 18px; padding: 0 5px; margin-left: 4px; border-radius: var(--r-full); background: rgba(127,127,127,.18); font-size: 11px; }
 .auto-section { margin-bottom: var(--s5); }
-.section-title { font-size: 14px; font-weight: 600; color: var(--ink); margin: 0 0 var(--s3); }
+.section-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: var(--s3); }
+.section-title { font-size: 14px; font-weight: 600; color: var(--ink); margin: 0; }
+.card-actions { display: flex; align-items: center; gap: 6px; }
 .card-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: var(--s3); }
 .auto-card { display: flex; gap: var(--s3); padding: var(--s4); border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--surface); box-shadow: var(--sh-sm); }
 .auto-card.is-active { border-color: #1f9d55; }

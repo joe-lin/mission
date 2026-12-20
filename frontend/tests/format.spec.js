@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { toUtcStamp, formatEmbeddedTimestamps } from '../src/domain/format.js'
+import { toUtcStamp, fromUtcStamp, formatEmbeddedTimestamps } from '../src/domain/format.js'
 
 describe('时间格式工具', () => {
   it('toUtcStamp 把本地 datetime-local 输入转为标准 UTC 时间戳', () => {
@@ -12,6 +12,21 @@ describe('时间格式工具', () => {
   it('toUtcStamp 对非法输入返回空串', () => {
     expect(toUtcStamp('')).toBe('')
     expect(toUtcStamp('not-a-date')).toBe('')
+  })
+
+  it('fromUtcStamp 把标准 UTC 时间戳与 ISO 串转成 datetime-local 本地串', () => {
+    // 该测试不依赖机器时区：往返 toUtcStamp 后能再解回同一个本地输入。
+    const local = '2026-12-21T09:00'
+    expect(fromUtcStamp(toUtcStamp(local))).toBe(local)
+    // ISO（带 Z）解析出的本地串再转回 UTC，应还原同一 UTC 时刻（精确到分）。
+    const stamp = fromUtcStamp('2026-12-21T01:00:00.000Z')
+    expect(stamp).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/)
+    expect(toUtcStamp(stamp).slice(0, 16)).toBe('2026-12-21 01:00')
+  })
+
+  it('fromUtcStamp 对非法输入返回空串', () => {
+    expect(fromUtcStamp('')).toBe('')
+    expect(fromUtcStamp('not-a-date')).toBe('')
   })
 
   it('formatEmbeddedTimestamps 把文本内嵌 ISO 串转本地格式，且不带时区串', () => {

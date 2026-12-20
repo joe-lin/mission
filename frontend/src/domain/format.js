@@ -40,6 +40,17 @@ export function toUtcStamp(localInput) {
     + `${p(d.getUTCHours())}:${p(d.getUTCMinutes())}:${p(d.getUTCSeconds())}`
 }
 
+// toUtcStamp 的逆运算：项目标准 UTC 时间戳 → datetime-local 所需的本地时间串。
+// 兼容 ISO（带 T/Z）与标准空格格式；用于编辑自动化任务时把下次触发时间回填表单。
+export function fromUtcStamp(stamp) {
+  if (!stamp || typeof stamp !== 'string') return ''
+  const iso = stamp.includes('T') ? stamp : stamp.replace(' ', 'T') + (/(?:Z|[+-]\d{2}:?\d{2})$/.test(stamp) ? '' : 'Z')
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ''
+  const p = (n) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`
+}
+
 // D4：服务端真实生成时刻（UTC ISO）→ 本机时区字符串。
 // mode='time' 只给 HH:MM（左侧时钟列）；默认给含年月日的完整日期时间。
 // 无效值回空串，调用方据此回落到离线基线逐字 tm，不改写 fixtures。
