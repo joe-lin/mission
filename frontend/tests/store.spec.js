@@ -32,6 +32,13 @@ describe('事件工作台 store', () => {
       organization_roles: [{ organization_id: 'org1', role_name: 'admin' }],
     }
     expect(store.isAdmin).toBe(true)
+    // 本租户实际下发：'<org_id>:admin' 冒号拼接字符串。
+    store.authUser = {
+      is_admin: false,
+      roles: ['g2cj13pq3uof:admin'],
+      organization_roles: ['g2cj13pq3uof:admin'],
+    }
+    expect(store.isAdmin).toBe(true)
     store.authUser = {
       organization_roles: [{ organization_id: 'org1', role_name: 'user' }],
     }

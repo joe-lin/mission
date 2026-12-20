@@ -11,35 +11,49 @@ from typing import Any
 from fastapi import Request
 
 
+def _normalize_role(value: Any) -> str:
+    """把角色值归一为角色名，兼容 '<org_id>:<role_name>' 冒号拼接格式。
+
+    本租户实际下发 ["g2cj13pq3uof:admin"]（org id 与角色名冒号拼接），
+    也有纯角色名 "admin"、文档格式 dict 等。统一取冒号后最后一段。
+    """
+    if not isinstance(value, str):
+        return str(value) if value is not None else ""
+    s = value.strip()
+    if ":" in s:
+        return s.rsplit(":", 1)[-1].strip()
+    return s
+
+
 def extract_role_names(raw: Any) -> list[str]:
-    """从 Logto organization_roles claim 提取角色名，兼容多种 SDK/租户格式。
+    """从 Logto organization_roles / roles claim 提取角色名，兼容多种格式。
 
     实际观测到的格式：
-      - [{"org_id": "admin"}]                        （本租户下发：键是组织 ID，值是角色名）
+      - ["<org_id>:admin"]                            （本租户下发：冒号拼接）
+      - [{"org_id": "admin"}]                         （键是组织 ID，值是角色名）
       - [{"organization_id": "org", "role_name": "admin"}]  （Logto 文档格式）
-      - ["admin"]                                     （纯角色名字符串）
-      - [{"role_name": "admin"}]                      （无组织 ID 的 dict）
+      - ["admin"] / [{"role_name": "admin"}]          （纯角色名）
     """
     names: list[str] = []
     for item in (raw or []):
         if isinstance(item, str):
-            names.append(item)
+            names.append(_normalize_role(item))
         elif isinstance(item, dict):
             # 文档格式：显式 role_name 字段。
             explicit = item.get("role_name") or ""
             if explicit:
-                names.append(str(explicit))
+                names.append(_normalize_role(explicit))
                 continue
             # 观测格式：{org_id: role_name}（值可能为字符串或字符串列表）。
             for value in item.values():
                 if isinstance(value, str) and value:
-                    names.append(value)
+                    names.append(_normalize_role(value))
                 elif isinstance(value, (list, tuple)):
-                    names.extend(str(v) for v in value if v)
+                    names.extend(_normalize_role(v) for v in value if v)
         else:
             name = getattr(item, "role_name", "") or ""
             if name:
-                names.append(str(name))
+                names.append(_normalize_role(name))
     return names
 
 

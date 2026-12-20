@@ -112,6 +112,17 @@ def test_claims_to_user_extracts_admin_from_org_keyed_dict():
     assert user["organization_roles"] == [{"g2c13pq3uof": "admin"}]
 
 
+def test_claims_to_user_extracts_admin_from_colon_string():
+    """本租户实际下发格式：['<org_id>:admin']（org id 与角色名冒号拼接）。"""
+    class _ColonClaims(_Claims):
+        organization_roles = ["g2cj13pq3uof:admin"]
+
+    user = auth_module._claims_to_user(_ColonClaims())
+    assert user["is_admin"] is True
+    assert user["roles"] == ["admin"]
+    assert user["organization_roles"] == ["g2cj13pq3uof:admin"]
+
+
 @pytest.mark.asyncio
 async def test_me_without_cookie_is_unauthenticated(monkeypatch):
     monkeypatch.setattr(auth_module, "AUTH_ENABLED", False)

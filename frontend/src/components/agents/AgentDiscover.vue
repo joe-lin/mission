@@ -101,10 +101,8 @@
                 {{ isTeams ? '创建' : '聊天' }}
               </AppButton>
               <button
-                v-if="!isTeams" type="button" class="card-config"
-                :disabled="!store.isAdmin"
-                :title="store.isAdmin ? '配置提示词、工具、技能' : '智能体配置仅管理员可操作'"
-                @click="openConfig(item)"
+                v-if="!isTeams && store.isAdmin" type="button" class="card-config"
+                title="配置提示词、工具、技能" @click="openConfig(item)"
               >配置</button>
               <button v-if="!item.builtin" type="button" class="card-del" title="删除" @click="onDelete(item)">删除</button>
             </div>

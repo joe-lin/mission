@@ -85,16 +85,22 @@ export const useMissionStore = defineStore('mission', {
       const user = state.authUser
       if (!user) return false
       if (user.is_admin === true) return true
-      if ((user.roles || []).includes('admin')) return true
-      // 兼容 Logto organization_roles 的两种格式：
-      // [{organization_id, role_name:'admin'}] 与 [{<org_id>:'admin'}]（本租户实际下发）。
-      const roles = Array.isArray(user.organization_roles) ? user.organization_roles : []
-      return roles.some((r) => {
-        if (typeof r === 'string') return r === 'admin'
+      // 角色值统一归一化：兼容 'admin'、'<org_id>:admin'（本租户实际下发）、
+      // {role_name:'admin'}、{<org_id>:'admin'} 等格式。
+      const normalize = (v) => {
+        if (typeof v !== 'string') return ''
+        const s = v.trim()
+        return s.includes(':') ? s.split(':').pop().trim() : s
+      }
+      const isAdminValue = (r) => {
+        if (typeof r === 'string') return normalize(r) === 'admin'
         if (!r || typeof r !== 'object') return false
-        if (r.role_name === 'admin') return true
-        return Object.values(r).some((v) => v === 'admin')
-      })
+        if (normalize(r.role_name) === 'admin') return true
+        return Object.values(r).some((v) => normalize(v) === 'admin')
+      }
+      if ((user.roles || []).some(isAdminValue)) return true
+      const roles = Array.isArray(user.organization_roles) ? user.organization_roles : []
+      return roles.some(isAdminValue)
     },
   },
 

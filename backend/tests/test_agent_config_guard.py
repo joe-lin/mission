@@ -69,6 +69,12 @@ def test_is_admin_from_both_paths():
         "is_admin": False,
         "organization_roles": [{"g2c13pq3uof": "admin"}],
     })) is True
+    # 实际下发：<org_id>:<role_name> 冒号拼接字符串。
+    assert roles_module.is_admin(_Req({
+        "is_admin": False,
+        "roles": ["g2cj13pq3uof:admin"],
+        "organization_roles": ["g2cj13pq3uof:admin"],
+    })) is True
     assert roles_module.is_admin(_Req({
         "organization_roles": [{"role_name": "user"}]
     })) is False

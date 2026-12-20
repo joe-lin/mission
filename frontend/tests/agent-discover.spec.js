@@ -9,7 +9,7 @@ describe('AgentDiscover 运行后端展示名', () => {
     setActivePinia(createPinia())
   })
 
-  it('普通用户的智能体配置按钮禁用且点击无效', async () => {
+  it('普通用户的智能体配置按钮直接隐藏', async () => {
     const store = useMissionStore()
     store.authUser = { is_admin: false, organization_roles: [{ role_name: 'user' }] }
     store.loadAgentAdapters = vi.fn(async () => {})
@@ -20,9 +20,8 @@ describe('AgentDiscover 运行后端展示名', () => {
     const w = mount(AgentDiscover, { props: { mode: 'agents' } })
     await w.vm.$nextTick()
 
-    const cfg = w.find('.card-config')
-    expect(cfg.attributes('disabled')).toBeDefined()
-    expect(cfg.attributes('title')).toContain('仅管理员')
+    expect(w.find('.card-config').exists()).toBe(false)
+    expect(w.find('.card-name').exists()).toBe(true)
     w.unmount()
   })
 
