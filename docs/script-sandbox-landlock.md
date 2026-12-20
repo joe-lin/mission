@@ -91,12 +91,17 @@ landlock_abi_version = 4
   - `prepare_ruleset(writable_dir, allow_net)`：父进程创建 ruleset、添加 path 规则、返回 fd
   - `apply_ruleset(fd)`：子进程 `preexec_fn` 中先 `prctl(PR_SET_NO_NEW_PRIVS, 1)`，
     再做一次 `landlock_restrict_self` syscall、关闭 fd
-- **关键坑（服务器实测踩到）**：`landlock_restrict_self` 要求调用线程处于
+- **关键坑 1（CI 实测踩到）**：`landlock_restrict_self` 要求调用线程处于
   `no_new_privs` 状态，或具备 `CAP_SYS_ADMIN`。容器内 `appuser` 两者皆无，
-  直接调用返回 **EPERM**，在 Popen 里表现为 `SubprocessError: Exception occurred
-  in preexec_fn`。必须在 restrict_self 之前 `prctl(PR_SET_NO_NEW_PRIVS=38, 1)`
-  （x86_64 prctl syscall=157，aarch64=167）。no_new_privs 不可撤销且会继承给
-  exec 的脚本进程，正好防止 setuid 提权绕过 Landlock。
+  直接调用返回 EPERM，在 Popen 里表现为 `SubprocessError: Exception occurred
+  in preexec_fn`。必须在 restrict_self 之前 `prctl(PR_SET_NO_NEW_PRIVS=38, 1)`。
+  no_new_privs 不可撤销且会继承给 exec 的脚本进程，正好防止 setuid 提权绕过。
+- **关键坑 2（CI 日志定位到）**：第一次补的 prctl 仍失败——
+  `OSError: [Errno 22] prctl(PR_SET_NO_NEW_PRIVS) 失败: Invalid argument`。根因是
+  用 `ctypes.c_int` 且只传 4 个参数给裸 `syscall()`，而 prctl 签名为
+  `prctl(int option, unsigned long arg2, arg3, arg4, arg5)`——参数类型/个数不匹配。
+  修复：优先用 glibc 的 `prctl` 符号并设置正确 argtypes（option=int，arg2~arg5=
+  c_ulong）；无该符号时才回退 syscall，且必须用 `ctypes.c_ulong` 传满 5 个参数。
 - libc 模块级缓存，避免 fork 后重复加载动态库
 
 **安全模型（关键决策）**：

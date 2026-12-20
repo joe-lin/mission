@@ -107,6 +107,32 @@ def _libc():
     return _LIBC
 
 
+def _set_no_new_privs(libc) -> bool:
+    """设置 PR_SET_NO_NEW_PRIVS，成功返回 True，失败返回 False（errno 可读）。
+
+    优先用 glibc 的 prctl 符号（正确的 argtypes：option 为 int，arg2~arg5 为
+    unsigned long）；某些精简 libc 无该符号时回退到 syscall，但必须用 c_ulong
+    传满 5 个参数——之前用 c_int 且只传 4 个参数导致 EINVAL。
+    """
+    try:
+        prctl = libc.prctl
+    except AttributeError:
+        prctl = None
+    if prctl is not None:
+        prctl.argtypes = [ctypes.c_int, ctypes.c_ulong, ctypes.c_ulong,
+                          ctypes.c_ulong, ctypes.c_ulong]
+        prctl.restype = ctypes.c_int
+        return prctl(_PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0
+
+    libc.syscall.restype = ctypes.c_long
+    rc = libc.syscall(
+        ctypes.c_long(_SYS_PRCTL),
+        ctypes.c_ulong(_PR_SET_NO_NEW_PRIVS), ctypes.c_ulong(1),
+        ctypes.c_ulong(0), ctypes.c_ulong(0), ctypes.c_ulong(0),
+    )
+    return rc == 0
+
+
 def abi_version() -> int:
     """查询内核支持的最高 Landlock ABI；不支持返回 -1。"""
     if platform.system() != "Linux":
@@ -185,11 +211,7 @@ def apply_ruleset(ruleset_fd: int) -> None:
     """
     libc = _libc()
     libc.syscall.restype = ctypes.c_long
-    rc = libc.syscall(
-        _SYS_PRCTL, ctypes.c_int(_PR_SET_NO_NEW_PRIVS), ctypes.c_int(1),
-        ctypes.c_int(0), ctypes.c_int(0),
-    )
-    if rc < 0:
+    if not _set_no_new_privs(libc):
         e = ctypes.get_errno()
         raise OSError(e, f"prctl(PR_SET_NO_NEW_PRIVS) 失败: {os.strerror(e)}")
     rc = libc.syscall(_SYS_RESTRICT_SELF, ctypes.c_int(ruleset_fd), ctypes.c_uint32(0))
