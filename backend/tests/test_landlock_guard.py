@@ -15,9 +15,14 @@ import pytest
 
 from agent.runtime import landlock_guard as lg
 
+# 真实沙箱用例依赖具体内核 / 权限 / seccomp，GitHub 托管 runner 与生产容器环境
+# 不同，不应进 CI 门禁（CI 只跑跨平台逻辑用例）。在部署环境显式 opt-in 才运行：
+#   MISSION_LANDLOCK_TEST=1 python3 -m pytest tests/test_landlock_guard.py -q
 _NEED_LANDLOCK = pytest.mark.skipif(
-    platform.system() != "Linux" or lg.abi_version() < 4,
-    reason="需要 Linux 且 Landlock ABI >= 4",
+    os.environ.get("MISSION_LANDLOCK_TEST") != "1"
+    or platform.system() != "Linux"
+    or lg.abi_version() < 4,
+    reason="需显式 MISSION_LANDLOCK_TEST=1 且 Linux Landlock ABI >= 4",
 )
 
 
