@@ -2,7 +2,16 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { useMissionStore } from '../src/stores/mission'
+import MissionRepository from '../src/services/repository'
 import AppSidebar from '../src/components/layout/AppSidebar.vue'
+
+function mockLocation() {
+  const assign = vi.fn()
+  const original = window.location
+  delete window.location
+  window.location = { assign }
+  return { assign, restore: () => { window.location = original } }
+}
 
 describe('AppSidebar 折叠交互', () => {
   beforeEach(() => {
@@ -38,38 +47,103 @@ describe('AppSidebar 折叠交互', () => {
     expect(store.loadConnectors).toHaveBeenCalled()
     w.unmount()
   })
+})
 
-  it('已登录显示改密入口，点击跳转到后端下发的账户中心', async () => {
+describe('AppSidebar 用户菜单（收拢到单个头像按钮）', () => {
+  beforeEach(() => setActivePinia(createPinia()))
+
+  it('默认不渲染平铺的改密/退出按钮，只有一个用户按钮', () => {
     const store = useMissionStore()
-    const assign = vi.fn()
-    const original = window.location
-    delete window.location
-    window.location = { assign }
+    store.authUser = { name: 'Joe_Jin' }
+    store.accountPasswordUrl = 'https://auth.example.com/account/password'
+    const w = mount(AppSidebar)
+
+    expect(w.findAll('.side-auth-btn').length).toBe(0)
+    expect(w.find('.side-user-trigger').exists()).toBe(true)
+    expect(w.find('.user-popover').exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('点击头像按钮弹出面板；再点或点遮罩关闭', async () => {
+    const store = useMissionStore()
+    store.authUser = { name: 'Joe_Jin', email: 'joe@example.com' }
+    const w = mount(AppSidebar)
+
+    await w.find('.side-user-trigger').trigger('click')
+    expect(w.find('.user-popover').exists()).toBe(true)
+    expect(w.find('.pop-name').text()).toBe('Joe_Jin')
+    expect(w.find('.pop-mail').text()).toBe('joe@example.com')
+    expect(w.find('.side-user-trigger').attributes('aria-expanded')).toBe('true')
+
+    await w.find('.user-popover-mask').trigger('click')
+    expect(w.find('.user-popover').exists()).toBe(false)
+
+    await w.find('.side-user-trigger').trigger('click')
+    await w.find('.side-user-trigger').trigger('click')
+    expect(w.find('.user-popover').exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('已登录：面板内修改密码跳转到后端下发的账户中心', async () => {
+    const store = useMissionStore()
+    const { assign, restore } = mockLocation()
     store.authUser = { name: 'Joe_Jin' }
     store.accountPasswordUrl = 'https://auth.example.com/account/password?redirect=x'
     const w = mount(AppSidebar)
-    const btn = w.findAll('.side-auth-btn').find((b) => b.text().includes('改密'))
+
+    await w.find('.side-user-trigger').trigger('click')
+    const btn = w.findAll('.pop-item').find((b) => b.text().includes('修改密码'))
     expect(btn).toBeTruthy()
     await btn.trigger('click')
     expect(assign).toHaveBeenCalledWith(store.accountPasswordUrl)
+    expect(w.find('.user-popover').exists()).toBe(false)
     w.unmount()
-    window.location = original
+    restore()
   })
 
-  it('未登录显示忘记密码入口，点击跳转到 Logto 重置页', async () => {
+  it('已登录：面板内退出登录跳转 Logto', async () => {
     const store = useMissionStore()
-    const assign = vi.fn()
-    const original = window.location
-    delete window.location
-    window.location = { assign }
+    const { assign, restore } = mockLocation()
+    store.authUser = { name: 'Joe_Jin' }
+    const w = mount(AppSidebar)
+
+    await w.find('.side-user-trigger').trigger('click')
+    const btn = w.findAll('.pop-item').find((b) => b.text().includes('退出登录'))
+    expect(btn).toBeTruthy()
+    await btn.trigger('click')
+    expect(assign).toHaveBeenCalledWith(MissionRepository.signOutUrl())
+    w.unmount()
+    restore()
+  })
+
+  it('未登录：面板显示忘记密码与登录入口', async () => {
+    const store = useMissionStore()
+    const { assign, restore } = mockLocation()
     store.authUser = null
     store.forgotPasswordUrl = 'https://auth.example.com/forgot-password'
     const w = mount(AppSidebar)
-    const btn = w.findAll('.side-auth-btn').find((b) => b.text().includes('忘记密码'))
-    expect(btn).toBeTruthy()
-    await btn.trigger('click')
+
+    await w.find('.side-user-trigger').trigger('click')
+    const forgot = w.findAll('.pop-item').find((b) => b.text().includes('忘记密码'))
+    const login = w.findAll('.pop-item').find((b) => b.text().includes('登录'))
+    expect(forgot).toBeTruthy()
+    expect(login).toBeTruthy()
+    await forgot.trigger('click')
     expect(assign).toHaveBeenCalledWith(store.forgotPasswordUrl)
     w.unmount()
-    window.location = original
+    restore()
+  })
+
+  it('折叠态仍显示头像按钮，点击可打开面板', async () => {
+    const store = useMissionStore()
+    store.authUser = { name: 'Joe_Jin' }
+    const w = mount(AppSidebar)
+    await w.find('.side-toggle').trigger('click')
+
+    expect(w.find('.app-sidebar').classes()).toContain('collapsed')
+    expect(w.find('.side-user-trigger').exists()).toBe(true)
+    await w.find('.side-user-trigger').trigger('click')
+    expect(w.find('.user-popover').exists()).toBe(true)
+    w.unmount()
   })
 })
