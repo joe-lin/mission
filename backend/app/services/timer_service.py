@@ -162,11 +162,19 @@ async def cancel_timer(
     actor_ref: str = "", request_id: str = "",
 ) -> dict:
     """取消定时器（追加 cancel 行，后行覆盖即不再活跃）。"""
-    # 用户隔离：只允许创建者取消；历史空 actor_ref 的 timer 不限制。
+    # 用户隔离：只要该用户曾创建/更新过这个 timer 就允许取消。
+    # 不能用最新一行的 created_by 判断——历史周期推进曾用 "server" 覆盖归属，
+    # 那之后连原创建者都删不掉（前端还静默失败）。老数据全为空归属则保持兼容放行。
     if actor_ref:
-        latest = await latest_timer_set(session, timer_id)
-        owner = str((latest or {}).get("created_by") or "")
-        if owner and owner != actor_ref:
+        rows = (await session.execute(
+            select(AuditLog.actor_ref).where(
+                AuditLog.target_type == TARGET_TYPE,
+                AuditLog.target_id == str(timer_id),
+                AuditLog.action == "timer_set",
+            )
+        )).scalars().all()
+        owners = {str(r or "") for r in rows}
+        if owners - {""} and actor_ref not in owners:
             raise ValueError("只能取消自己创建的自动化任务")
     await audit_repo.insert_audit(session, {
         "event_id": event_id,

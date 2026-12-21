@@ -964,7 +964,17 @@ export const useMissionStore = defineStore('mission', {
       } catch (e) { this.timersError = e.message; return null }
     },
     async removeTimer(id) {
-      await MissionRepository.deleteTimer(id); await this.loadTimers()
+      try {
+        await MissionRepository.deleteTimer(id)
+        this.timersError = null
+        await this.loadTimers()
+        return true
+      } catch (e) {
+        // 删除失败必须可见：页面已有 timersError 的 role=alert 展示位。
+        this.timersError = e.message
+        await this.loadTimers()
+        return false
+      }
     },
 
     // ===== 全局记忆 =====

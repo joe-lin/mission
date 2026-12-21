@@ -12,12 +12,18 @@ from app.services import timer_service
 async def db_session(migrated_engine):
     Session = async_sessionmaker(migrated_engine, expire_on_commit=False)
     async with Session() as s:
+        ids = (
+            'timer-owner-a', 'timer-owner-b', 'timer-legacy',
+            'timer-owner-prompt', 'timer-owner-advance',
+            'timer-owner-server', 'timer-owner-other',
+        )
+        params = {f"p{i}": tid for i, tid in enumerate(ids)}
+        placeholders = ','.join(f":p{i}" for i in range(len(ids)))
+        await s.execute(
+            text(f"DELETE FROM audit_log WHERE target_id IN ({placeholders})"), params
+        )
         await s.execute(text(
-            "DELETE FROM audit_log WHERE target_id IN ('timer-owner-a','timer-owner-b','timer-legacy')"
-        ))
-        await s.execute(text(
-            "DELETE FROM event WHERE event_id LIKE 'timer:fire:timer-owner-a%' "
-            "OR event_id LIKE 'timer:fire:timer-owner-b%' "
+            "DELETE FROM event WHERE event_id LIKE 'timer:fire:timer-owner-%' "
             "OR event_id LIKE 'timer:fire:timer-legacy%'"
         ))
         await s.commit()
@@ -106,6 +112,43 @@ async def test_advance_due_at_keeps_creator(db_session):
     latest = await timer_service.latest_timer_set(db_session, "timer-owner-advance")
     assert latest["created_by"] == "user:A"
     assert latest["next_due_at"] == "2000-01-04 00:00:00"
+
+
+@pytest.mark.asyncio
+async def test_creator_can_cancel_after_server_overwrote_latest_owner(db_session):
+    """历史周期推进把最新行归属改成 server 后，原创建者仍应能删除。"""
+    await timer_service.set_timer(
+        db_session, timer_id="timer-owner-server", kind="schedule",
+        due_at="2000-01-05T00:00:00Z", prompt="周期任务",
+        interval_s=86400, actor_ref="user:A",
+    )
+    await db_session.commit()
+    await timer_service.advance_due_at(
+        db_session, timer_id="timer-owner-server",
+        next_due_at="2000-01-06 00:00:00", actor_ref="server",
+    )
+    await db_session.commit()
+
+    out = await timer_service.cancel_timer(
+        db_session, timer_id="timer-owner-server", actor_ref="user:A"
+    )
+    assert out["status"] == "cancelled"
+    remaining = await timer_service.list_timers(db_session, actor_ref="user:A")
+    assert all(t["timer_id"] != "timer-owner-server" for t in remaining)
+
+
+@pytest.mark.asyncio
+async def test_other_user_cannot_cancel(db_session):
+    """非创建者仍不能删除别人的 timer。"""
+    await timer_service.set_timer(
+        db_session, timer_id="timer-owner-other", kind="follow_up",
+        due_at="2000-01-07T00:00:00Z", prompt="别人的任务", actor_ref="user:A",
+    )
+    await db_session.commit()
+    with pytest.raises(ValueError, match="只能取消自己创建的"):
+        await timer_service.cancel_timer(
+            db_session, timer_id="timer-owner-other", actor_ref="user:B"
+        )
 
 
 @pytest.mark.asyncio
