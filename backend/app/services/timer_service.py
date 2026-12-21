@@ -245,7 +245,12 @@ async def dispatch_due_timers(session: AsyncSession) -> dict:
                 session, event_id=event_id, source="timer", type="timer.fired",
                 subject=timer_id,
                 tx=f"定时器触发：{timer_id} · {timer.get('prompt', '')[:40]}",
-                payload={"status": "done", "session_id": f"timer:{timer_id}"},
+                payload={
+                    "status": "done", "session_id": f"timer:{timer_id}",
+                    # 用户创建 timer 时填写的任务内容属于本机指令，随事件传给 worker，
+                    # 否则 Agent 只拿到泛化的「分析事件」文案，不会执行真正的定时任务。
+                    "timer_prompt": str(timer.get("prompt") or ""),
+                },
                 actor_ref=owner, request_id="",
             )
 

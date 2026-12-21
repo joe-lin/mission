@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { toUtcStamp, fromUtcStamp, formatEmbeddedTimestamps } from '../src/domain/format.js'
+import { toUtcStamp, fromUtcStamp, formatEmbeddedTimestamps, utcStampToDate } from '../src/domain/format.js'
 
 describe('时间格式工具', () => {
   it('toUtcStamp 把本地 datetime-local 输入转为标准 UTC 时间戳', () => {
@@ -27,6 +27,15 @@ describe('时间格式工具', () => {
   it('fromUtcStamp 对非法输入返回空串', () => {
     expect(fromUtcStamp('')).toBe('')
     expect(fromUtcStamp('not-a-date')).toBe('')
+  })
+
+  it('utcStampToDate 把无时区 UTC 时间戳按 UTC 解析，而非浏览器本地时间', () => {
+    const d = utcStampToDate('2026-12-21 09:00:00')
+    expect(d).not.toBeNull()
+    expect(d.getUTCHours()).toBe(9)
+    expect(d.getUTCMinutes()).toBe(0)
+    expect(utcStampToDate('2026-12-19T15:29:00.000Z').toISOString()).toBe('2026-12-19T15:29:00.000Z')
+    expect(utcStampToDate('bad')).toBeNull()
   })
 
   it('formatEmbeddedTimestamps 把文本内嵌 ISO 串转本地格式，且不带时区串', () => {

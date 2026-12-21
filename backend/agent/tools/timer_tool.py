@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import contextvars
 import json
+import os
 import re
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 from app.core.logging import get_logger
 
@@ -44,6 +46,20 @@ _RELATIVE_RE = re.compile(r"(\d+)\s*(分钟|小时|天)\s*(后|之后|以后)", 
 _UNIT_SECONDS = {"分钟": 60, "小时": 3600, "天": 86400}
 
 
+def _local_tzinfo():
+    """用户口语里的「9点」按服务所在时区解释（容器已设 TZ=Asia/Shanghai）。
+
+    优先读 TZ 环境变量，便于测试与部署切换；无效时回落到进程本地时区/UTC。
+    """
+    name = os.getenv("TZ", "").strip()
+    if name:
+        try:
+            return ZoneInfo(name)
+        except Exception:  # noqa: BLE001 - 无效 TZ 不应让定时器创建失败
+            pass
+    return datetime.now().astimezone().tzinfo or timezone.utc
+
+
 def parse_due_at(due_at: str = "", due_at_text: str = "") -> tuple[str, int]:
     """把 agent 给出的时间转成 (标准 UTC due_at, interval_s)。
 
@@ -72,12 +88,14 @@ def parse_due_at(due_at: str = "", due_at_text: str = "") -> tuple[str, int]:
         return "", 0
     hour = int(m.group(1)) % 24
     minute = int(m.group(2) or 0) % 60
-    now = datetime.now(timezone.utc)
-    due = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
-    if due <= now:
-        due += timedelta(days=1)
+    local_tz = _local_tzinfo()
+    now_local = datetime.now(local_tz)
+    due_local = now_local.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if due_local <= now_local:
+        due_local += timedelta(days=1)
     interval = 86400 if _DAILY_RE.search(text) else 0
-    return due.strftime("%Y-%m-%d %H:%M:%S"), interval
+    # 本地时刻 → UTC 存储；后端调度统一按 UTC 比较，前端再转回本地显示。
+    return due_local.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"), interval
 
 
 def create_timer(

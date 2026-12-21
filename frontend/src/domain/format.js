@@ -40,13 +40,21 @@ export function toUtcStamp(localInput) {
     + `${p(d.getUTCHours())}:${p(d.getUTCMinutes())}:${p(d.getUTCSeconds())}`
 }
 
+// 后端 due_at / next_due_at 是 UTC 'YYYY-MM-DD HH:MM:SS'（无时区标识）。
+// 绝不能交给 new Date() 按浏览器本地时区解释；统一补 Z 后再解析。
+export function utcStampToDate(stamp) {
+  if (!stamp || typeof stamp !== 'string') return null
+  const hasTz = /(?:Z|[+-]\d{2}:?\d{2})$/.test(stamp)
+  const iso = stamp.replace(' ', 'T') + (hasTz ? '' : 'Z')
+  const d = new Date(iso)
+  return Number.isNaN(d.getTime()) ? null : d
+}
+
 // toUtcStamp 的逆运算：项目标准 UTC 时间戳 → datetime-local 所需的本地时间串。
 // 兼容 ISO（带 T/Z）与标准空格格式；用于编辑自动化任务时把下次触发时间回填表单。
 export function fromUtcStamp(stamp) {
-  if (!stamp || typeof stamp !== 'string') return ''
-  const iso = stamp.includes('T') ? stamp : stamp.replace(' ', 'T') + (/(?:Z|[+-]\d{2}:?\d{2})$/.test(stamp) ? '' : 'Z')
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return ''
+  const d = utcStampToDate(stamp)
+  if (!d) return ''
   const p = (n) => String(n).padStart(2, '0')
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`
 }

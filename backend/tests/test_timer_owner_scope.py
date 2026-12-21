@@ -65,6 +65,50 @@ async def test_due_timer_event_is_owned_by_creator(db_session):
 
 
 @pytest.mark.asyncio
+async def test_due_timer_event_carries_prompt_to_agent(db_session):
+    """timer 触发事件的 payload 带用户填写的任务，_build_prompt 优先用它。"""
+    import json
+
+    from app.services import event_worker
+
+    await timer_service.set_timer(
+        db_session, timer_id="timer-owner-prompt", kind="follow_up",
+        due_at="2000-01-02T00:00:00Z", prompt="拉取数据并生成日报", actor_ref="user:A",
+    )
+    await db_session.commit()
+    await timer_service.dispatch_due_timers(db_session)
+
+    ev = await event_repo.get_event(
+        db_session, "timer:fire:timer-owner-prompt:2000-01-02T00:00:00Z", actor_ref=""
+    )
+    assert ev is not None
+    assert json.loads(ev.payload_json or "{}").get("timer_prompt") == "拉取数据并生成日报"
+
+    prompt, _ = event_worker._build_prompt(
+        ev, {}, {"instruction_task": "分析事件并给出处理建议"}
+    )
+    assert "拉取数据并生成日报" in prompt
+    assert "分析事件并给出处理建议" not in prompt
+
+
+@pytest.mark.asyncio
+async def test_advance_due_at_keeps_creator(db_session):
+    """周期推进只更新 next_due_at，不把归属改成 server。"""
+    await timer_service.set_timer(
+        db_session, timer_id="timer-owner-advance", kind="schedule",
+        due_at="2000-01-03T00:00:00Z", prompt="周期任务",
+        interval_s=86400, actor_ref="user:A",
+    )
+    await db_session.commit()
+    await timer_service.advance_due_at(
+        db_session, timer_id="timer-owner-advance", next_due_at="2000-01-04 00:00:00"
+    )
+    latest = await timer_service.latest_timer_set(db_session, "timer-owner-advance")
+    assert latest["created_by"] == "user:A"
+    assert latest["next_due_at"] == "2000-01-04 00:00:00"
+
+
+@pytest.mark.asyncio
 async def test_legacy_timer_without_owner_stays_globally_visible(db_session):
     """老 timer（无创建者）触发后归属空串，任何用户都能看到，保持兼容。"""
     await timer_service.set_timer(

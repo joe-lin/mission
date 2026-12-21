@@ -7,15 +7,18 @@ from agent.runtime import intent_rules, tool_registry
 from tools import chat_tools, timer_tool
 
 
-def test_parse_due_at_daily_and_absolute():
+def test_parse_due_at_daily_and_absolute(monkeypatch):
+    # 生产容器 TZ=Asia/Shanghai：口语「每天9点」= 北京 09:00 = UTC 01:00。
+    monkeypatch.setenv("TZ", "Asia/Shanghai")
     due, interval = timer_tool.parse_due_at(due_at_text="每天9点")
-    assert re.match(r"^\d{4}-\d{2}-\d{2} 09:00:00$", due)
+    assert re.match(r"^\d{4}-\d{2}-\d{2} 01:00:00$", due)
     assert interval == 86400
 
     due, interval = timer_tool.parse_due_at(due_at_text="每天 9:30")
-    assert due.endswith("09:30:00")
+    assert due.endswith("01:30:00")
     assert interval == 86400
 
+    # 标准格式是前端 toUtcStamp 写入的 UTC 串，保持原样不再二次换算。
     due, interval = timer_tool.parse_due_at(due_at="2026-12-21 09:00:00")
     assert due == "2026-12-21 09:00:00"
     assert interval == 0

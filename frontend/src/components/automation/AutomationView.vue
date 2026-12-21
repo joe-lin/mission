@@ -118,7 +118,7 @@
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useMissionStore } from '@/stores/mission.js'
-import { fromUtcStamp, toUtcStamp } from '@/domain/format.js'
+import { fromUtcStamp, toUtcStamp, utcStampToDate } from '@/domain/format.js'
 import AppButton from '@/components/common/AppButton.vue'
 
 const store = useMissionStore()
@@ -253,8 +253,8 @@ function formatInterval(seconds) {
 
 function formatDue(value) {
   if (!value) return '—'
-  const d = new Date(value)
-  if (Number.isNaN(d.getTime())) return value
+  const d = utcStampToDate(value)
+  if (!d) return value
   return d.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
 }
 </script>
