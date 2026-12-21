@@ -195,15 +195,20 @@ async def test_stale_processing_event_reclaimed(db_session):
     """worker 崩溃后租约过期的 processing 事件应重新可认领。"""
     from datetime import datetime, timedelta, timezone
     stale_at = (datetime.now(timezone.utc) - timedelta(seconds=1200)).strftime("%Y-%m-%d %H:%M:%S")
+    # 用独立 source 隔离：claim_pending_events 默认按 id 升序只取前 8 个 pending，
+    # 全套测试里前序用例残留的事件会把名额占满，导致本用例的 evt-stale 排不上。
+    stale_source = "stale-reclaim-test"
     await event_repo.append_event(
-        db_session, event_id="evt-stale", source="webhook", type="test.stale",
+        db_session, event_id="evt-stale", source=stale_source, type="test.stale",
         subject="stale", status="processing",
     )
     row = await event_repo.get_event(db_session, "evt-stale")
     row.available_at = stale_at  # 租约已过期
     await db_session.flush()
 
-    claimed = await event_repo.claim_pending_events(db_session, worker_id="w", lease_s=600)
+    claimed = await event_repo.claim_pending_events(
+        db_session, worker_id="w", lease_s=600, source=stale_source
+    )
     assert any(e.event_id == "evt-stale" for e in claimed)
     again = await event_repo.get_event(db_session, "evt-stale")
     assert again.status == "processing"
