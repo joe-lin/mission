@@ -840,10 +840,12 @@ async def _agent_flow_handler(inputs: dict, meta: dict) -> tuple[str, str]:
     existing_block = _existing_file_prompt(flow_inputs)
     if existing_block:
         flow_inputs["existing_file_prompt"] = existing_block
+    compose_output = bool(meta.get("compose_output"))
     kwargs = dict(
         steps=steps, inputs=flow_inputs,
         request_id=str(ctx.get("request_id") or ""),
         run_id=str(ctx.get("run_id") or ""),
+        compose_output=compose_output,
     )
     if live:
         loop = asyncio.get_running_loop()
@@ -854,7 +856,11 @@ async def _agent_flow_handler(inputs: dict, meta: dict) -> tuple[str, str]:
     else:
         result = agentflow_executor.run_pipeline(mode="dry_run", **kwargs)
 
-    from app.repositories import event_action_repo
+    from app.repositories import chat_repo, event_action_repo
+    step_labels = {
+        str(s.get("id") or s.get("name") or "step"): str(s.get("name") or s.get("id") or "step")
+        for s in steps if isinstance(s, dict)
+    }
     for step_id, output in (result.get("outputs") or {}).items():
         inputs[step_id] = str(output)
         inputs["execute"] = str(output)
@@ -868,6 +874,17 @@ async def _agent_flow_handler(inputs: dict, meta: dict) -> tuple[str, str]:
                 "run_mode": mode,
             }, request_id=str(ctx.get("request_id") or ""),
         )
+        # 逐 step 落制品：让中间角色（如交易员提案）正文可追溯、可见，
+        # 不再只留最后一个 step 或汇总文本。
+        if output and session is not None and hasattr(session, "add"):
+            sid = str(step_id)
+            artifact_id = f"art-{ctx.get('run_id', '')}-{meta.get('id', 'agentflow')}-{sid}"
+            await chat_repo.save_artifact(
+                session, artifact_id=artifact_id, run_id=str(ctx.get("run_id") or ""),
+                node_id=sid, name=step_labels.get(sid, sid), content=str(output),
+                actor_ref=str(ctx.get("actor_ref") or ""),
+                request_id=str(ctx.get("request_id") or ""),
+            )
     await session.commit()
 
     emit = ctx.get("emit")

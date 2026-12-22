@@ -2,7 +2,7 @@
 
 设计边界：
 - AgentFlow 只负责确定性 pipeline 编排（steps / variables / previous_result / history）；
-- 每个 step 是普通函数，内部仍走 Mission 的生产 Agent 工厂（tools=[]、只读指令），
+- 每个 step 是普通函数，内部仍走 Mission 的生产 Agent 工厂（tools=[]、只读边界），
   保证门禁、技能注入、审计和 dry_run 语义不被 AgentFlow 原生 LLM 调用绕过；
 - script 落盘、人工 gate、聊天闭环、run 状态机仍由 workflow_engine 负责。
 - dry_run 只做模板替换，不 import AgentFlow（无 LLM/无第三方依赖），保证离线可验证。
@@ -13,10 +13,13 @@ import json
 import re
 from typing import Any
 
-_READONLY_INSTRUCTIONS = (
-    "你是只读任务型 Agent。只依据给定输入完成本步骤，不联网、不发布、不写外部系统；"
-    "不输出任何密钥或个人信息；只输出本步骤要求的产物正文。"
+# 只读边界：不含身份声明，避免覆盖 role step 的真实角色人设。
+_READONLY_BOUNDARY = (
+    "【执行边界】只依据给定输入完成本步骤，不联网、不发布、不写外部系统；"
+    "不输出任何密钥或个人信息；按角色人设给出完整结论与建议，只输出本步骤要求的产物正文。"
 )
+# 无角色 step 的身份说明（普通只读任务型 Agent）。
+_READONLY_INSTRUCTIONS = "你是只读任务型 Agent。" + _READONLY_BOUNDARY
 _VAR_RE = re.compile(r"\{\{([A-Za-z0-9_-]+)\}\}")
 
 
@@ -41,6 +44,35 @@ def _build_variables(inputs: dict) -> dict:
     return variables
 
 
+def _step_label(spec: dict) -> str:
+    return str(spec.get("name") or spec.get("id") or spec.get("name") or "step")
+
+
+def build_role_persona(role: str, prompt: str) -> tuple[str, str]:
+    """返回 (role_id, persona)：角色原始人设为身份主体，叠加只读边界与本步任务。
+
+    绝不用只读指令覆盖 role_prompt，否则交易员等角色会退化为免责声明。
+    """
+    from agent.roles.registry import resolve_role_id, role_prompt
+    role_id = resolve_role_id(role) or role
+    base = str(role_prompt(role_id) or "").strip()
+    persona = "\n\n".join(
+        part for part in (base, _READONLY_BOUNDARY, str(prompt or "").strip()) if part
+    )
+    return role_id, persona
+
+
+def _compose_output(outputs: dict[str, str], steps: list[dict]) -> str:
+    """把各 step 正文按角色标题拼成一份汇总，确保中间步骤（如交易员提案）不被吞掉。"""
+    parts: list[str] = []
+    for spec in (steps or []):
+        sid = str(spec.get("id") or spec.get("name") or "step")
+        text = str(outputs.get(sid) or "").strip()
+        if text:
+            parts.append(f"## {_step_label(spec)}\n\n{text}")
+    return "\n\n---\n\n".join(parts) if parts else ""
+
+
 def _dry_run_pipeline(
     *, steps: list[dict], variables: dict, original_input: str,
 ) -> tuple[str, dict]:
@@ -61,8 +93,12 @@ def _dry_run_pipeline(
 def run_pipeline(
     *, steps: list[dict], inputs: dict | None = None,
     mode: str = "dry_run", request_id: str = "", run_id: str = "",
+    compose_output: bool = False,
 ) -> dict:
-    """同步执行 pipeline，返回最终输出与各 step 输出。"""
+    """同步执行 pipeline，返回最终输出与各 step 输出。
+
+    compose_output=True 时，最终输出为所有 step 正文的汇总（保留中间角色产出）。
+    """
     inputs = dict(inputs or {})
     variables = _build_variables(inputs)
     original_input = str(inputs.get("input") or inputs.get("request") or "")
@@ -82,7 +118,6 @@ def run_pipeline(
         def make_step(spec: dict):
             step_id = str(spec.get("id") or spec.get("name") or "step")
             prompt = str(spec.get("prompt") or "")
-            template = str(spec.get("template") or "")
             role = str(spec.get("role") or "")
 
             def _step(context) -> StepResult:
@@ -104,30 +139,28 @@ def run_pipeline(
                 intent_block = (
                     "【结构化意图（上游已识别，不得推翻；只补全执行细节）】\n" + raw_intent
                 ) if raw_intent else ""
-                instructions = "\n\n".join(
+                context_block = "\n\n".join(
                     part for part in (
-                        _READONLY_INSTRUCTIONS,
-                        prompt,
-                        intent_block,
-                        existing_block,
-                        attachment_block,
-                        skill_block,
+                        intent_block, existing_block, attachment_block, skill_block,
                     ) if part
                 )
                 action = (
                     f"【原始需求】\n{request}\n\n"
                     f"【上一步结果】\n{previous or '（无）'}\n\n"
-                    f"【本步骤】{step_id}"
+                    + (f"【附加上下文】\n{context_block}\n\n" if context_block else "")
+                    + f"【本步骤】{step_id}"
                 )
                 if role:
-                    # 内置角色 step：用真实 PraisonAI 角色 Agent 身份驱动
-                    # （与 agent_team_service / _real_agent_handler 同源），仍 tools=[] 只读。
-                    from agent.roles.registry import resolve_role_id
-                    role_id = resolve_role_id(role) or role
+                    # 内置角色 step：角色原始人设为身份主体，叠加只读边界与本步任务
+                    # （build_role_persona 保证不被只读指令覆盖 role_prompt）。
+                    role_id, persona = build_role_persona(role, prompt)
                     agent = agent_factory.build_role_agent(
-                        role_id, persona=instructions, tools=[],
+                        role_id, persona=persona, tools=[],
                     )
                 else:
+                    instructions = "\n\n".join(
+                        part for part in (_READONLY_INSTRUCTIONS, prompt, context_block) if part
+                    )
                     agent = agent_factory.build_agent(
                         name=step_id, instructions=instructions, tools=[],
                     )
@@ -150,8 +183,11 @@ def run_pipeline(
         result = flow.start(original_input)
         history = flow.get_history() if hasattr(flow, "get_history") else []
 
+    final_output = _compose_output(outputs, steps) if compose_output else str(
+        (result or {}).get("output") or ""
+    ) if isinstance(result, dict) else str(result or "")
     return {
-        "output": str((result or {}).get("output") or "") if isinstance(result, dict) else str(result or ""),
+        "output": final_output,
         "outputs": outputs,
         "steps": [
             {"step": str(x.get("step") or ""), "status": str(x.get("status") or "")}

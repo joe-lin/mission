@@ -78,7 +78,8 @@ def stock_investment_workflow() -> WorkflowDefinition:
         ("social-data", "社媒情绪", "script", "none", [], 0, 3, "", "[社媒情绪] {{input}}"),
         ("news-data", "新闻资讯(AKShare)", "script", "none", ["run-params"], 0, 4, "", "[新闻资讯] {{input}}"),
         ("debate", "多角色辩论（AgentFlow）", "agent_flow", "deliberation", DATA, 1, 0,
-         "由 AgentFlow 顺序编排 8 个内置股票角色完成双辩论与终裁。", "[辩论终裁] {{debate}}"),
+         "由 AgentFlow 顺序编排 8 个内置股票角色完成双辩论与终裁。",
+         "[辩论终裁] {{market-data}} {{social-data}} {{news-data}} {{fundamentals-data}}"),
         ("confirm", "人工确认决策", "human_gate", "none", ["debate"], 2, 0,
          "请人工确认最终投资评级与行动计划。", ""),
         ("execution", "执行落地", "script", "none", ["confirm"], 3, 0,
@@ -109,6 +110,8 @@ def stock_investment_workflow() -> WorkflowDefinition:
             meta.update({
                 "engine": "agentflow",
                 "steps": flow_steps,
+                # 汇总各角色正文：交易员提案等中间步骤不因收拢被吞掉。
+                "compose_output": True,
             })
         if node_id == "run-params":
             # 前端从 form_fields 弹出运行参数输入框；本节点自身不产生输出。

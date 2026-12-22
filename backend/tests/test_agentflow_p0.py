@@ -114,3 +114,40 @@ async def test_p0_workflow_dry_run_end_to_end(
     flow_node = next(s for s in state.node_states if s.node_id == flow_node_id)
     assert flow_node.status == "succeeded", f"节点失败: {flow_node.error or flow_node.output}"
     assert "{{" not in (flow_node.output or ""), "dry_run 输出不应残留未替换占位符"
+
+
+def test_compose_output_keeps_middle_step():
+    """compose_output 汇总所有 step 正文，交易员等中间步骤不被末步吞掉。"""
+    from agent.runtime.agentflow_executor import run_pipeline
+
+    steps = [
+        {"id": "trader", "name": "交易员提案", "template": "[交易员] 建议买入"},
+        {"id": "portfolio", "name": "组合经理终裁", "template": "[终裁] {{trader}} → 持有"},
+    ]
+    res = run_pipeline(
+        steps=steps, inputs={"request": "分析 002304"},
+        mode="dry_run", compose_output=True,
+    )
+    assert "交易员提案" in res["output"]
+    assert "[交易员] 建议买入" in res["output"]
+    assert "组合经理终裁" in res["output"]
+    assert res["outputs"]["trader"] == "[交易员] 建议买入"
+
+
+def test_role_persona_keeps_original_role_prompt():
+    """role step 的人设必须以角色原始 prompt 为主体，不被只读边界覆盖。"""
+    from agent.runtime.agentflow_executor import build_role_persona
+
+    role_id, persona = build_role_persona("stock_trader", "【本节点任务】给出交易提案")
+    assert role_id == "stock_trader"
+    assert "你是股票交易员" in persona
+    assert "给出明确的买入/卖出/持有建议" in persona
+    assert "【本节点任务】给出交易提案" in persona
+    assert "【执行边界】" in persona
+    assert not persona.startswith("你是只读任务型 Agent")
+
+
+def test_debate_node_enables_compose_output():
+    from app.workflows.stock_investment.workflow import stock_investment_workflow
+    nodes = _wf_ids(stock_investment_workflow())
+    assert nodes["debate"].meta.get("compose_output") is True

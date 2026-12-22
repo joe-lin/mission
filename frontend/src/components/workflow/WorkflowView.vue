@@ -189,18 +189,30 @@
         </div>
       </div>
       <aside v-show="page === 'instances'" class="wf-side">
+        <div class="refresh-controls">
+          <div class="refresh-mode" role="group" aria-label="刷新模式">
+            <button type="button" :class="{ active: refreshMode === 'manual' }" @click="setRefreshMode('manual')">手动</button>
+            <button type="button" :class="{ active: refreshMode === 'auto' }" @click="setRefreshMode('auto')">自动</button>
+          </div>
+          <label v-if="refreshMode === 'auto'" class="refresh-interval">
+            间隔
+            <select :value="refreshInterval" aria-label="自动刷新间隔" @change="setRefreshInterval($event.target.value)">
+              <option v-for="s in intervalOptions" :key="s" :value="s">{{ s }} 秒</option>
+            </select>
+          </label>
+        </div>
         <div class="wf-side-heading">
           <span class="wf-side-title">运行状态</span>
           <span class="wf-side-actions">
             <button
-              v-if="runStatus === 'running' || runStatus === 'waiting'" type="button" class="wf-refresh"
-              :disabled="operating" @click="stopRun(runId)"
-            >停止</button>
-            <button
               type="button" class="wf-refresh" :disabled="!runId || refreshing || starting"
               :title="runId ? '重新拉取当前运行的状态与历史' : '尚无运行可刷新'"
-              @click="refreshRun"
+              @click="refreshRun()"
             >{{ refreshing ? '刷新中…' : '刷新' }}</button>
+            <button
+              v-if="runStatus === 'running' || runStatus === 'waiting'" type="button" class="wf-refresh wf-refresh-danger"
+              :disabled="operating" @click="stopRun(runId)"
+            >停止</button>
           </span>
         </div>
         <div v-if="!store.workflowRun" class="wf-empty">尚未运行</div>
@@ -411,6 +423,52 @@ const deleteTarget = ref(null)
 const deleting = ref(false)
 let source = null
 let loadSeq = 0  // 加载令牌：快速切换时旧响应不得覆盖新画布
+
+// ===== 刷新模式：manual（默认，仅手动点刷新）/ auto（按间隔轮询）=====
+const REFRESH_MODE_KEY = 'mission_workflow_instances_refresh_mode'
+const REFRESH_INTERVAL_KEY = 'mission_workflow_instances_refresh_interval'
+const intervalOptions = [5, 10, 15, 30, 60]
+
+function readSetting(key, fallback) {
+  try { return localStorage.getItem(key) ?? fallback } catch { return fallback }
+}
+function writeSetting(key, value) {
+  try { localStorage.setItem(key, String(value)) } catch { /* localStorage 不可用时忽略 */ }
+}
+
+const savedMode = readSetting(REFRESH_MODE_KEY, 'manual')
+const refreshMode = ref(savedMode === 'auto' ? 'auto' : 'manual')
+const savedInterval = Number(readSetting(REFRESH_INTERVAL_KEY, '15'))
+const refreshInterval = ref(intervalOptions.includes(savedInterval) ? savedInterval : 15)
+let refreshTimer = null
+
+function stopAutoRefresh() {
+  if (refreshTimer !== null) {
+    clearInterval(refreshTimer)
+    refreshTimer = null
+  }
+}
+function startAutoRefresh() {
+  stopAutoRefresh()
+  if (refreshMode.value !== 'auto' || page.value !== 'instances') return
+  refreshTimer = setInterval(() => {
+    if (refreshing.value || starting.value || store.workflowLoading) return
+    if (document.visibilityState === 'hidden') return
+    refreshRun(true)
+  }, refreshInterval.value * 1000)
+}
+function setRefreshMode(mode) {
+  refreshMode.value = mode === 'auto' ? 'auto' : 'manual'
+  writeSetting(REFRESH_MODE_KEY, refreshMode.value)
+}
+function setRefreshInterval(seconds) {
+  const n = Number(seconds)
+  if (!intervalOptions.includes(n)) return
+  refreshInterval.value = n
+  writeSetting(REFRESH_INTERVAL_KEY, n)
+}
+
+watch([refreshMode, refreshInterval, page], startAutoRefresh)
 
 function updatedAtMs(wf) {
   const raw = String(wf?.updated_at || '')
@@ -706,7 +764,7 @@ async function openRunOutput(r, nodeId) {
   }
   toggleOutput(nodeId)
 }
-async function refreshRun() {
+async function refreshRun(silent = false) {
   if (!runId.value || refreshing.value) return
   refreshing.value = true
   try {
@@ -718,10 +776,12 @@ async function refreshRun() {
     await store.loadWorkflowRuns(workflowId.value, selectedVersion.value)
     // 刷新后重接 SSE：运行中是补上断开的流，终态则由 subscribe() 主动关闭。
     subscribe()
-    store.showToast(
-      refreshed ? '工作流状态已刷新' : `刷新失败：${store.workflowError || '请稍后再试'}`,
-      refreshed ? 'info' : 'error'
-    )
+    if (!silent) {
+      store.showToast(
+        refreshed ? '工作流状态已刷新' : `刷新失败：${store.workflowError || '请稍后再试'}`,
+        refreshed ? 'info' : 'error'
+      )
+    }
   } finally {
     refreshing.value = false
   }
@@ -1011,8 +1071,14 @@ watch(runId, (id) => {
   if (index >= 0) historyPage.value = Math.floor(index / historyPageSize.value) + 1
 })
 
-onMounted(load)
-onUnmounted(closeStream)
+onMounted(() => {
+  load()
+  startAutoRefresh()
+})
+onUnmounted(() => {
+  closeStream()
+  stopAutoRefresh()
+})
 </script>
 
 <style scoped>
@@ -1096,6 +1162,13 @@ onUnmounted(closeStream)
 .wf-side-actions { display: inline-flex; gap: 5px; }
 .wf-refresh { flex: 0 0 auto; padding: 3px 8px; border: 1px solid var(--chat-brand, #8DB89E); border-radius: 5px; background: transparent; color: var(--chat-brand-strong, #6F9C82); cursor: pointer; font-size: var(--fs-10); font-family: var(--sans); white-space: nowrap; }
 .wf-refresh:disabled { opacity: .5; cursor: not-allowed; }
+.wf-refresh-danger { border-color: var(--bad, #d9534f); color: var(--bad, #d9534f); }
+.refresh-controls { display: flex; align-items: center; gap: var(--s2); margin-bottom: 8px; flex-wrap: wrap; }
+.refresh-mode { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.refresh-mode button { border: 0; background: transparent; color: var(--muted); padding: 3px 8px; font-size: var(--fs-10); cursor: pointer; }
+.refresh-mode button.active { background: var(--accent-soft); color: var(--accent-strong); font-weight: var(--fw-600); }
+.refresh-interval { display: inline-flex; align-items: center; gap: 3px; color: var(--muted); font-size: var(--fs-10); }
+.refresh-interval select { border: 1px solid var(--line); border-radius: 6px; background: var(--paper, #fff); color: var(--ink); padding: 2px 4px; font-size: var(--fs-10); }
 .wf-events-title { margin-top: 16px; }
 .wf-empty { font-size: var(--fs-10); color: var(--muted); padding: 6px 0; }
 .wf-run-id { font-size: var(--fs-10); color: var(--muted); display: flex; align-items: center; gap: 6px; }
