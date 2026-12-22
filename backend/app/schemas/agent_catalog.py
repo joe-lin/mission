@@ -116,6 +116,18 @@ class CustomTeamIn(BaseModel):
     request_id: str = ""
 
 
+class TeamConfigIn(BaseModel):
+    """专家团编辑：名称/描述/分类/成员/负责人/标签。内置团走覆盖快照，自定义团原地更新。"""
+    name: str = Field(min_length=1, max_length=40)
+    description: str = Field(default="", max_length=200)
+    category: str = Field(default="custom", max_length=32)
+    member_ids: list[str] = Field(default_factory=list, max_length=16)
+    leader_agent_id: str = Field(default="", max_length=64)
+    tags: list[str] = Field(default_factory=list, max_length=8)
+    actor_ref: str = ""
+    request_id: str = ""
+
+
 class AgentChatIn(BaseModel):
     """群聊里 @某 agent 的单轮问答（无状态：window 由前端随请求带上）。"""
     message: str = Field(min_length=1)

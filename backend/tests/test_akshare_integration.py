@@ -71,7 +71,18 @@ def test_workflow_definition_has_akshare_nodes():
     assert nodes["fundamentals-data"].script_path == "scripts/stock_fundamentals.py"
     assert nodes["news-data"].script_path == "scripts/stock_news.py"
     assert nodes["run-params"].meta["form_fields"][0]["key"] == "symbol"
-    assert nodes["bull"].depends_on == ["market-data", "social-data", "news-data", "fundamentals-data"]
+    # P0：8 个角色辩论由单个 agent_flow 节点编排，依赖四路数据
+    debate = nodes["debate"]
+    assert debate.kind == "agent_flow"
+    assert set(debate.depends_on) == {"market-data", "social-data", "news-data", "fundamentals-data"}
+    roles = [s["role"] for s in debate.meta["steps"]]
+    assert roles == [
+        "bull_researcher", "bear_researcher", "research_manager", "stock_trader",
+        "aggressive_risk", "neutral_risk", "conservative_risk", "portfolio_manager",
+    ]
+    # 人工关口仍在，且依赖辩论节点
+    assert nodes["confirm"].kind == "human_gate"
+    assert nodes["confirm"].depends_on == ["debate"]
     # 校验定义合法性（depends_on/边端点）
     assert len(wf.edges) >= len(wf.nodes)
 

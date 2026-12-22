@@ -104,6 +104,10 @@
                 v-if="!isTeams && store.isAdmin" type="button" class="card-config"
                 title="配置提示词、工具、技能" @click="openConfig(item)"
               >配置</button>
+              <button
+                v-if="isTeams && (!item.builtin || store.isAdmin)" type="button" class="card-config"
+                title="编辑名称、描述、成员" @click="openEditTeam(item)"
+              >编辑</button>
               <button v-if="!item.builtin" type="button" class="card-del" title="删除" @click="onDelete(item)">删除</button>
             </div>
           </article>
@@ -114,7 +118,7 @@
     <!-- 自定义创建弹窗 -->
     <div v-if="createOpen" class="modal-mask" @click.self="createOpen = false">
       <div class="modal-box" role="dialog" aria-modal="true">
-        <div class="modal-title">{{ mode === 'teams' ? '创建我的专家团' : '创建我的智能体' }}</div>
+        <div class="modal-title">{{ editingTeamId ? '编辑专家团' : (mode === 'teams' ? '创建我的专家团' : '创建我的智能体') }}</div>
         <label class="field"><span>名称</span><input v-model="form.name" maxlength="40" placeholder="例如：增长分析团" /></label>
         <label class="field"><span>描述</span><input v-model="form.description" maxlength="200" placeholder="一句话说明用途" /></label>
         <template v-if="mode === 'teams'">
@@ -228,6 +232,9 @@ const category = ref('all')
 const createOpen = ref(false)
 const creating = ref(false)
 const formError = ref('')
+const editingTeamId = ref('')
+const editTeamBuiltin = ref(false)
+const editTeamTags = ref([])
 const form = reactive({ name: '', description: '', prompt: '', avatar: '🤖', member_ids: [], leader_agent_id: '', tools: [], skills: [] })
 function agentName(id) {
   const a = (store.agentCatalog.agents || []).find((x) => x.id === id)
@@ -369,8 +376,20 @@ function shortBinding(binding) {
 }
 
 function openCreate() {
+  editingTeamId.value = ''
   form.name = ''; form.description = ''; form.prompt = ''; form.avatar = '🤖'; form.member_ids = []; form.leader_agent_id = ''
   form.tools = ['web_search']; form.skills = []
+  formError.value = ''
+  createOpen.value = true
+}
+function openEditTeam(item) {
+  editingTeamId.value = item.id
+  editTeamBuiltin.value = !!item.builtin
+  editTeamTags.value = [...(item.tags || [])]
+  form.name = item.name || ''
+  form.description = item.description || ''
+  form.member_ids = (item.members || []).map((m) => m.agent_id).filter(Boolean)
+  form.leader_agent_id = item.leader_agent_id && form.member_ids.includes(item.leader_agent_id) ? item.leader_agent_id : ''
   formError.value = ''
   createOpen.value = true
 }
@@ -387,16 +406,25 @@ async function submitCreate() {
   if (isTeams.value && !form.member_ids.length) { formError.value = '请至少选择一位成员'; return }
   creating.value = true
   formError.value = ''
+  const isTeamEdit = isTeams.value && !!editingTeamId.value
   const payload = isTeams.value
-    ? { name: form.name.trim(), description: form.description.trim(), member_ids: form.member_ids.slice(), leader_agent_id: form.leader_agent_id, tags: [] }
+    ? {
+      name: form.name.trim(), description: form.description.trim(),
+      category: editTeamBuiltin.value ? (store.teamCatalog.teams.find((t) => t.id === editingTeamId.value)?.category || 'custom') : 'custom',
+      member_ids: form.member_ids.slice(), leader_agent_id: form.leader_agent_id, tags: editTeamTags.value.slice(),
+    }
     : {
       name: form.name.trim(), description: form.description.trim(), prompt: form.prompt.trim(),
       avatar: form.avatar || '🤖', tools: form.tools.slice(), skills: form.skills.slice()
     }
-  const out = isTeams.value ? await store.addTeam(payload) : await store.addAgent(payload)
+  let out
+  if (isTeamEdit) out = await store.updateTeamConfig(editingTeamId.value, payload)
+  else out = isTeams.value ? await store.addTeam(payload) : await store.addAgent(payload)
   creating.value = false
-  if (out) createOpen.value = false
-  else formError.value = '创建失败，请稍后重试'
+  if (out) {
+    createOpen.value = false
+    store.showToast(isTeamEdit ? '专家团已更新' : (isTeams.value ? '专家团已创建' : '智能体已创建'))
+  } else formError.value = store.catalogError || (isTeamEdit ? '保存失败，请稍后重试' : '创建失败，请稍后重试')
 }
 async function openConfig(item) {
   if (!store.isAdmin) {

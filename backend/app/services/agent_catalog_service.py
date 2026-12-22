@@ -10,7 +10,7 @@ from app.core.errors import ValidationError
 from app.repositories import chat_repo
 from app.schemas.agent_catalog import (
     AgentConfigIn, AgentListOut, AgentOut, CustomAgentIn, CustomTeamIn,
-    TeamListOut, TeamMemberOut, TeamOut,
+    TeamConfigIn, TeamListOut, TeamMemberOut, TeamOut,
 )
 from agent.roles import registry as role_registry
 
@@ -211,14 +211,32 @@ async def resolve_agent_prompt(session, agent_id: str) -> tuple[str, str]:
     return _with_capabilities(prompt, list(cfg.get("tools") or []), list(cfg.get("skills") or [])), name
 
 
+def _preset_team_ids() -> set[str]:
+    return {str(t["id"]) for t in _PRESET_TEAMS}
+
+
+async def _team_config_map(session) -> dict[str, dict]:
+    return {
+        str(item.get("id") or ""): item
+        for item in await _custom_items(session, "team_config")
+    }
+
+
 async def list_teams(session) -> TeamListOut:
     teams: list[TeamOut] = []
+    overrides = await _team_config_map(session)
     for t in _PRESET_TEAMS:
+        cfg = overrides.get(str(t["id"])) or {}
+        name = str(cfg.get("name") or t["name"])
+        description = str(cfg.get("description") or t["description"])
+        category = str(cfg.get("category") or t["category"])
+        members = [str(m) for m in cfg.get("member_ids")] if cfg.get("member_ids") else list(t["members"])
+        tags = list(cfg.get("tags")) if cfg.get("tags") else list(t["tags"])
         teams.append(TeamOut(
-            id=t["id"], name=t["name"], description=t["description"],
-            category=t["category"], category_label=_label(t["category"]),
-            members=[_member(m) for m in t["members"]],
-            builtin=True, tags=t["tags"],
+            id=t["id"], name=name, description=description,
+            category=category, category_label=_label(category),
+            members=[_member(m) for m in members],
+            builtin=True, tags=tags,
         ))
     for item in await _custom_items(session, "custom_team"):
         teams.append(TeamOut(
@@ -293,6 +311,53 @@ async def create_team(session, body: CustomTeamIn) -> TeamOut:
         members=[_member(m) for m in body.member_ids],
         builtin=False, tags=body.tags, created_at=created_at,
         leader_agent_id=leader,
+    )
+
+
+async def get_team_config(session, team_id: str) -> TeamOut | None:
+    return next((t for t in (await list_teams(session)).teams if t.id == team_id), None)
+
+
+async def save_team_config(session, team_id: str, body: TeamConfigIn) -> TeamOut | None:
+    """编辑专家团：内置团写 team_config 覆盖快照，自定义团原地更新 custom_team。"""
+    existing = await get_team_config(session, team_id)
+    if existing is None:
+        return None
+    leader = body.leader_agent_id if body.leader_agent_id in body.member_ids else ""
+    payload = {
+        "id": team_id, "name": body.name, "description": body.description,
+        "category": body.category, "member_ids": body.member_ids,
+        "tags": body.tags, "leader_agent_id": leader,
+    }
+    if existing.builtin:
+        overrides = await _custom_items(session, "team_config")
+        kept = [i for i in overrides if str(i.get("id") or "") != team_id]
+        kept.append(payload)
+        await chat_repo.insert_catalog_snapshot(
+            session, "team_config", kept,
+            actor_ref=body.actor_ref, request_id=body.request_id,
+        )
+    else:
+        items = await _custom_items(session, "custom_team")
+        updated = False
+        for i in items:
+            if str(i.get("id") or "") == team_id:
+                i.update(payload)
+                updated = True
+                break
+        if not updated:
+            return None
+        await chat_repo.insert_catalog_snapshot(
+            session, "custom_team", items,
+            actor_ref=body.actor_ref, request_id=body.request_id,
+        )
+    await session.commit()
+    return TeamOut(
+        id=team_id, name=body.name, description=body.description,
+        category=body.category, category_label=_label(body.category),
+        members=[_member(m) for m in body.member_ids],
+        builtin=existing.builtin, tags=body.tags,
+        created_at=existing.created_at, leader_agent_id=leader,
     )
 
 

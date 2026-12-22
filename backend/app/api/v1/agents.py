@@ -17,6 +17,7 @@ from app.core.errors import NotFoundError, ValidationError
 from app.core.responses import success
 from app.schemas.agent_catalog import (
     AgentChatIn, AgentChatOut, AgentConfigIn, CustomAgentIn, CustomTeamIn,
+    TeamConfigIn,
 )
 from app.schemas.skill import CustomSkillIn
 from app.services import agent_catalog_service, agent_chat_service, skill_service
@@ -123,6 +124,37 @@ async def delete_team(
 ):
     ok = await agent_catalog_service.delete_custom(session, "custom_team", team_id)
     return success({"deleted": ok})
+
+
+@router.get("/teams/{team_id}/config")
+async def get_team_config(
+    team_id: str,
+    session: AsyncSession = Depends(get_session),
+):
+    out = await agent_catalog_service.get_team_config(session, team_id)
+    if out is None:
+        raise NotFoundError()
+    return success(out.model_dump())
+
+
+@router.put("/teams/{team_id}/config")
+async def save_team_config(
+    team_id: str,
+    body: TeamConfigIn,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+):
+    """编辑专家团：内置团仅管理员可改（覆盖快照），自定义团任何登录用户可改。"""
+    from app.core.roles import is_admin
+    existing = await agent_catalog_service.get_team_config(session, team_id)
+    if existing is None:
+        raise NotFoundError()
+    if existing.builtin and not is_admin(request):
+        raise ValidationError("内置专家团仅管理员可编辑（需管理员角色并重新登录刷新）")
+    actor_ref, request_id = _ctx(request)
+    body.actor_ref, body.request_id = actor_ref, request_id
+    out = await agent_catalog_service.save_team_config(session, team_id, body)
+    return success(out.model_dump())
 
 
 # ── 用户自定义 Skill ────────────────────────────────────────────────────────

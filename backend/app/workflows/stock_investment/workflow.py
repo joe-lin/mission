@@ -37,50 +37,52 @@ def stock_investment_workflow() -> WorkflowDefinition:
         dry_run 只预览脚本内容。未安装 akshare 时脚本输出提示文本，不阻断工作流。
       - social-data：仍为确定性占位（AKShare 不覆盖社媒情绪，由调用方在
         input.materials 提供或后续接入其它源）。
-    agent 节点复用 agent.roles.registry 中已有的 8 个股票投资角色（零新增表）。
+    辩论编排：8 个内置股票角色由 AgentFlow 顺序编排在一个 agent_flow 节点内
+    （step.role 指向 roles.registry，真实角色 Agent 身份驱动；每步仍受控只读），
+    逐 step 输出写回 inputs，供 confirm 预览与 execution 模板插值使用。
     """
     DATA = ["market-data", "social-data", "news-data", "fundamentals-data"]
-    # (id, 显示名, kind, 角色id, auth_scope, 依赖, prompt, column, row, dry_run模板)
-    steps = [
-        ("run-params", "运行参数", "script", "", "none", [], "", 0, 0, ""),
-        ("market-data", "市场数据(AKShare)", "script", "", "none", ["run-params"], "", 0, 1,
-         "[市场数据] {{input}}"),
-        ("fundamentals-data", "基本面(AKShare)", "script", "", "none", ["run-params"], "", 0, 2,
-         "[基本面] {{input}}"),
-        ("social-data", "社媒情绪", "script", "", "none", [], "", 0, 3,
-         "[社媒情绪] {{input}}"),
-        ("news-data", "新闻资讯(AKShare)", "script", "", "none", ["run-params"], "", 0, 4,
-         "[新闻资讯] {{input}}"),
-        ("bull", "多头研究员", "agent", "bull_researcher", "deliberation", DATA,
-         "基于四路数据构建买入论证：增长潜力、竞争优势与正面指标。", 1, 0,
+    # 辩论阶段：8 个内置角色由 AgentFlow 顺序编排（每步输出写回 inputs）。
+    # (step id, 显示名, 角色id, prompt, dry_run模板)
+    debate_steps = [
+        ("bull", "多头研究员", "bull_researcher",
+         "基于四路数据构建买入论证：增长潜力、竞争优势与正面指标。",
          "[多头论证] {{market-data}} {{social-data}} {{news-data}} {{fundamentals-data}}"),
-        ("bear", "空头研究员", "agent", "bear_researcher", "deliberation", DATA + ["bull"],
-         "基于四路数据与多头论证构建不投资论证：风险、劣势与过度乐观假设。", 1, 1,
+        ("bear", "空头研究员", "bear_researcher",
+         "基于四路数据与多头论证构建不投资论证：风险、劣势与过度乐观假设。",
          "[空头论证] 反驳：{{bull}}"),
-        ("research-manager", "研究经理裁决", "agent", "research_manager", "deliberation",
-         ["bull", "bear"], "裁决多空辩论，给出买入/卖出/持有结论与投资计划。", 2, 0,
+        ("research-manager", "研究经理裁决", "research_manager",
+         "裁决多空辩论，给出买入/卖出/持有结论与投资计划。",
          "[投资计划] 基于多空辩论：{{bull}} | {{bear}}"),
-        ("trader", "交易员提案", "agent", "stock_trader", "execution", ["research-manager"],
-         "依据投资计划给出前瞻性交易提案（买入/卖出/持有与执行步骤）。", 3, 0,
+        ("trader", "交易员提案", "stock_trader",
+         "依据投资计划给出前瞻性交易提案（买入/卖出/持有与执行步骤）。",
          "[交易提案] 基于投资计划：{{research-manager}}"),
-        ("aggressive-risk", "激进风控", "agent", "aggressive_risk", "deliberation", ["trader"],
-         "从高回报视角审视交易提案，论证上行空间。", 4, 0,
+        ("aggressive-risk", "激进风控", "aggressive_risk",
+         "从高回报视角审视交易提案，论证上行空间。",
          "[激进风控] 审视提案：{{trader}}"),
-        ("neutral-risk", "中性风控", "agent", "neutral_risk", "deliberation", ["trader"],
-         "权衡收益与风险，质疑激进与保守两端的偏颇。", 4, 1,
+        ("neutral-risk", "中性风控", "neutral_risk",
+         "权衡收益与风险，质疑激进与保守两端的偏颇。",
          "[中性风控] 权衡：{{trader}}"),
-        ("conservative-risk", "保守风控", "agent", "conservative_risk", "deliberation", ["trader"],
-         "从资产保护视角审视交易提案，揭示潜在损失。", 4, 2,
+        ("conservative-risk", "保守风控", "conservative_risk",
+         "从资产保护视角审视交易提案，揭示潜在损失。",
          "[保守风控] 审视提案：{{trader}}"),
-        ("portfolio-manager", "组合经理终裁", "agent", "portfolio_manager", "deliberation",
-         ["aggressive-risk", "neutral-risk", "conservative-risk"],
-         "综合风控辩论与交易提案，给出最终评级（买入/增持/持有/减持/卖出）与行动计划。", 5, 0,
+        ("portfolio-manager", "组合经理终裁", "portfolio_manager",
+         "综合风控辩论与交易提案，给出最终评级（买入/增持/持有/减持/卖出）与行动计划。",
          "[最终评级] 综合风控：{{aggressive-risk}} {{neutral-risk}} {{conservative-risk}}；提案：{{trader}}"),
-        ("confirm", "人工确认决策", "human_gate", "", "none", ["portfolio-manager"],
-         "请人工确认最终投资评级与行动计划。", 6, 0, ""),
-        ("execution", "执行落地", "script", "", "none", ["confirm"],
-         "按终裁结果生成执行清单。", 7, 0,
-         "[执行清单] {{portfolio-manager}}"),
+    ]
+    # (id, 显示名, kind, auth_scope, 依赖, column, row, prompt, dry_run模板)
+    steps = [
+        ("run-params", "运行参数", "script", "none", [], 0, 0, "", ""),
+        ("market-data", "市场数据(AKShare)", "script", "none", ["run-params"], 0, 1, "", "[市场数据] {{input}}"),
+        ("fundamentals-data", "基本面(AKShare)", "script", "none", ["run-params"], 0, 2, "", "[基本面] {{input}}"),
+        ("social-data", "社媒情绪", "script", "none", [], 0, 3, "", "[社媒情绪] {{input}}"),
+        ("news-data", "新闻资讯(AKShare)", "script", "none", ["run-params"], 0, 4, "", "[新闻资讯] {{input}}"),
+        ("debate", "多角色辩论（AgentFlow）", "agent_flow", "deliberation", DATA, 1, 0,
+         "由 AgentFlow 顺序编排 8 个内置股票角色完成双辩论与终裁。", "[辩论终裁] {{debate}}"),
+        ("confirm", "人工确认决策", "human_gate", "none", ["debate"], 2, 0,
+         "请人工确认最终投资评级与行动计划。", ""),
+        ("execution", "执行落地", "script", "none", ["confirm"], 3, 0,
+         "按终裁结果生成执行清单。", "[执行清单] {{portfolio-manager}}"),
     ]
     # 需要真实取数的脚本节点（其余 script 节点沿用 template 占位）
     script_nodes = {
@@ -89,14 +91,25 @@ def stock_investment_workflow() -> WorkflowDefinition:
         "news-data": _NEWS_SCRIPT,
     }
 
+    flow_steps = [
+        {
+            "id": sid, "name": label, "role": role,
+            "prompt": prompt, "template": template,
+        }
+        for sid, label, role, prompt, template in debate_steps
+    ]
+
     nodes: list[WorkflowNode] = []
-    for node_id, name, kind, agent_id, scope, deps, prompt, col, row, template in steps:
+    for node_id, name, kind, scope, deps, col, row, prompt, template in steps:
         meta: dict = {"prompt": prompt, "auth_scope": scope, "source": "builtin"}
         node_kwargs: dict = {}
-        if agent_id:
-            meta["agent_id"] = agent_id
         if template:
             meta["template"] = template
+        if kind == "agent_flow":
+            meta.update({
+                "engine": "agentflow",
+                "steps": flow_steps,
+            })
         if node_id == "run-params":
             # 前端从 form_fields 弹出运行参数输入框；本节点自身不产生输出。
             meta["form_fields"] = _RUN_FORM_FIELDS

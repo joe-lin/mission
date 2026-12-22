@@ -824,6 +824,22 @@ export const useMissionStore = defineStore('mission', {
       const out = await MissionRepository.previewAdapter(payload)
       return out || { command: '', reply: '' }
     },
+    async loadTeamConfig(id) {
+      try { return await MissionRepository.getTeamConfig(id) }
+      catch (e) { this.catalogError = e.message; return null }
+    },
+    async updateTeamConfig(id, config) {
+      this.catalogError = null
+      try {
+        const saved = await MissionRepository.saveTeamConfig(id, config)
+        if (saved) await this.loadCatalogs()
+        return saved || null
+      } catch (e) {
+        this.catalogError = e.message
+        this.showToast(`保存专家团配置失败：${e.message}`, 'error')
+        return null
+      }
+    },
     async loadAgentConfig(id) {
       try { return await MissionRepository.getAgentConfig(id) }
       catch (e) { this.catalogError = e.message; return null }
