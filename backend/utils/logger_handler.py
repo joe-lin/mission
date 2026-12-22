@@ -3,13 +3,14 @@ from pathlib import Path
 sys.path.append(str(Path(__file__).parent.parent))
 
 import logging
-from utils.path_tool import get_abs_path
 
 import os
 from datetime import time, datetime
 
-# 日志保存的根目录
-LOG_ROOT=get_abs_path("logs")
+from settings.paths import logs_dir
+
+# 日志保存的根目录（统一数据根，兼容迁移前后）
+LOG_ROOT=str(logs_dir())
 
 # 确保日志的目录所在
 os.makedirs(LOG_ROOT,exist_ok=True)

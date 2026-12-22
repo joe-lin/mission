@@ -19,8 +19,9 @@ from agent.llm.factory import praison_llm as llm
 # 项目在用的 embedding / rerank 模型与知识路径（全部来自 settings，最终读自 .env）。
 from settings import (
     embedding_model, embedding_api_key, embedding_base_url,
-    rerank_model, data_path, k
+    rerank_model, k
 )
+from settings.paths import mission_data_dir
 
 # embedding 走项目在用的 SiliconFlow bge-m3（OpenAI 兼容接口）。
 # 关键：litellm 无法从 "BAAI/bge-m3" 推断 provider，必须加 "openai/" 前缀，
@@ -35,8 +36,8 @@ EMBEDDER_CONFIG = {
     },
 }
 
-# 知识文件目录：锚定到后端根，避免随启动 cwd 漂移（settings 里 data_path="data" 相对后端根）。
-KNOWLEDGE_DIR = str(Path(_PROJ_ROOT) / data_path)
+# 知识文件目录：统一锚定到 settings.backend_dir/data，避免随启动 cwd 漂移。
+KNOWLEDGE_DIR = str(mission_data_dir())
 
 # Advanced RAG - full retrieval pipeline
 agent = Agent(
@@ -64,7 +65,7 @@ agent = Agent(
             "provider": "chroma",
             "config": {
                 "collection_name": "praisonai_knowledge",
-                "path": str(Path(_PROJ_ROOT) / "data" / "chroma_db"),
+                "path": str(mission_data_dir() / "chroma_db"),
             },
         },
     ),

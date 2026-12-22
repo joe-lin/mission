@@ -155,7 +155,8 @@ def _append_process_log(event: str, payload: dict) -> None:
     buf.append(item)
 
 
-_BACKEND_ROOT = Path(__file__).resolve().parents[1]
+from settings import backend_dir as _BACKEND_ROOT
+from settings.paths import memory_dir as _memory_dir
 
 
 def _safe_memory_id(value: str) -> str:
@@ -172,7 +173,7 @@ def mission_memory_config(user_id: str = "default") -> MemoryConfig:
     且与"长期记忆应跨会话共享"的语义相悖。稳定 user_id 由调用方负责生成。
     """
     safe_user = _safe_memory_id(user_id or "default")
-    base = _BACKEND_ROOT / ".mission" / "memory" / safe_user
+    base = _memory_dir() / safe_user
     base.mkdir(parents=True, exist_ok=True)
     return MemoryConfig(
         backend="sqlite",

@@ -18,7 +18,8 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from storycraft.config import OUTPUT_DIR, WEB_BASE_URL
+from storycraft.config import WEB_BASE_URL
+from settings.paths import picture_book_output_dir
 
 SESSION_FILE = "session.json"
 
@@ -27,16 +28,12 @@ _cache: Dict[str, Dict[str, Any]] = {}
 
 
 def output_root() -> Path:
-    return Path(OUTPUT_DIR)
+    return picture_book_output_dir()
 
 
 def resolve_output_dir() -> Path:
-    """输出目录固定落在 Mission 的 picture_book/output 下，与 cwd 无关。"""
-    root = Path(OUTPUT_DIR)
-    if root.is_absolute():
-        path = root
-    else:
-        path = Path(__file__).resolve().parents[2] / root
+    """输出目录统一由 settings.paths 解析，兼容迁移前后且与 cwd 无关。"""
+    path = picture_book_output_dir()
     path.mkdir(parents=True, exist_ok=True)
     return path
 

@@ -57,7 +57,17 @@ _db_path_raw = _get("MISSION_DB_PATH")
 if _db_path_raw and not Path(_db_path_raw).is_absolute():
     # 相对路径一律相对 backend/ 解析，而不是随启动目录漂移。
     _db_path_raw = str((backend_dir / _db_path_raw).resolve())
-db_path = _db_path_raw or str(backend_dir / "mission.db")
+if not _db_path_raw:
+    # 默认 SQLite 库：迁移后落数据根 data/，迁移前自动回退旧位置 backend/。
+    # 用 helper 的 _pick 语义（新位置有库或旧位置是软链→新，否则旧）。
+    _new_db = backend_dir / "data" / "mission.db"
+    _old_db = backend_dir / "mission.db"
+    _data_dir_override = _get("MISSION_DATA_DIR")
+    if _data_dir_override:
+        _base = Path(_data_dir_override).expanduser()
+        _new_db = (_base if _base.is_absolute() else backend_dir / _base) / "mission.db"
+    _db_path_raw = str(_new_db if (_new_db.exists() or _old_db.is_symlink()) else _old_db)
+db_path = _db_path_raw
 
 POSTGRES_HOST = _get("POSTGRES_HOST", "127.0.0.1")
 POSTGRES_PORT = _int("POSTGRES_PORT", 5432)

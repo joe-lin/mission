@@ -20,7 +20,10 @@ MAX_IMAGE_BYTES = 4 * 1024 * 1024
 TTL_S = 24 * 3600
 # 落在后端进程工作目录内：CodeBuddy 默认只能访问 cwd 及其子目录，
 # 放 /tmp 会被判为越界访问并触发权限审批（headless 下无法确认）。
-_DIR = Path.cwd() / ".mission-attachments"
+# 路径口径统一到 settings.paths.attachments_dir（仍以 cwd 为基准，可用
+# MISSION_ATTACHMENTS_DIR 覆盖），不再在本模块自建 Path.cwd() 规则。
+from settings.paths import attachments_dir as _attachments_dir
+_DIR = Path(_attachments_dir())
 _DATA_URL = re.compile(r"^data:(image/[A-Za-z0-9.+-]+);base64,(.*)$", re.DOTALL)
 _FILE_URL = re.compile(r"^data:([^;,]+);base64,(.*)$", re.DOTALL)
 _SAFE_EXT = re.compile(r"^\.[A-Za-z0-9]{1,10}$")

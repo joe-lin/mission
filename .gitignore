@@ -33,3 +33,9 @@ eval/results/
 docker-compose.yml
 toutiao_profile/
 resume-site/
+backend/.praisonai
+backend/output
+backend/logs
+backend/app/workflows/picture_book/output
+backend/rag/md5.txt
+backend/.mission-attachments

@@ -70,6 +70,8 @@ PDF_MAX_IMAGE_DIMENSION = 1200  # 图片最大尺寸（宽度或高度）
 WEB_BASE_URL = os.getenv("WEB_BASE_URL", "").rstrip("/")
 
 # 输出配置
+# 已废弃：实际输出目录统一由 settings.paths.picture_book_output_dir() 解析
+# （见 api_server/state.py）。保留此常量仅为兼容外部 import，不再作为路径来源。
 OUTPUT_DIR = "output"
 FONT_SIZE = 24
 PAGE_WIDTH = 600

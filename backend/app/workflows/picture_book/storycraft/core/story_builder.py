@@ -17,14 +17,14 @@ class StoryBuilder:
     def build(self, idea: str, character: str, num_scenes: int) -> Dict:
         """构建完整故事"""
         # 创建会话目录（按日期时间和主角名）
-        from storycraft.config import OUTPUT_DIR
+        from storycraft.api_server.state import resolve_output_dir
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         # 清理主角名作为文件夹名（移除特殊字符）
         safe_character = "".join(c for c in character if c.isalnum() or c in "_-")
         session_dir = f"{timestamp}_{safe_character}"
 
-        # 更新 image_generator 的输出目录
-        self.image_generator.output_dir = Path(OUTPUT_DIR) / session_dir
+        # 更新 image_generator 的输出目录（统一数据根，兼容迁移前后）
+        self.image_generator.output_dir = resolve_output_dir() / session_dir
         self.image_generator.output_dir.mkdir(parents=True, exist_ok=True)
 
         logger.info(f"创建会话目录: {session_dir}")

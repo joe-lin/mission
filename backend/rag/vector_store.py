@@ -16,7 +16,8 @@ from utils.file_handler import pdf_loader, txt_loader, listdir_with_allowed_type
 from utils.logger_handler import logger
 
 
-from settings import collection_name, persist_directory, separators, chunk_size, chunk_overlap, k, md5_hex_store, data_path, allow_knowledge_file_type
+from settings import collection_name, persist_directory, separators, chunk_size, chunk_overlap, k, data_path, allow_knowledge_file_type
+from settings.paths import md5_store_path
 from agent.llm.factory import embed_model
 
 
@@ -90,12 +91,13 @@ class VectorStoreService:
         """
 
         def check_md5_hex(md5_for_check: str):
-            if not os.path.exists(get_abs_path(md5_hex_store)):
-                # 创建文件
-                open(get_abs_path(md5_hex_store), "w", encoding="utf-8").close()
+            if not os.path.exists(md5_store_path()):
+                # 创建文件（含父目录，兼容迁移到 data/rag_state 后）
+                Path(md5_store_path()).parent.mkdir(parents=True, exist_ok=True)
+                open(md5_store_path(), "w", encoding="utf-8").close()
                 return False            # md5 没处理过
 
-            with open(get_abs_path(md5_hex_store), "r", encoding="utf-8") as f:
+            with open(md5_store_path(), "r", encoding="utf-8") as f:
                 for line in f.readlines():
                     line = line.strip()
                     if line == md5_for_check:
@@ -104,7 +106,8 @@ class VectorStoreService:
                 return False            # md5 没处理过
 
         def save_md5_hex(md5_for_check: str):
-            with open(get_abs_path(md5_hex_store), "a", encoding="utf-8") as f:
+            Path(md5_store_path()).parent.mkdir(parents=True, exist_ok=True)
+            with open(md5_store_path(), "a", encoding="utf-8") as f:
                 f.write(md5_for_check + "\n")
 
         def get_file_documents(read_path: str):

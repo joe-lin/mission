@@ -1,34 +1,23 @@
 """
-为整个工程提供统一的绝对路径
+为整个工程提供统一的绝对路径（P0：委托 settings.paths，不再自行拼路径）。
+
+保留 get_project_root / get_abs_path 两个对外 API 不变，内部口径统一到
+settings.backend_dir，避免与 settings 形成第二套路径锚定规则。
 """
 import os
-from pathlib import Path
+
+from settings.paths import resolve
+
 
 def get_project_root() -> str:
-    """
-    获取工程所在的根目录
-    :return: 字符串根目录
-    """
-    # 当前文件的绝对路径
-    current_file= os.path.abspath(__file__)
-    # print(current_file)
-    # 获取工程的根目录，先获取文件所在的文件夹的绝对路径
-    current_dir=os.path.dirname(current_file)
-    # print(current_dir)
-    # 获取工程根目录
-    project_root=os.path.dirname(current_dir)
-    # print(project_root)
+    """返回后端根 backend/ 的绝对路径（与 settings.backend_dir 一致）。"""
+    from settings import backend_dir
+    return str(backend_dir)
 
-    return project_root
 
-def get_abs_path(relative_path:str)->str:
-    """
-    传递相对路径，得到绝对路径
-    :param relative_path:
-    :return:
-    """
-    project_root=get_project_root()
-    return os.path.join(project_root,relative_path)
+def get_abs_path(relative_path: str) -> str:
+    """把相对路径锚定到 backend/；绝对路径原样返回。"""
+    return str(resolve(relative_path))
 
 if __name__ == '__main__':
 
