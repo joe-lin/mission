@@ -59,13 +59,13 @@ MANIFESTS: dict[str, CapabilityManifest] = {
         CapabilityManifest(
             name="grill-me", kind="skill", version="1.0",
             description="按设计树逐轮追问，直到边界条件全部明确",
-            permissions=[], enabled=True,
+            icon="🔥", permissions=[], enabled=True,
             executor_binding="prompt_only", timeout_s=1, retry=0,
         ),
         CapabilityManifest(
             name="wechat-publisher", kind="skill", version="1.1.6",
             description="把含 Mermaid 的 Markdown 文章一键排版并发布到微信公众号（草稿箱/群发）",
-            permissions=["network_write"], enabled=True,
+            icon="📣", permissions=["network_write"], enabled=True,
             executor_binding="agent.tools.wechat_publisher.publish_wechat_oa",
             timeout_s=600, retry=0,
             risk_level="high", approval_required=True,
@@ -73,13 +73,13 @@ MANIFESTS: dict[str, CapabilityManifest] = {
         CapabilityManifest(
             name="frontend-design", kind="skill", version="1.0",
             description="创建高设计质量的前端页面/组件，遵循独特字体、配色与动效等设计原则",
-            permissions=[], enabled=True,
+            icon="🎨", permissions=[], enabled=True,
             executor_binding="prompt_only", timeout_s=1, retry=0,
         ),
         CapabilityManifest(
             name="workflow", kind="skill", version="1.0",
             description="把入参已明确的任务交给 Mission 后台工作流执行；入参缺失时先在对话里追问，不得直接启动工作流。",
-            permissions=[], enabled=True,
+            icon="⚡", permissions=[], enabled=True,
             executor_binding="prompt_only", timeout_s=1, retry=0,
         ),
     ]
@@ -137,7 +137,7 @@ def scan_skill_directory(*, enabled: bool | None = None) -> list[CapabilityManif
         found.append(CapabilityManifest(
             name=name, kind="skill", version=fm.get("version", "0.1"),
             description=(fm.get("description") or f"目录技能 {name}")[:200],
-            permissions=[], enabled=is_enabled,
+            icon=fm.get("icon", ""), permissions=[], enabled=is_enabled,
             executor_binding="prompt_only", timeout_s=1, retry=0,
         ))
     return found

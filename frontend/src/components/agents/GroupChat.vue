@@ -289,15 +289,26 @@ function onDocClick(e) {
 }
 onMounted(() => document.addEventListener('click', onDocClick))
 onUnmounted(() => document.removeEventListener('click', onDocClick))
-const skills = [
-  { id: 'grill-me', icon: '🔥', label: 'grill-me', desc: '深度需求访谈，层层追问厘清目标与约束' },
-  { id: 'workflow', icon: '⚡', label: 'workflow', desc: '把群内共识交给工作流推进落地（/workflow -name 工作流ID -text "需求"）' },
+// 与单聊一致：技能清单与后端 /agents/capabilities 同源，失败时退回对齐后的兜底清单。
+const FALLBACK_SKILLS = [
+  { id: 'grill-me', icon: '🔥', label: 'grill-me', desc: '按设计树逐轮追问，直到边界条件全部明确' },
+  { id: 'wechat-publisher', icon: '📣', label: 'wechat-publisher', desc: '把含 Mermaid 的 Markdown 文章一键排版并发布到微信公众号（草稿箱/群发）' },
+  { id: 'frontend-design', icon: '🎨', label: 'frontend-design', desc: '创建高设计质量的前端页面/组件，遵循独特字体、配色与动效等设计原则' },
+  { id: 'workflow', icon: '⚡', label: 'workflow', desc: '把入参已明确的任务交给 Mission 后台工作流执行；入参缺失时先在对话里追问，不得直接启动工作流。' },
   { id: 'skill-creator', icon: '◇', label: 'skill-creator', desc: '创建新技能或更新现有技能，扩展 agent 的专用知识、工作流与工具' },
-  { id: 'frontend-design', icon: '🎨', label: 'frontend-design', desc: '生成有设计感、生产级的前端界面，避免千篇一律的 AI 风格' },
+  { id: 'grilling', icon: '🔥', label: 'grilling', desc: '对方案/决策逐轮施压式追问，直到边界条件明确' },
+  { id: 'toutiao-publisher-maxpro', icon: '📰', label: 'toutiao-publisher-maxpro', desc: '通过 Playwright 自动将文章发布到今日头条创作者平台' },
 ]
+const skills = computed(() => {
+  const list = (store.capabilityManifests?.skills || [])
+    .filter(s => s.enabled !== false)
+    .map(s => ({ id: s.name, label: s.name, desc: s.description || '', icon: s.icon || '' }))
+  return list.length ? list : FALLBACK_SKILLS
+})
 const filteredSkills = computed(() => {
   const q = skillQuery.value.trim().toLowerCase()
-  return q ? skills.filter(s => s.label.toLowerCase().includes(q) || s.id.toLowerCase().includes(q)) : skills
+  const list = skills.value
+  return q ? list.filter(s => s.label.toLowerCase().includes(q) || s.id.toLowerCase().includes(q)) : list
 })
 const connections = [
   { id: 'web_search', icon: '🔍', label: '联网搜索', desc: 'web_search · 按需自动调用' },
@@ -308,7 +319,7 @@ const filteredConnections = computed(() => {
   return q ? connections.filter(c => c.label.toLowerCase().includes(q) || c.id.toLowerCase().includes(q)) : connections
 })
 function skillIcon(id) {
-  return skills.find((s) => s.id === id)?.icon || '⚡'
+  return skills.value.find((s) => s.id === id)?.icon || '⚡'
 }
 // 富文本技能编辑器：chip 嵌入光标位置，发送时提取结构化 skills。
 const {
@@ -583,7 +594,7 @@ async function send() {
   let skill = chips[0] || '' // 第一个 chip 作为主技能传给 agent
   // 兼容历史行首 /xxx 文本写法。
   const skillMatch = text.match(/^\/([\w-]+)\b\s*([\s\S]*)$/)
-  if (skillMatch && skills.some((s) => s.id === skillMatch[1])) {
+  if (skillMatch && skills.value.some((s) => s.id === skillMatch[1])) {
     if (!skill) skill = skillMatch[1]
     text = skillMatch[2].trim()
   }

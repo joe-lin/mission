@@ -226,7 +226,10 @@ async def chat(
     actor_ref: str = "",
     request_id: str = "",
     trace_actor_ref: str = "",
+    allow_brief: bool | None = None,
 ) -> AgentChatOut:
+    """主聊天编排。allow_brief=None 时按 grill 模式决定（默认行为）；
+    事件追问入口显式传 True 以保留 TOPIC_BRIEF 解析契约。"""
     _chain_started = time.perf_counter()
     _custom_skill_names: list[str] = []
     memory_text = await get_memory_provider().recall_text(
@@ -324,6 +327,7 @@ async def chat(
         }
 
     try:
+        from app.services import chat_core
         user_message = (
             body.message + _attachment_hint(
                 body, image_path=image_path, file_path=file_path,
@@ -331,35 +335,21 @@ async def chat(
             )
             + _stock_data_block(body)
         )
-        if grill_mode:
-            # 用 grilling 引擎的状态包（已确定决策 + 已问问题 + 轮次）构造 prompt，
-            # 让模型看到哪些已确认、避免重复问同一个决策。
-            state_packet = chat_agent.grill_state_packet(grill_state_in)
-            prompt = chat_agent.build_prompt(
-                state_packet, _window(body), user_message, memory_text
-            )
-        elif persona and body.roundtable:
-            # 多人同题评判：注入该角色的专属视角锚点，并要求针对群内他人发言做差异化回应。
-            from app.services.agent_catalog_service import resolve_agent_lens
-            lens = resolve_agent_lens(body.agent_id)
-            prompt = chat_agent.build_roundtable_prompt(
-                user_message, persona, agent_name, lens, _window(body), memory_text
-            )
-        elif persona:
-            prompt = chat_agent.build_agent_chat_prompt(
-                user_message, persona, agent_name, _window(body), memory_text
-            )
-        else:
-            prompt = chat_agent.build_plain_chat_prompt(
-                user_message, model_name, _window(body), memory_text
-            )
-        if adapter_id:
-            # 人设要求严格守职责边界；用户明确点名工具任务时放开，但不允许编造结果。
-            prompt += (
-                "\n\n【工具执行许可】用户明确要求读取图片、执行命令或联网检索时，"
-                "请直接使用你可用的工具完成；不要以角色职责或缺乏上下文为由拒绝，"
-                "也不要编造未经验证的结果；工具确实不可用时说明具体原因。"
-            )
+        # prompt 口径统一由 chat_core 构造（事件追问入口复用同一份逻辑）。
+        prompt = chat_core.build_chat_prompt(
+            mode=str(body.mode or ""),
+            message=user_message,
+            memory_text=memory_text,
+            model_name=model_name,
+            persona=persona,
+            agent_name=agent_name,
+            transcript=_window(body),
+            grill=grill_mode,
+            grill_state_packet=(
+                chat_agent.grill_state_packet(grill_state_in) if grill_mode else ""
+            ),
+            adapter_bound=bool(adapter_id),
+        )
 
         declared_tools = await agent_catalog_capabilities(session, body.agent_id)
         # 自动化任务属于所有 agent 的通用能力：即便 agent 配置未勾选，也必须把
@@ -406,8 +396,9 @@ async def chat(
         # 内置角色用真实 PraisonAI 角色 Agent 驱动；自定义/CLI agent 沿用主 Agent 链路。
         from agent.roles import registry as role_registry
         role_id = str(body.agent_id or "") if body.agent_id in role_registry.ROLES else ""
+        _effective_allow_brief = grill_mode if allow_brief is None else allow_brief
         reply, _brief, usage = await chat_agent.run(
-            prompt, body.mode, allow_brief=grill_mode, use_tools=True,
+            prompt, body.mode, allow_brief=_effective_allow_brief, use_tools=True,
             declared_tools=declared_tools, declared_skills=declared_skills,
             adapter_id=adapter_id, adapter_config=adapter_config,
             approval_context={
@@ -424,6 +415,9 @@ async def chat(
     forced_clarification = False
     # 统一意图 trace：无论 shadow 还是 active 都随响应回传，供前端/评估对比。
     usage["intent_trace"] = intent_payload
+    # brief 透传：事件追问入口按 TOPIC_BRIEF 契约回传，主聊天忽略该键即可。
+    if _brief is not None:
+        usage["topic_brief"] = _brief.model_dump()
 
     # Plan A · SDK 即时写入补丁（Plan B 第 2 层）：模型主动 memory_write 的意图
     # 由本层真正落库；CLI adapter 路径无 capture，靠下方 enqueue 的 Dreaming 补。
@@ -588,21 +582,16 @@ async def chat(
             for s in workflow_starts
         ]
 
-    at = _now()
-    base = {
-        "at": at, "group_id": body.group_id, "agent_id": body.agent_id,
-        "agent_name": agent_name, "session_id": str(body.session_id or ""),
-    }
-    attachments = {
-        "image": body.image,
-        "file": body.file.model_dump() if body.file else None,
-    }
-    # 群聊审计：event_id=None（不挂议题，绝不与单聊 mix），target_type=group_chat，
-    # after 带 group_id/mention/agent_id 供前端按群过滤。零新增表。
+    from app.services import chat_core
     from app.repositories import audit_repo
     import json
 
     gid = body.group_id or "ungrouped"
+    at = chat_core.now()
+    base = {
+        "at": at, "group_id": body.group_id, "agent_id": body.agent_id,
+        "agent_name": agent_name, "session_id": str(body.session_id or ""),
+    }
     # 统一意图 trace：独立 action（list_group_chat_history 只认 group_chat_turn，
     # 不会污染前端历史），零新增表，供一周 shadow 对比与后续评估集持续扩充。
     trace = {
@@ -636,21 +625,23 @@ async def chat(
         "request_id": request_id,
     })
 
-    for role, text in (("user", body.message), (agent_name, reply)):
-        after = {**base, "role": role, "text": text}
-        if role == "user":
-            after.update(attachments)
-        await audit_repo.insert_audit(session, {
-            "event_id": None,
-            "action": "group_chat_turn",
-            "target_type": "group_chat",
-            "target_id": gid,
-            "occurred_at": at,
-            "before_json": json.dumps({}, ensure_ascii=False),
-            "after_json": json.dumps(after, ensure_ascii=False),
-            "actor_ref": actor_ref,
-            "request_id": request_id,
-        })
+    # 消息审计统一走 chat_core：action/target 契约只有一份事实源。
+    await chat_core.record_turns(
+        session,
+        group_id=gid,
+        event_id=None,  # 主聊天不挂议题，绝不与事件追问 mix
+        actor_ref=actor_ref,
+        request_id=request_id,
+        user_text=body.message,
+        reply_text=reply,
+        agent_id=body.agent_id,
+        agent_name=agent_name,
+        session_id=str(body.session_id or ""),
+        user_extra={
+            "image": body.image,
+            "file": body.file.model_dump() if body.file else None,
+        },
+    )
 
     # 对话已落账：此时再启动工作流并回推卡片，历史顺序才是 user → agent → card。
     if workflow_starts and str(body.mode or "") == "live":

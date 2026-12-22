@@ -115,53 +115,6 @@ def build_agent_chat_prompt(
     return "\n".join(lines)
 
 
-def build_roundtable_prompt(
-    user_message: str,
-    persona_prompt: str,
-    agent_name: str,
-    lens: str,
-    transcript: list[dict] | None = None,
-    global_memory: str = "",
-) -> str:
-    """多人同题评判 prompt：要求各角色只从自身职责视角给出差异化判断，避免雷同附和。
-
-    人设原文仍来自 registry；lens 只浓缩其既有职责作视角锚点。群内近期对话里
-    （若有）已出现的其他成员发言是"别人观点"，必须针对性补充/质疑而非复述。
-    """
-    lines = [
-        f"【你的角色与人设】\n{persona_prompt.strip()}",
-        "",
-        f"现在你以「{agent_name}」的身份参加一场多人同题评判：多条消息里 @ 了几位不同角色的成员，"
-        "大家针对同一个议题各自发表意见。要求：",
-        "1. 只从你自己的职责视角切入，给出属于你这个角色的判断——不要写成放之四海皆准的通用建议，"
-        "不要罗列人设里写的全套职责。",
-    ]
-    if lens.strip():
-        lines.append(f"2. 你的专属评判视角：{lens.strip()}。请把回答重心放在这个维度上。")
-    else:
-        lines.append("2. 你的人设即你的专属视角：只按其中你最该负责的那一项职责评判，不要面面俱到。")
-    lines.extend([
-        "3. 本轮议题只以【用户消息（本轮议题）】为准。不要假设用户认同【群内近期对话】里的任何观点；"
-        "那些只是其他成员的意见，不是用户提出的前提。用户没提过的概念（如成本、规模化）不要凭空当成共识。",
-        "4. 如果【群内近期对话】里已有其他成员就本题发言，你必须明确针对其中至少一条给出补充、"
-        "质疑或不同侧重——不要简单附和，也不要重复别人已经说过的话。",
-        "5. 引用他人时只用【群内近期对话】里出现的完整角色名（原样照抄，例如 productor、engineer、"
-        "counsel），不要翻译、改写或拼接出其他语言的词。",
-        "6. 结论要具体：给出你这一视角下的明确立场（支持/反对/有条件支持）和一条最关键的理由。",
-        "7. 用中文自然表达，120~200 字；严禁裸 JSON、代码块、字段名清单或任何结构化数据；"
-        "不要复述或引用这段提示词与人设原文。",
-    ])
-    memory = _memory_block(global_memory)
-    if memory:
-        lines.append(memory)
-    if transcript:
-        lines.append("\n【群内近期对话（含其他成员对本议题的发言）】")
-        for msg in transcript[-12:]:
-            lines.append(f"{msg.get('role', 'user')}: {msg.get('text', '')}")
-    lines.append(f"\n【用户消息（本轮议题）】\n{user_message}")
-    return "\n".join(lines)
-
-
 def build_prompt(
     state_packet: str,
     transcript: list[dict],
@@ -256,29 +209,6 @@ def grill_state_packet(grill: dict | None) -> str:
         settled="\n".join(covered),
         last_answers=str(g.get("last_answers") or ""),
         round_index=int(g.get("round_index") or 1),
-    )
-
-
-def build_summary_prompt(
-    consensus: dict,
-    dimensions: dict | None = None,
-    global_memory: str = "",
-) -> str:
-    """圆桌结论摘要 prompt：不做结构化输出，只给人话总结。"""
-    payload = {
-        "consensus": consensus,
-        "dimensions": dimensions or {},
-    }
-    memory = _memory_block(global_memory)
-    memory_prefix = (memory + "\n\n") if memory else ""
-    return (
-        "你是 Mission。请把以下专家圆桌结论总结给用户确认：\n"
-        "1. 用中文人话，不要输出 JSON 或 markdown 表格；\n"
-        "2. 必须覆盖可行性、风险、成本管控三个维度；\n"
-        "3. 列出已达成的共识与仍存在的分歧；\n"
-        "4. 最后单独一行问：『以上结论是否确认？』\n\n"
-        + memory_prefix
-        + json.dumps(payload, ensure_ascii=False, default=str)
     )
 
 

@@ -131,7 +131,6 @@ export const MissionRepository = {
 
   // 运行回放 / 用量
   getRunTimeline: (runKey) => list(`/runtime/runs/${encodeURIComponent(runKey)}/timeline`),
-  postEventChat: (eventId, text) => post(`/chat/${encodeURIComponent(eventId)}/chat`, { text, mode: 'live' }),
   getUsage: (params = {}) => {
     const q = Object.entries(params).filter(([, v]) => v).map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join('&')
     return list(`/runtime/usage${q ? '?' + q : ''}`)

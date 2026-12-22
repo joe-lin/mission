@@ -60,6 +60,7 @@ class CapabilityManifest(BaseModel):
     kind: str = Field(pattern="^(tool|skill)$")
     version: str = Field(default="1.0", max_length=32)
     description: str = Field(default="", max_length=200)
+    icon: str = Field(default="", max_length=16)
     permissions: list[str] = Field(default_factory=list, max_length=16)
     enabled: bool = True
     executor_binding: str = Field(default="", max_length=200)
@@ -123,8 +124,6 @@ class AgentChatIn(BaseModel):
     mode: Literal["live", "dry_run"] = "live"
     group_id: str = ""              # 群聊标记；写审计时带上供前端隔离
     session_id: str = ""            # 单聊会话隔离：不同 ai_session 的消息互不串台
-    # 多人同题评判：同一句用户消息 @ 多位角色时置 True，要求各角色按自身职责视角给出差异化判断。
-    roundtable: bool = False
     # 当轮 slash 指定的技能（如 /frontend-design）：前端解析后显式传入，
     # 与 message 文本里的技能意图合并，供意图识别结构化地交给执行节点。
     skill: str = Field(default="", max_length=120)

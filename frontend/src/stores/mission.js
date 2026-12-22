@@ -126,7 +126,11 @@ export const useMissionStore = defineStore('mission', {
     },
     async bootstrap() {
       await this.loadAuthUser()
-      if (this.authRequired && !this.authUser) return
+      if (this.authRequired && !this.authUser) {
+        // /agents/capabilities 无鉴权：未登录也要拉一次，技能菜单才能与后端同源。
+        await this.loadCapabilities()
+        return
+      }
       await Promise.allSettled([
         this.fetchEvents(),
         this.fetchRules(),
@@ -274,11 +278,6 @@ export const useMissionStore = defineStore('mission', {
         : { scoped: 1, status: this.eventsStatus, search: this.eventsSearch, ...params }
       try { this.usage = await MissionRepository.getUsage(query) }
       finally { this.usageLoading = false }
-    },
-    async steerEvent(key, text) {
-      const out = await MissionRepository.postEventChat(key, text)
-      await Promise.all([this.fetchTimeline(key), this.fetchEvents()])
-      return out
     },
     async decideApproval(key, payload) {
       await MissionRepository.decideApproval(key, payload)
@@ -694,8 +693,7 @@ export const useMissionStore = defineStore('mission', {
           const replies = await Promise.all(targets.map(agent_id =>
             MissionRepository.agentChat({
               message: text, agent_id, window, group_id: this.currentGroupId,
-              roundtable: targets.length > 1, mode: 'live',
-              skill: skill || '', image, file,
+              mode: 'live', skill: skill || '', image, file,
             })
           ))
           replies.forEach((out, i) => {
@@ -722,17 +720,22 @@ export const useMissionStore = defineStore('mission', {
     },
 
     // ===== 智能体目录 =====
-    async loadCatalogs() {
-      this.catalogLoading = true
+    async loadCapabilities() {
       try {
-        const [agents, teams, capabilities] = await Promise.all([
-          MissionRepository.listAgents(), MissionRepository.listTeams(),
-          MissionRepository.listCapabilities(),
-        ])
+        const capabilities = await MissionRepository.listCapabilities()
         this.capabilityManifests = {
           tools: Array.isArray(capabilities?.tools) ? capabilities.tools : [],
           skills: Array.isArray(capabilities?.skills) ? capabilities.skills : [],
         }
+      } catch (e) { this.catalogError = e.message }
+    },
+    async loadCatalogs() {
+      this.catalogLoading = true
+      try {
+        const [agents, teams] = await Promise.all([
+          MissionRepository.listAgents(), MissionRepository.listTeams(),
+        ])
+        await this.loadCapabilities()
         this.agentCatalog = {
           agents: Array.isArray(agents?.agents) ? agents.agents : [],
           categories: Array.isArray(agents?.categories) ? agents.categories : [],

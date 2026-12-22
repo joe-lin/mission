@@ -394,17 +394,20 @@ function toggleToolMenu(which) {
 }
 
 // 技能下拉与后端 /agents/capabilities 同源，避免前端显示的和模型看到的清单不一致。
-// capability 拉取失败时退回最小清单，保证菜单仍可用。
+// capability 拉取失败时退回清单（名称/描述/icon 与后端 manifest 对齐），保证菜单仍可用。
 const FALLBACK_SKILLS = [
-  { id: 'grill-me', label: 'grill-me', desc: '深度需求访谈，层层追问厘清目标与约束' },
-  { id: 'workflow', label: 'workflow', desc: '把共识交给 Mission 调度工作流推进落地（缺参会先追问）' },
-  { id: 'skill-creator', label: 'skill-creator', desc: '创建新技能或更新现有技能，扩展 agent 的专用知识、工作流与工具' },
-  { id: 'frontend-design', label: 'frontend-design', desc: '生成有设计感、生产级的前端界面，避免千篇一律的 AI 风格' }
+  { id: 'grill-me', icon: '🔥', label: 'grill-me', desc: '按设计树逐轮追问，直到边界条件全部明确' },
+  { id: 'wechat-publisher', icon: '📣', label: 'wechat-publisher', desc: '把含 Mermaid 的 Markdown 文章一键排版并发布到微信公众号（草稿箱/群发）' },
+  { id: 'frontend-design', icon: '🎨', label: 'frontend-design', desc: '创建高设计质量的前端页面/组件，遵循独特字体、配色与动效等设计原则' },
+  { id: 'workflow', icon: '⚡', label: 'workflow', desc: '把入参已明确的任务交给 Mission 后台工作流执行；入参缺失时先在对话里追问，不得直接启动工作流。' },
+  { id: 'skill-creator', icon: '◇', label: 'skill-creator', desc: '创建新技能或更新现有技能，扩展 agent 的专用知识、工作流与工具' },
+  { id: 'grilling', icon: '🔥', label: 'grilling', desc: '对方案/决策逐轮施压式追问，直到边界条件明确' },
+  { id: 'toutiao-publisher-maxpro', icon: '📰', label: 'toutiao-publisher-maxpro', desc: '通过 Playwright 自动将文章发布到今日头条创作者平台' },
 ]
 const skills = computed(() => {
   const list = (store.capabilityManifests?.skills || [])
     .filter(s => s.enabled !== false)
-    .map(s => ({ id: s.name, label: s.name, desc: s.description || '' }))
+    .map(s => ({ id: s.name, label: s.name, desc: s.description || '', icon: s.icon || '' }))
   return list.length ? list : FALLBACK_SKILLS
 })
 const filteredSkills = computed(() => {
@@ -421,10 +424,7 @@ const filteredConnections = computed(() => {
   return q ? connections.filter(c => c.label.toLowerCase().includes(q) || c.id.toLowerCase().includes(q)) : connections
 })
 function skillIcon(id) {
-  return ({
-    'grill-me': '🔥', grilling: '🔥', workflow: '⚡', 'skill-creator': '◇',
-    'frontend-design': '🎨', 'wechat-publisher': '📣', 'toutiao-publisher-maxpro': '📰',
-  })[id] || '⚡'
+  return skills.value.find((s) => s.id === id)?.icon || '⚡'
 }
 // 富文本技能编辑器：chip 嵌入光标位置，发送时提取结构化 skills。
 const {

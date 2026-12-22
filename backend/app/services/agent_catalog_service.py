@@ -188,39 +188,6 @@ async def list_agents(session) -> AgentListOut:
     return AgentListOut(agents=agents, categories=categories, total=len(agents))
 
 
-# 多人同题评判时给每个角色的「视角锚点」，只浓缩 registry 已有职责，不新增能力。
-_ROUNDTABLE_LENS: dict[str, str] = {
-    "product_expert": "从用户价值与机会窗口出发，判断需求真伪与优先级",
-    "senior_engineer": "从技术可行性与实现成本出发，判断能不能落地、代价多大",
-    "senior_reviewer": "从边界条件与失败模式出发，挑刺并质疑乐观假设",
-    "senior_counsel": "从合规红线与法律/隐私风险出发，指出越界处并给出底线",
-    "ui_designer": "从用户体验与可用性出发，指出体验机会与摩擦点",
-    "data_analyst": "从数据证据与可度量指标出发，校正主观判断",
-    "moderator": "从裁决多方观点出发，归纳共识与分歧焦点",
-    "researcher": "从研究证据出发，指出哪些结论还缺乏依据",
-    "analyst": "从目标与约束出发，指出需求基线的 gaps",
-    "market_researcher": "从竞品与市场空白出发，判断外部机会与差异点",
-    "compliance_expert": "从数据隐私/IP/监管风险出发，指出风险与修复方向",
-    "tech_architect": "从架构可行性与关键依赖出发，判断技术选型风险",
-    "planner": "从可执行性出发，判断能否编译成有序任务",
-    "dispatcher": "从派发与追踪出发，判断责任边界与状态可追踪性",
-    "qa_reviewer": "从验收标准与原始约束一致性出发，判断结果是否算达标",
-    "bull_researcher": "从增长潜力、竞争优势与正面指标出发，构建买入论证并反驳空头",
-    "bear_researcher": "从风险、竞争劣势与负面指标出发，构建不投资论证并质疑多头",
-    "research_manager": "从裁决多空辩论出发，给出明确买入/卖出/持有结论与投资计划",
-    "stock_trader": "从交易执行出发，给出买入/卖出/持有的具体提案与决策依据",
-    "aggressive_risk": "从高回报机会出发，质疑过度谨慎的机会成本",
-    "conservative_risk": "从资产保护与波动控制出发，指出高风险敞口与下行损失",
-    "neutral_risk": "从风险收益权衡出发，同时质疑激进与保守两端",
-    "portfolio_manager": "从组合终裁出发，给出最终评级（买入/增持/持有/减持/卖出）与行动计划",
-}
-
-
-def resolve_agent_lens(agent_id: str) -> str:
-    """多人同题评判的视角锚点；内置角色来自 registry 职责，自定义返回空串（由人设自述）。"""
-    return _ROUNDTABLE_LENS.get(agent_id, "")
-
-
 async def resolve_agent_prompt(session, agent_id: str) -> tuple[str, str]:
     """返回 (人设 prompt, 显示名)。内置走 registry，自定义走快照；配置覆盖优先。"""
     if not agent_id:

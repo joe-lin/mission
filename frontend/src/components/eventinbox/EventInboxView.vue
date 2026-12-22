@@ -176,23 +176,6 @@ function pendingApproval() {
   ) || store.approvals[0]
 }
 
-const steerText = ref('')
-const steerLoading = ref(false)
-async function steer(ev) {
-  const text = steerText.value.trim()
-  if (!text || steerLoading.value) return
-  steerLoading.value = true
-  try {
-    await store.steerEvent(ev.key, text)
-    steerText.value = ''
-    store.showToast('追问已追加到当前事件', 'info')
-  } catch (e) {
-    store.showToast(e.message || '追问失败', 'error')
-  } finally {
-    steerLoading.value = false
-  }
-}
-
 async function decide(decision) {
   const pending = pendingApproval()
   if (!pending) return
@@ -308,15 +291,6 @@ onUnmounted(stopAutoRefresh)
               <button type="button" :class="{ active: detailTab === 'approvals' }" @click="switchTab('approvals')">审批记录</button>
               <button type="button" :class="{ active: detailTab === 'replay' }" @click="switchTab('replay')">运行回放</button>
               <button type="button" class="detail-close" @click="toggleExpand(ev.key)">收起</button>
-            </div>
-
-            <div v-if="!TERMINAL_STATUSES.has(ev.status)" class="steer-box" @click.stop>
-              <input
-                v-model="steerText" class="steer-input" type="text"
-                :placeholder="`追问 / 追加指令到事件 ${ev.key}（并入当前处理轮次）`"
-                @keyup.enter="steer(ev)"
-              />
-              <AppButton variant="ghost" size="sm" :loading="steerLoading" :disabled="!steerText.trim()" @click="steer(ev)">追加</AppButton>
             </div>
 
             <template v-if="detailTab === 'timeline'">
@@ -485,8 +459,6 @@ onUnmounted(stopAutoRefresh)
 .inbox-subject { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .inbox-time { color: var(--muted); }
 .inbox-detail { margin-top: var(--s3); padding-top: var(--s3); border-top: 1px dashed var(--line); }
-.steer-box { display: flex; gap: var(--s2); align-items: center; margin-bottom: var(--s2); padding: 8px; border: 1px solid var(--accent-soft); border-radius: 8px; background: var(--accent-soft, rgba(0,0,0,.02)); }
-.steer-input { flex: 1 1 auto; min-width: 0; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; font-size: var(--fs-12); color: var(--ink); background: var(--surface); }
 .detail-tabs { display: flex; gap: var(--s2); margin-bottom: var(--s2); }
 .detail-tabs button { border: 0; background: transparent; color: var(--muted); cursor: pointer; font-size: var(--fs-12); }
 .detail-tabs button.active { color: var(--accent-strong); font-weight: var(--fw-600); }

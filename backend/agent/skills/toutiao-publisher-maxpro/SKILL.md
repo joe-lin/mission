@@ -1,5 +1,6 @@
 ---
 name: toutiao-publisher-maxpro
+icon: 📰
 description: "通过 Playwright 自动将文章（标题/正文/封面）发布到今日头条创作者平台（mp.toutiao.com）。适合把已撰写好的文章、资讯稿、营销文案一键投递到头条账号，省去手动复制粘贴与上传封面的重复操作。支持首次扫码登录、登录态复用、无头发布、幂等去重与发布自检。"
 display_name: 今日头条文章发布技能
 display_name_en: Toutiao Publisher
