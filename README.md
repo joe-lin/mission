@@ -52,7 +52,8 @@ mission/
 
 ---
 
-![alt text](image.png)
+![alt text](image.svg)
+
 
 ## 快速开始（本地开发）
 

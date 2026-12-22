@@ -1,0 +1,230 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg viewBox="0 0 1280 720" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="mission-run-anatomy-title mission-run-anatomy-desc" id="mission-run-anatomy-root">
+        <title id="mission-run-anatomy-title">Mission 一次 Run 的架构解剖图</title>
+        <desc id="mission-run-anatomy-desc">三段分区展示 Mission 一次运行的触发、运行依赖与离开路径：定时器与外部事件源 GitHub、Webhook、Chat 归一后写入事件箱并启动运行，运行读写记忆并经过授权闸门，发件箱把结果投递给用户，用户答复再作为事件回流。</desc>
+        <defs>
+      <style>@import url('https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&amp;family=Geist:wght@400;500;600&amp;family=Geist+Mono:wght@400;500;600&amp;family=Noto+Serif:ital@0;1&amp;family=Noto+Sans+KR:wght@400;500;600&amp;family=Noto+Serif+KR:wght@400&amp;family=Noto+Sans+TC:wght@400;500;600&amp;family=Noto+Serif+TC:wght@400&amp;display=swap');
+      #mission-run-anatomy-root { --color-paper:   #f5f5f5;
+      --color-ink:     #2d3142;
+      --color-muted:   #4f5d75;
+      --color-soft:    #5a6580;
+      --color-accent:  #bf4520;
+      --color-link:    #2e5aa8;
+      --color-rule:    rgba(45,49,66,0.12);
+      --font-sans:     'Geist', 'PingFang SC', 'Noto Sans SC', system-ui, sans-serif;
+      --font-serif:    'Instrument Serif', 'Noto Serif', 'Noto Serif SC', serif;
+      --font-mono:     'Geist Mono', ui-monospace, monospace; }
+      #mission-run-anatomy-root { font-family: var(--font-sans); color: var(--color-ink); }
+      #mission-run-anatomy-root .diagram-container { width: 100%; overflow-x: auto; }
+      #mission-run-anatomy-root .subtitle { font-size: 0.875rem;
+      color: var(--color-muted);
+      margin-bottom: 1.5rem; }
+      #mission-run-anatomy-root .colophon { font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--color-muted);
+      border-top: 1px solid rgba(45,49,66,0.12);
+      padding-top: 0.75rem;
+      margin-top: 0.5rem; }
+      #mission-run-anatomy-root .flow-decor { display: inline; }
+      #mission-run-anatomy-root .flow-wire, #mission-run-anatomy-root .flow-wire-back { fill: none;
+      pointer-events: none;
+      animation: flow-dash 3.2s linear infinite; }
+      #mission-run-anatomy-root .flow-wire { stroke: var(--color-accent);
+      stroke-width: 1.6;
+      stroke-dasharray: 4 10;
+      opacity: .85; }
+      #mission-run-anatomy-root .flow-wire-strong { stroke-width: 2; opacity: .95; }
+      #mission-run-anatomy-root .flow-wire-link { stroke: var(--color-link); }
+      #mission-run-anatomy-root .flow-wire-back { stroke: #9b3b2e;
+      stroke-width: 1.7;
+      stroke-dasharray: 5 5;
+      opacity: .82;
+      animation: flow-dash 4s linear infinite; }
+      #mission-run-anatomy-root .flow-pkt { fill: var(--color-accent); opacity: .92; pointer-events: none; }
+      #mission-run-anatomy-root .flow-pkt-link { fill: var(--color-link); }
+      #mission-run-anatomy-root .flow-pkt-back { fill: #9b3b2e; }
+      @keyframes flow-dash { to { stroke-dashoffset: -28; } }
+      @media (prefers-reduced-motion: reduce) {
+        #mission-run-anatomy-root .flow-decor { display: none !important; }
+      }
+      @media print {
+        #mission-run-anatomy-root .flow-decor { display: none !important; }
+      }</style>
+          <marker id="mission-run-anatomy-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/></marker>
+          <marker id="mission-run-anatomy-arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#bf4520"/></marker>
+          <marker id="mission-run-anatomy-arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#2e5aa8"/></marker>
+          <marker id="mission-run-anatomy-arrow-bi" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto-start-reverse"><polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/></marker>
+        </defs>
+
+        <rect width="100%" height="100%" fill="#f5f5f5"/>
+
+        <!-- ZONES -->
+        <rect x="40" y="112" width="224" height="432" rx="8" fill="#2d3142" stroke="#2d3142" stroke-width="0.8" fill-opacity="0.02" stroke-opacity="0.10"/>
+        <rect x="92" y="108" width="120" height="16" rx="2" fill="#f5f5f5"/>
+        <text x="152" y="120" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.10em">WHAT STARTS A RUN</text>
+
+        <rect x="288" y="112" width="592" height="432" rx="8" fill="#2d3142" stroke="#2d3142" stroke-width="0.8" fill-opacity="0.02" stroke-opacity="0.10"/>
+        <rect x="496" y="108" width="176" height="16" rx="2" fill="#f5f5f5"/>
+        <text x="584" y="120" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.10em">WHAT A RUN WORKS WITH</text>
+
+        <rect x="904" y="112" width="224" height="432" rx="8" fill="#2d3142" stroke="#2d3142" stroke-width="0.8" fill-opacity="0.02" stroke-opacity="0.10"/>
+        <rect x="956" y="108" width="120" height="16" rx="2" fill="#f5f5f5"/>
+        <text x="1016" y="120" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.10em">WHAT LEAVES A RUN</text>
+
+        <!-- STEP 1 · 四类来源：定时器 + GitHub/Webhook/Chat -->
+        <g aria-label="定时器按计划触发 timer.fired 与 schedule 事件">
+          <line x1="104" y1="256" x2="104" y2="376" stroke="#4f5d75" stroke-width="1" marker-end="url(#mission-run-anatomy-arrow)"/>
+          <g class="flow-decor" data-motion-decorative="" aria-hidden="true" focusable="false">
+            <path class="flow-wire" d="M 104,256 V 376"/>
+            <circle class="flow-pkt" r="3.2"><animateMotion dur="3.2s" repeatCount="indefinite" path="M 104,256 V 376" keyPoints="0;1" keyTimes="0;1" calcMode="linear"/></circle>
+          </g>
+          <rect x="112" y="304" width="56" height="12" rx="2" fill="#f5f5f5"/>
+          <text x="140" y="313" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">FIRES LATER</text>
+          <rect x="56" y="168" width="96" height="88" rx="6" fill="#f5f5f5"/>
+          <rect x="56" y="168" width="96" height="88" rx="6" fill="#bf4520" stroke="#bf4520" stroke-width="1.2" fill-opacity="0.06"/>
+          <rect x="64" y="174" width="28" height="12" rx="2" fill="none" stroke="#bf4520" stroke-width="0.8" stroke-opacity="0.55"/>
+          <text x="78" y="183" fill="#bf4520" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em">TIME</text>
+          <text x="104" y="208" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', 'PingFang SC', 'Noto Sans SC', sans-serif" text-anchor="middle">定时器</text>
+          <text x="104" y="228" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">timer.fired</text>
+          <text x="104" y="244" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">schedule</text>
+        </g>
+        <g aria-label="事件源 github、webhook、chat 归一写入事件流">
+          <line x1="216" y1="256" x2="216" y2="376" stroke="#4f5d75" stroke-width="1" marker-end="url(#mission-run-anatomy-arrow)"/>
+          <g class="flow-decor" data-motion-decorative="" aria-hidden="true" focusable="false">
+            <path class="flow-wire" d="M 216,256 V 376"/>
+            <circle class="flow-pkt" r="3.2"><animateMotion dur="3.2s" begin="-1.6s" repeatCount="indefinite" path="M 216,256 V 376" keyPoints="0;1" keyTimes="0;1" calcMode="linear"/></circle>
+          </g>
+          <rect x="224" y="304" width="40" height="12" rx="2" fill="#f5f5f5"/>
+          <text x="244" y="313" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">INGEST</text>
+          <rect x="168" y="168" width="96" height="88" rx="6" fill="#f5f5f5"/>
+          <rect x="168" y="168" width="96" height="88" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+          <rect x="176" y="174" width="28" height="12" rx="2" fill="none" stroke="#2d3142" stroke-width="0.8" stroke-opacity="0.40"/>
+          <text x="190" y="183" fill="#2d3142" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em" fill-opacity="0.80">SRC</text>
+          <text x="216" y="204" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', 'PingFang SC', 'Noto Sans SC', sans-serif" text-anchor="middle">事件源</text>
+          <text x="216" y="220" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">github</text>
+          <text x="216" y="234" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">webhook</text>
+          <text x="216" y="248" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">chat</text>
+        </g>
+
+        <!-- STEP 2 · 归一落库 -->
+        <g aria-label="事件箱以 event 表 append-only 归一保存全部来源事件">
+          <rect x="64" y="376" width="180" height="64" rx="6" fill="#f5f5f5"/>
+          <rect x="64" y="376" width="180" height="64" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+          <rect x="72" y="382" width="28" height="12" rx="2" fill="none" stroke="#2d3142" stroke-width="0.8" stroke-opacity="0.40"/>
+          <text x="86" y="391" fill="#2d3142" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em" fill-opacity="0.80">INBOX</text>
+          <text x="154" y="412" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', 'PingFang SC', 'Noto Sans SC', sans-serif" text-anchor="middle">事件箱</text>
+          <text x="154" y="428" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">event · append-only</text>
+        </g>
+
+        <!-- STEP 3 · 主线启动 Run -->
+        <g aria-label="START / RESUME 主线从事件箱启动一次 Run">
+          <path d="M 244,408 H 356 Q 364,408 364,400 V 336 Q 364,328 372,328 H 484" fill="none" stroke="#bf4520" stroke-width="1.2" marker-end="url(#mission-run-anatomy-arrow-accent)"/>
+          <g class="flow-decor" data-motion-decorative="" aria-hidden="true" focusable="false">
+            <path class="flow-wire flow-wire-strong" d="M 244,408 H 356 Q 364,408 364,400 V 336 Q 364,328 372,328 H 484"/>
+            <circle class="flow-pkt" r="3.6"><animateMotion dur="3.2s" begin="-0.6s" repeatCount="indefinite" path="M 244,408 H 356 Q 364,408 364,400 V 336 Q 364,328 372,328 H 484" keyPoints="0;1" keyTimes="0;1" calcMode="linear"/></circle>
+          </g>
+          <rect x="396" y="308" width="76" height="12" rx="2" fill="#f5f5f5"/>
+          <text x="434" y="317" fill="#bf4520" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">START / RESUME</text>
+        </g>
+        <g aria-label="一次 Run 由 AgentRunner 执行 workflow_run">
+          <rect x="484" y="296" width="200" height="64" rx="6" fill="#f5f5f5"/>
+          <rect x="484" y="296" width="200" height="64" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1.2"/>
+          <rect x="492" y="302" width="28" height="12" rx="2" fill="none" stroke="#2d3142" stroke-width="0.8" stroke-opacity="0.40"/>
+          <text x="506" y="311" fill="#2d3142" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em" fill-opacity="0.80">RUN</text>
+          <text x="584" y="332" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', 'PingFang SC', 'Noto Sans SC', sans-serif" text-anchor="middle">一次 Run</text>
+          <text x="584" y="348" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">AgentRunner · workflow_run</text>
+        </g>
+
+        <!-- STEP 4 · 运行依赖：记忆 + 授权闸门 -->
+        <g aria-label="运行与记忆双向读写 memory_service 与 audit_log">
+          <path d="M 556,360 V 400 Q 556,408 548,408 H 444 Q 436,408 436,416 V 440" fill="none" stroke="#4f5d75" stroke-width="1" marker-start="url(#mission-run-anatomy-arrow-bi)" marker-end="url(#mission-run-anatomy-arrow)"/>
+          <g class="flow-decor" data-motion-decorative="" aria-hidden="true" focusable="false">
+            <path class="flow-wire" d="M 556,360 V 400 Q 556,408 548,408 H 444 Q 436,408 436,416 V 440"/>
+            <circle class="flow-pkt" r="3.2"><animateMotion dur="3.6s" repeatCount="indefinite" path="M 556,360 V 400 Q 556,408 548,408 H 444 Q 436,408 436,416 V 440" keyPoints="0;1" keyTimes="0;1" calcMode="linear"/></circle>
+            <circle class="flow-pkt" r="3.2"><animateMotion dur="3.6s" begin="-1.8s" repeatCount="indefinite" path="M 556,360 V 400 Q 556,408 548,408 H 444 Q 436,408 436,416 V 440" keyPoints="1;0" keyTimes="0;1" calcMode="linear"/></circle>
+          </g>
+          <rect x="470" y="376" width="80" height="12" rx="2" fill="#f5f5f5"/>
+          <text x="510" y="385" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">READ / WRITE</text>
+          <rect x="356" y="440" width="160" height="64" rx="6" fill="#f5f5f5"/>
+          <rect x="356" y="440" width="160" height="64" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+          <rect x="364" y="446" width="28" height="12" rx="2" fill="none" stroke="#2d3142" stroke-width="0.8" stroke-opacity="0.40"/>
+          <text x="378" y="455" fill="#2d3142" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em" fill-opacity="0.80">MEM</text>
+          <text x="436" y="476" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', 'PingFang SC', 'Noto Sans SC', sans-serif" text-anchor="middle">记忆</text>
+          <text x="436" y="492" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">memory_service · audit_log</text>
+        </g>
+        <g aria-label="每次工具调用经过 guard.check 与 Gate 2 授权闸门校验，起点落在 Run 底边内">
+          <path d="M 660,360 V 400 Q 660,408 668,408 H 732 Q 740,408 740,416 V 440" fill="none" stroke="#4f5d75" stroke-width="1" marker-end="url(#mission-run-anatomy-arrow)"/>
+          <g class="flow-decor" data-motion-decorative="" aria-hidden="true" focusable="false">
+            <path class="flow-wire" d="M 660,360 V 400 Q 660,408 668,408 H 732 Q 740,408 740,416 V 440"/>
+            <circle class="flow-pkt" r="3.2"><animateMotion dur="3.2s" begin="-0.9s" repeatCount="indefinite" path="M 660,360 V 400 Q 660,408 668,408 H 732 Q 740,408 740,416 V 440" keyPoints="0;1" keyTimes="0;1" calcMode="linear"/></circle>
+          </g>
+          <rect x="708" y="388" width="56" height="12" rx="2" fill="#f5f5f5"/>
+          <text x="736" y="397" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">TOOL CHECK</text>
+          <rect x="660" y="440" width="160" height="64" rx="6" fill="#f5f5f5"/>
+          <rect x="660" y="440" width="160" height="64" rx="6" fill="#4f5d75" stroke="#4f5d75" stroke-width="1" fill-opacity="0.06"/>
+          <rect x="668" y="446" width="28" height="12" rx="2" fill="none" stroke="#4f5d75" stroke-width="0.8" stroke-opacity="0.55"/>
+          <text x="682" y="455" fill="#4f5d75" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em" fill-opacity="0.90">GUARD</text>
+          <text x="740" y="476" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', 'PingFang SC', 'Noto Sans SC', sans-serif" text-anchor="middle">授权闸门</text>
+          <text x="740" y="492" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">guard.check · Gate 2</text>
+        </g>
+
+        <!-- STEP 5 · 离开 Run：发件箱 → 用户 -->
+        <g aria-label="运行结果进入 durable 发件箱，可发送或静默">
+          <line x1="684" y1="328" x2="928" y2="328" stroke="#4f5d75" stroke-width="1" marker-end="url(#mission-run-anatomy-arrow)"/>
+          <g class="flow-decor" data-motion-decorative="" aria-hidden="true" focusable="false">
+            <path class="flow-wire" d="M 684,328 H 928"/>
+            <circle class="flow-pkt" r="3.2"><animateMotion dur="3.2s" begin="-1.2s" repeatCount="indefinite" path="M 684,328 H 928" keyPoints="0;1" keyTimes="0;1" calcMode="linear"/></circle>
+          </g>
+          <rect x="770" y="308" width="72" height="12" rx="2" fill="#f5f5f5"/>
+          <text x="806" y="317" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">SEND OR SILENT</text>
+          <rect x="928" y="296" width="180" height="64" rx="6" fill="#f5f5f5"/>
+          <rect x="928" y="296" width="180" height="64" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+          <rect x="936" y="302" width="28" height="12" rx="2" fill="none" stroke="#2d3142" stroke-width="0.8" stroke-opacity="0.40"/>
+          <text x="950" y="311" fill="#2d3142" font-size="7" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.08em" fill-opacity="0.80">OUT</text>
+          <text x="1018" y="332" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', 'PingFang SC', 'Noto Sans SC', sans-serif" text-anchor="middle">发件箱</text>
+          <text x="1018" y="348" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">outbox_service · durable</text>
+        </g>
+        <g aria-label="发件箱经 local_event 与钉钉等外部通道投递给用户">
+          <line x1="1108" y1="328" x2="1184" y2="328" stroke="#2e5aa8" stroke-width="1.2" marker-end="url(#mission-run-anatomy-arrow-link)"/>
+          <g class="flow-decor" data-motion-decorative="" aria-hidden="true" focusable="false">
+            <path class="flow-wire flow-wire-link" d="M 1108,328 H 1184"/>
+            <circle class="flow-pkt flow-pkt-link" r="3.2"><animateMotion dur="3.2s" begin="-2s" repeatCount="indefinite" path="M 1108,328 H 1184" keyPoints="0;1" keyTimes="0;1" calcMode="linear"/></circle>
+          </g>
+          <circle cx="1208" cy="312" r="12" fill="#2d3142"/>
+          <path d="M 1188,346 Q 1188,328 1208,328 Q 1228,328 1228,346 Z" fill="#2d3142"/>
+          <text x="1208" y="372" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', 'PingFang SC', 'Noto Sans SC', sans-serif" text-anchor="middle">用户</text>
+          <text x="1208" y="388" fill="#4f5d75" font-size="9" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle">local_event · 钉钉</text>
+        </g>
+
+        <!-- STEP 6 · 闭环回流与可选 follow-up -->
+        <g aria-label="用户答复作为事件回流到事件箱，形成下一轮 Run 的入口">
+          <path d="M 1228,338 H 1260 Q 1268,338 1268,346 V 588 Q 1268,596 1260,596 H 162 Q 154,596 154,588 V 440" fill="none" stroke="#4f5d75" stroke-width="1" stroke-dasharray="5,4" marker-end="url(#mission-run-anatomy-arrow)"/>
+          <g class="flow-decor" data-motion-decorative="" aria-hidden="true" focusable="false">
+            <path class="flow-wire-back" d="M 1228,338 H 1260 Q 1268,338 1268,346 V 588 Q 1268,596 1260,596 H 162 Q 154,596 154,588 V 440"/>
+            <circle class="flow-pkt flow-pkt-back" r="3.4"><animateMotion dur="4s" begin="-0.5s" repeatCount="indefinite" path="M 1228,338 H 1260 Q 1268,338 1268,346 V 588 Q 1268,596 1260,596 H 162 Q 154,596 154,588 V 440" keyPoints="0;1" keyTimes="0;1" calcMode="linear"/></circle>
+          </g>
+          <rect x="588" y="576" width="108" height="12" rx="2" fill="#f5f5f5"/>
+          <text x="642" y="585" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">Reply as an event</text>
+        </g>
+        <g aria-label="Run 可通过可选 API 设定后续定时器 follow-up">
+          <path d="M 524,296 V 152 Q 524,144 516,144 H 112 Q 104,144 104,152 V 168" fill="none" stroke="#4f5d75" stroke-width="1" stroke-dasharray="5,4" marker-end="url(#mission-run-anatomy-arrow)"/>
+          <g class="flow-decor" data-motion-decorative="" aria-hidden="true" focusable="false">
+            <path class="flow-wire-back" d="M 524,296 V 152 Q 524,144 516,144 H 112 Q 104,144 104,152 V 168"/>
+            <circle class="flow-pkt flow-pkt-back" r="3.4"><animateMotion dur="4s" begin="-2.4s" repeatCount="indefinite" path="M 524,296 V 152 Q 524,144 516,144 H 112 Q 104,144 104,152 V 168" keyPoints="0;1" keyTimes="0;1" calcMode="linear"/></circle>
+          </g>
+          <rect x="284" y="124" width="104" height="12" rx="2" fill="#f5f5f5"/>
+          <text x="336" y="133" fill="#5a6580" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">Sets a follow-up</text>
+        </g>
+
+        <!-- LEGEND -->
+        <line x1="40" y1="660" x2="1240" y2="660" stroke="#2d3142" stroke-width="0.8" stroke-opacity="0.12"/>
+        <text x="40" y="680" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace" letter-spacing="0.14em">LEGEND</text>
+        <line x1="120" y1="677" x2="148" y2="677" stroke="#4f5d75" stroke-width="1" marker-end="url(#mission-run-anatomy-arrow)"/>
+        <text x="156" y="680" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace">INTERNAL</text>
+        <line x1="248" y1="677" x2="276" y2="677" stroke="#bf4520" stroke-width="1.2" marker-end="url(#mission-run-anatomy-arrow-accent)"/>
+        <text x="284" y="680" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace">HEADLINE</text>
+        <line x1="380" y1="677" x2="408" y2="677" stroke="#2e5aa8" stroke-width="1.2" marker-end="url(#mission-run-anatomy-arrow-link)"/>
+        <text x="416" y="680" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace">EXTERNAL</text>
+        <line x1="512" y1="677" x2="540" y2="677" stroke="#4f5d75" stroke-width="1" stroke-dasharray="5,4" marker-end="url(#mission-run-anatomy-arrow)"/>
+        <text x="548" y="680" fill="#4f5d75" font-size="8" font-family="'Geist Mono', ui-monospace, monospace">ASYNC / OPTIONAL</text>
+      </svg>
