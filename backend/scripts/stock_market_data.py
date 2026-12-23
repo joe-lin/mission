@@ -8,7 +8,8 @@ aspect:
   - market        : OHLCV 行情（末 30 根 + 区间统计）
   - fundamentals  : 个股基本面（市值/PE/PB + 财务摘要）
   - news          : 个股新闻 + 关键词情感（stock_news_em）
-  - all           : 三者拼接
+  - social        : 社媒情绪（Finnhub 预留 / 无 key 股吧热度+新闻关键词兜底）
+  - all           : 四者拼接
 
 安全：akshare 未安装或取数失败时输出明确提示文本，不抛异常（不阻断工作流）。
 """
@@ -90,6 +91,27 @@ def _fmt_news(news: list[dict[str, str]], symbol: str) -> str:
     return "\n".join(lines)
 
 
+_SOURCE_NAME = {"finnhub": "Finnhub 社媒", "eastmoney_proxy": "东方财富股吧热度+新闻关键词", "none": "无数据"}
+
+
+def _fmt_social(data: dict, symbol: str) -> str:
+    """把社媒情绪渲染成与 news 一致的三档文本，供多空辩论 agent 消费。"""
+    if not data or (not data.get("items") and not data.get("reason")):
+        return f"【社媒情绪 {symbol}】暂无数据。"
+    src = _SOURCE_NAME.get(data.get("source", "none"), data.get("source", "none"))
+    lines = [f"【社媒情绪 {symbol} · {src}】"]
+    for item in (data.get("items") or [])[:20]:
+        lines.append(f"[{item.get('label', '中性')}] {item.get('text', '')}")
+    pos, neg, neu = data.get("positive", 0), data.get("negative", 0), data.get("neutral", 0)
+    lines.append(
+        f"情感统计：利好 {pos} / 利空 {neg} / 中性 {neu}；综合倾向：{data.get('label', '中性')}"
+        "（社媒热度/标题关键词推断，仅供参考）"
+    )
+    if data.get("reason"):
+        lines.append(f"降级说明：{data['reason']}")
+    return "\n".join(lines)
+
+
 def main() -> None:
     try:
         payload = json.loads(sys.stdin.read() or "{}")
@@ -127,7 +149,9 @@ def main() -> None:
         _spec.loader.exec_module(_mod)
         stock_loader, is_available = _mod.stock_loader, _mod.is_available
 
-        if not is_available():
+        # social aspect 的 Finnhub 主源走 urllib 不依赖 akshare，故不受此短路限制；
+        # 无 key 时会降级到股吧代理（依赖 akshare），不可用时降级文案说明原因。
+        if aspect != "social" and not is_available():
             _kind = {"news": "新闻舆情", "fundamentals": "基本面", "market": "行情"}.get(aspect, "股票数据")
             print(
                 f"【{_kind} {symbol}】AKShare 未安装，无法抓取数据。"
@@ -148,6 +172,16 @@ def main() -> None:
         if aspect in ("news", "all"):
             limit = int(payload.get("news_limit", 5) or 5)
             parts.append(_fmt_news(stock_loader.fetch_news(symbol, limit=limit), symbol))
+        if aspect in ("social", "all"):
+            _soc_spec = importlib.util.spec_from_file_location(
+                "social_sentiment_loader",
+                _BACKEND / "agent" / "tools" / "social_sentiment_loader.py",
+            )
+            _soc_mod = importlib.util.module_from_spec(_soc_spec)
+            _soc_spec.loader.exec_module(_soc_mod)
+            limit = int(payload.get("social_limit", 10) or 10)
+            social = _soc_mod.social_loader.fetch_social_sentiment(symbol, limit=limit)
+            parts.append(_fmt_social(social, symbol))
 
         print("\n\n".join(parts) if parts else f"【股票数据 {symbol}】aspect={aspect} 无匹配输出。")
     except Exception as exc:  # noqa: BLE001 - 永不阻断工作流

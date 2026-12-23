@@ -10,6 +10,7 @@ STOCK_INVESTMENT_ID = "stock-investment"
 _MARKET_SCRIPT = "scripts/stock_market.py"
 _FUNDAMENTALS_SCRIPT = "scripts/stock_fundamentals.py"
 _NEWS_SCRIPT = "scripts/stock_news.py"
+_SOCIAL_SCRIPT = "scripts/stock_social.py"
 
 # 运行参数字段：前端据此弹出「运行参数」对话框，用户输入股票代码等。
 _RUN_FORM_FIELDS = [
@@ -26,7 +27,7 @@ def stock_investment_workflow() -> WorkflowDefinition:
     """股票投资工作流（双辩论闭环 · AKShare 真实行情版）。
 
     画布阶段：
-      [参数] → [AKShare 行情 / 基本面] + [社媒/新闻占位] → 多头⇄空头辩论
+      [参数] → [AKShare 行情 / 基本面 / 新闻] + [社媒情绪] → 多头⇄空头辩论
       → 研究经理裁决 → 交易员提案 → [激进/中性/保守] 三路风控
       → 组合经理终裁 → 人工确认 → 执行。
 
@@ -35,8 +36,9 @@ def stock_investment_workflow() -> WorkflowDefinition:
         分别执行 scripts/stock_market.py / stock_fundamentals.py / stock_news.py，
         走 AKShare 抓真实行情、基本面、新闻舆情（标题按关键词推断利好/利空/中性）；
         dry_run 只预览脚本内容。未安装 akshare 时脚本输出提示文本，不阻断工作流。
-      - social-data：仍为确定性占位（AKShare 不覆盖社媒情绪，由调用方在
-        input.materials 提供或后续接入其它源）。
+      - social-data：执行 scripts/stock_social.py，优先 Finnhub 原生社媒情绪
+        （配 FINNHUB_API_KEY 即用），无 key 时降级东方财富股吧热度 + 新闻标题关键词，
+        三档口径与 news 一致（利好/利空/中性）；全部不可用降级占位，不阻断工作流。
     辩论编排：8 个内置股票角色由 AgentFlow 顺序编排在一个 agent_flow 节点内
     （step.role 指向 roles.registry，真实角色 Agent 身份驱动；每步仍受控只读），
     逐 step 输出写回 inputs，供 confirm 预览与 execution 模板插值使用。
@@ -90,6 +92,7 @@ def stock_investment_workflow() -> WorkflowDefinition:
         "market-data": _MARKET_SCRIPT,
         "fundamentals-data": _FUNDAMENTALS_SCRIPT,
         "news-data": _NEWS_SCRIPT,
+        "social-data": _SOCIAL_SCRIPT,
     }
 
     flow_steps = [
