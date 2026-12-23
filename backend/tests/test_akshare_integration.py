@@ -261,11 +261,15 @@ def test_call_with_timeout_collects_error_reason():
     assert errs and "超时" in errs[0]
 
 
-def test_degraded_output_exposes_real_reason():
-    """无 akshare 时降级文案应带真实原因，而不是掩盖成笼统提示。"""
+def test_degraded_output_exposes_real_reason(monkeypatch):
+    """无 akshare 时降级文案应带真实原因，而不是掩盖成笼统提示。
+
+    显式 mock is_available()，避免依赖本机是否恰好安装了 akshare
+    （CI 装了 market extra 且联网，裸测 fetch 会真抓到数据导致断言不稳定）。
+    """
     from tools import akshare_loader
 
-    akshare_loader.stock_loader.last_error = "stock_zh_a_hist_sina: AttributeError"
+    monkeypatch.setattr(akshare_loader, "is_available", lambda: False)
     data = akshare_loader.stock_loader.fetch(["002304"], "2026-08-01", "2026-12-01")
     assert data == {}
     assert "akshare 未安装" in akshare_loader.stock_loader.last_error
