@@ -112,7 +112,11 @@ jobs:
       # Install the cosign tool except on PR
       # https://github.com/sigstore/cosign-installer
       - name: Install cosign
+        id: install-cosign
         if: github.event_name != 'pull_request'
+        # sigstore GitHub Release 偶发下载超时（120s 后 Unable to validate version）；
+        # cosign 仅用于镜像签名，不应阻塞测试通过后的镜像构建与部署。
+        continue-on-error: true
         uses: sigstore/cosign-installer@59acb6260d9c0ba8f4a2f9d9b48431a222b68e20 # v3.5.0
         with:
           cosign-release: 'v2.2.4'
@@ -170,7 +174,7 @@ jobs:
       # https://docs.github.com/en/actions/security-guides/security-hardening-for-github-actions#using-an-intermediate-environment-variable
       # https://github.com/sigstore/cosign
       - name: Sign the published Docker image
-        if: ${{ github.event_name != 'pull_request' }}
+        if: ${{ github.event_name != 'pull_request' && steps.install-cosign.outcome == 'success' }}
         # sigstore/Rekor 偶发不可达（POST rekor.sigstore.dev 4 次重试失败），
         # 签名失败不应阻塞已成功推送的镜像进入部署环节。
         continue-on-error: true

@@ -237,14 +237,14 @@ class AKShareLoader:
 
     def _fetch_hk(self, ak: Any, code: str, start_date: str, end_date: str) -> Any:
         symbol = code.upper().replace(".HK", "")
-        df = ak.stock_hk_daily(symbol=symbol, adjust="qfq")
+        df = ak.stock_hk_hist_sina(symbol=symbol, adjust="qfq")
         if df is None or df.empty:
             return None
         return self._date_slice(self._normalize(df), start_date, end_date)
 
     def _fetch_us(self, ak: Any, code: str, start_date: str, end_date: str) -> Any:
         symbol = code.upper().replace(".US", "")
-        df = ak.stock_us_daily(symbol=symbol, adjust="qfq")
+        df = ak.stock_us_hist_sina(symbol=symbol, adjust="qfq")
         if df is None or df.empty:
             return None
         return self._date_slice(self._normalize(df), start_date, end_date)
@@ -385,15 +385,15 @@ __all__ = [
 
 
 # if __name__ == "__main__":
-#     # import akshare as ak
+#     import akshare as ak
 #     # df = ak.stock_zh_a_hist_sina(symbol="sh600151",start_date='20260526',end_date='20260527')
 
-#     # df = ak.stock_hk_daily(
+#     # df = ak.stock_hk_hist_sina(
 #     #             symbol="00700",
 #     #             adjust="qfq"
 #     #         )
 
-#     # df = ak.stock_us_daily(
+#     # df = ak.stock_us_hist_sina(
 #     #             symbol="AAPL",
 #     #             adjust="qfq"
 #     #         )
@@ -405,9 +405,9 @@ __all__ = [
 #     #     ,'2026-05-26'
 #     #     ,'2026-05-27'
 #     # )
-#     df = stock_loader.fetch(
-#          ['sz002304']
-#         ,'2026-12-01'
-#         ,'2026-12-27'
-#     )
-#     print(df['sz002304'])
+#     # df = stock_loader.fetch(
+#     #      ['sz002304']
+#     #     ,'2026-12-01'
+#     #     ,'2026-12-27'
+#     # )
+#     # print(df['sz002304'])
