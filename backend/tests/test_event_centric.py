@@ -399,6 +399,35 @@ async def test_script_node_live_executes(app_client, monkeypatch):
     assert node["output"].strip() == "HI"
 
 
+@pytest.mark.asyncio
+async def test_node_inputs_snapshot_recorded(app_client):
+    definition = {
+        "version": 1, "name": "inputs-demo",
+        "nodes": [
+            {"id": "s1", "kind": "script", "script": "import sys,json; print(json.load(sys.stdin)['x'])"},
+            {"id": "s2", "kind": "script", "script": "import sys,json; print(json.load(sys.stdin)['s1'])"},
+        ],
+        "edges": [],
+    }
+    r = await app_client.put("/api/v1/workflows/wf-node-inputs", json={
+        "name": "inputs-demo", "definition": definition,
+    })
+    assert r.status_code == 200, r.text
+    r = await app_client.post("/api/v1/workflows/wf-node-inputs/runs", json={
+        "workflow_id": "wf-node-inputs", "mode": "live",
+        "input": {"x": "hello", "api_key": "sk-secret"},
+    })
+    assert r.status_code == 200, r.text
+    data = r.json()["data"]
+    assert data["inputs"]["x"] == "hello"
+    nodes = {n["node_id"]: n for n in data["node_states"]}
+    assert nodes["s1"]["inputs"]["x"] == "hello"
+    assert nodes["s1"]["inputs"]["api_key"] == "<redacted>"
+    assert nodes["s2"]["inputs"]["x"] == "hello"
+    assert nodes["s2"]["inputs"]["s1"] == nodes["s1"]["output"]
+    assert "服务端 live 总闸未开启" in nodes["s2"]["output"]
+
+
 def test_picture_book_scripts_use_vendored_storycraft():
     script = (Path(__file__).resolve().parents[1]
               / "app/workflows/picture_book/scripts/_common.py")

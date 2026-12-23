@@ -157,6 +157,7 @@ class WorkflowRunIn(BaseModel):
 class WorkflowNodeState(BaseModel):
     node_id: str
     status: str = "pending"
+    inputs: dict[str, Any] = Field(default_factory=dict)  # 节点入参快照（脱敏/截断）
     output: str = ""
     error: str = ""
     attempts: int = 0

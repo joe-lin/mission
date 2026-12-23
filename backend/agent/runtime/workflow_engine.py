@@ -18,6 +18,7 @@ import uuid
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 import settings
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -52,6 +53,48 @@ class StaleWorkflowStateError(RuntimeError):
 
 def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
+# 节点入参快照上限：状态投影写 audit_log，不能把上游节点正文复制 N 遍。
+_INPUT_SENSITIVE_KEYS = (
+    "token", "secret", "api_key", "apikey", "password", "passwd",
+    "authorization", "approval_ref", "execution_approval_ref",
+)
+_INPUT_VALUE_MAX_CHARS = 1200
+_INPUT_UPSTREAM_MAX_CHARS = 300
+_INPUT_SNAPSHOT_MAX_CHARS = 8000
+_INPUT_SNAPSHOT_MAX_KEYS = 40
+
+
+def _snapshot_node_inputs(
+    inputs: dict[str, Any], *, node_ids: set[str] | None = None,
+) -> dict[str, str]:
+    """生成节点入参快照（脱敏 + 截断），随 node_states 持久化供日志查看。
+
+    上游节点产出（与 node_id 同名或 artifact:*）只留短预览，完整正文看对应
+    节点自己的产出；启动入参与其它键值按单值上限保留，敏感键打码。
+    """
+    node_ids = node_ids or set()
+    out: dict[str, str] = {}
+    total = 0
+    for key, value in inputs.items():
+        name = str(key)
+        if len(out) >= _INPUT_SNAPSHOT_MAX_KEYS or total >= _INPUT_SNAPSHOT_MAX_CHARS:
+            out["__truncated__"] = "入参快照已达上限，仅展示部分键"
+            break
+        if any(s in name.lower() for s in _INPUT_SENSITIVE_KEYS):
+            out[name] = "<redacted>"
+            total += len(name) + len("<redacted>")
+            continue
+        is_upstream = name in node_ids or name.startswith("artifact:")
+        limit = _INPUT_UPSTREAM_MAX_CHARS if is_upstream else _INPUT_VALUE_MAX_CHARS
+        text = value if isinstance(value, str) else json.dumps(
+            value, ensure_ascii=False, default=str
+        )
+        shown = text[:limit] + ("…（已截断）" if len(text) > limit else "")
+        out[name] = shown
+        total += len(name) + len(shown)
+    return out
 
 
 def topological_waves(definition: WorkflowDefinition) -> list[list[WorkflowNode]]:
@@ -231,6 +274,7 @@ class WorkflowEngine:
         for item in state.node_states:
             if item.node_id in affected:
                 item.status = "pending"
+                item.inputs = {}
                 item.output = ""
                 item.error = ""
                 item.attempts = 0
@@ -288,11 +332,15 @@ class WorkflowEngine:
             inputs.setdefault(node_id, output)
         attempts_by_id = {s.node_id: s.attempts for s in state.node_states}
         error_by_id: dict[str, str] = {}
+        inputs_by_id: dict[str, dict[str, str]] = {}
         artifact_by_id: dict[str, str] = {s.node_id: s.artifact_id for s in state.node_states if s.artifact_id}
+        node_ids = {n.id for n in definition.nodes}
 
         def sync() -> None:
             for s in state.node_states:
                 s.status = status_by_id.get(s.node_id, s.status)
+                if s.node_id in inputs_by_id:
+                    s.inputs = inputs_by_id[s.node_id]
                 if s.node_id in outputs:
                     s.output = outputs[s.node_id]
                 if s.node_id in error_by_id:
@@ -312,6 +360,7 @@ class WorkflowEngine:
             for node in wave:
                 if status_by_id.get(node.id) in ("succeeded", "skipped", "rejected"):
                     continue
+                inputs_by_id[node.id] = _snapshot_node_inputs(inputs, node_ids=node_ids)
                 if node.kind == "human_gate":
                     review = _review_config(node)
                     if node.id in state.approved:

@@ -164,21 +164,27 @@
               </div>
               <div class="wf-record-output">
                 <div class="wf-record-subtitle">本次运行节点与产出</div>
+                <details v-if="paramEntries(r.inputs).length" class="wf-params-details">
+                  <summary>运行入参（{{ paramEntries(r.inputs).length }} 项）</summary>
+                  <dl class="wf-params-list">
+                    <template v-for="[k, v] in paramEntries(r.inputs)" :key="k">
+                      <dt>{{ k }}</dt>
+                      <dd>{{ v }}</dd>
+                    </template>
+                  </dl>
+                </details>
                 <template v-for="n in (r.node_states || [])" :key="n.node_id">
                   <button
-                    v-if="n.output" type="button" class="wf-node-row" title="点击查看该节点产出"
+                    type="button" class="wf-node-row"
+                    :title="hasInputs(n) || n.output || n.error ? '点击查看该节点入参 / 出参' : null"
                     @click="openRunOutput(r, n.node_id)"
                   >
                     <span class="wf-dot" :class="`s-${n.status}`" />
                     <span class="wf-node-label">{{ n.node_id }}</span>
-                    <span class="wf-output-mark">产出</span>
+                    <span v-if="hasInputs(n)" class="wf-output-mark">入参</span>
+                    <span v-if="n.output" class="wf-output-mark">产出</span>
                     <span class="wf-node-state">{{ n.status }}</span>
                   </button>
-                  <div v-else class="wf-node-row-static">
-                    <span class="wf-dot" :class="`s-${n.status}`" />
-                    <span class="wf-node-label">{{ n.node_id }}</span>
-                    <span class="wf-node-state">{{ n.status }}</span>
-                  </div>
                   <div v-if="n.status === 'failed' && n.error" class="wf-node-error">{{ n.error }}</div>
                 </template>
                 <div v-if="!(r.node_states || []).length" class="wf-empty">无节点记录</div>
@@ -218,16 +224,26 @@
         <div v-if="!store.workflowRun" class="wf-empty">尚未运行</div>
         <template v-else>
           <div class="wf-run-id">{{ store.workflowRun.run_id }} <span class="wf-status" :class="`s-${runStatus}`">{{ runStatus }}</span></div>
+          <details v-if="paramEntries(store.workflowRun.inputs).length" class="wf-params-details">
+            <summary>运行入参（{{ paramEntries(store.workflowRun.inputs).length }} 项）</summary>
+            <dl class="wf-params-list">
+              <template v-for="[k, v] in paramEntries(store.workflowRun.inputs)" :key="k">
+                <dt>{{ k }}</dt>
+                <dd>{{ v }}</dd>
+              </template>
+            </dl>
+          </details>
           <div class="wf-nodes">
             <template v-for="n in store.workflowRun.node_states" :key="n.node_id">
               <div class="wf-node-line">
                 <button
                   type="button" class="wf-node-row" :class="{ 'is-open': expandedOutput === n.node_id }"
-                  :title="n.error || (n.output ? '点击查看 LLM 产出' : null)"
+                  :title="n.error || (hasInputs(n) || n.output ? '点击查看节点入参 / 出参' : null)"
                   @click="toggleOutput(n.node_id)"
                 >
                   <span class="wf-dot" :class="`s-${n.status}`" />
                   <span class="wf-node-label">{{ n.node_id }}</span>
+                  <span v-if="hasInputs(n)" class="wf-output-mark">入参</span>
                   <span v-if="n.output" class="wf-output-mark">产出</span>
                   <span class="wf-node-state">{{ n.status }}</span>
                 </button>
@@ -334,48 +350,70 @@
     </div>
 
     <div v-if="activeOutput" class="wf-output-backdrop" @click="closeOutput" />
-    <div v-if="activeOutput" class="wf-output-panel" role="dialog" aria-modal="true" :aria-label="`${activeOutput.node_id} 产出正文`">
+    <div v-if="activeOutput" class="wf-output-panel" role="dialog" aria-modal="true" :aria-label="`${activeOutput.node_id} 运行日志`">
       <div class="wf-output-head">
         <div>
-          <strong>{{ activeOutput.node_id }} · 产出正文</strong>
+          <strong>{{ activeOutput.node_id }} · 节点日志（入参 / 出参）</strong>
           <span class="wf-output-status">{{ activeOutput.status }}</span>
           <span v-if="activeOutput.artifact_id" class="wf-output-status">artifact: {{ activeOutput.artifact_id }}</span>
         </div>
         <button type="button" class="wf-output-close" title="关闭" @click="closeOutput">✕</button>
       </div>
-      <p v-if="outputHeadline" class="wf-output-lead">{{ outputHeadline }}</p>
       <div class="wf-output-body">
-        <template v-for="(b, i) in activeOutput.view.blocks" :key="'b' + i">
-          <h6 v-if="b.type === 'h'" class="wf-output-h">
-            <span v-for="(seg, j) in b.segments" :key="j" :class="{ 'is-bold': seg.bold }">{{ seg.text }}</span>
-          </h6>
-          <p v-else-if="b.type === 'p'" class="wf-output-p">
-            <span v-for="(seg, j) in b.segments" :key="j" :class="{ 'is-bold': seg.bold }">{{ seg.text }}</span>
-          </p>
-          <hr v-else-if="b.type === 'hr'" class="wf-output-hr" />
-          <ul v-else-if="b.type === 'ul'" class="wf-output-list">
-            <li v-for="(segItem, j) in b.itemSegments" :key="j">
-              <span v-for="(seg, k) in segItem" :key="k" :class="{ 'is-bold': seg.bold }">{{ seg.text }}</span>
-            </li>
-          </ul>
-          <ol v-else-if="b.type === 'ol'" class="wf-output-list">
-            <li v-for="(segItem, j) in b.itemSegments" :key="j">
-              <span v-for="(seg, k) in segItem" :key="k" :class="{ 'is-bold': seg.bold }">{{ seg.text }}</span>
-            </li>
-          </ol>
-        </template>
-        <table v-for="(t, i) in activeOutput.view.tables" :key="'t' + i" class="wf-output-table">
-          <thead><tr><th v-for="(h, j) in t.header" :key="j">{{ h }}</th></tr></thead>
-          <tbody>
-            <tr v-for="(row, j) in t.rows" :key="j">
-              <td v-for="(cell, k) in row" :key="k">{{ cell }}</td>
-            </tr>
-          </tbody>
-        </table>
+        <section v-if="paramEntries(activeOutput.inputs).length" class="wf-log-section">
+          <h6 class="wf-log-title">入参（{{ paramEntries(activeOutput.inputs).length }} 项）</h6>
+          <dl class="wf-params-list">
+            <template v-for="[k, v] in paramEntries(activeOutput.inputs)" :key="k">
+              <dt>{{ k }}</dt>
+              <dd>{{ v }}</dd>
+            </template>
+          </dl>
+        </section>
+        <section v-if="activeOutput.error" class="wf-log-section">
+          <h6 class="wf-log-title">错误</h6>
+          <pre class="wf-log-error">{{ activeOutput.error }}</pre>
+        </section>
+        <section v-if="activeOutput.output" class="wf-log-section">
+          <h6 class="wf-log-title">出参正文</h6>
+          <p v-if="outputHeadline" class="wf-output-lead">{{ outputHeadline }}</p>
+          <template v-for="(b, i) in activeOutput.view.blocks" :key="'b' + i">
+            <h6 v-if="b.type === 'h'" class="wf-output-h">
+              <span v-for="(seg, j) in b.segments" :key="j" :class="{ 'is-bold': seg.bold }">{{ seg.text }}</span>
+            </h6>
+            <p v-else-if="b.type === 'p'" class="wf-output-p">
+              <span v-for="(seg, j) in b.segments" :key="j" :class="{ 'is-bold': seg.bold }">{{ seg.text }}</span>
+            </p>
+            <hr v-else-if="b.type === 'hr'" class="wf-output-hr" />
+            <ul v-else-if="b.type === 'ul'" class="wf-output-list">
+              <li v-for="(segItem, j) in b.itemSegments" :key="j">
+                <span v-for="(seg, k) in segItem" :key="k" :class="{ 'is-bold': seg.bold }">{{ seg.text }}</span>
+              </li>
+            </ul>
+            <ol v-else-if="b.type === 'ol'" class="wf-output-list">
+              <li v-for="(segItem, j) in b.itemSegments" :key="j">
+                <span v-for="(seg, k) in segItem" :key="k" :class="{ 'is-bold': seg.bold }">{{ seg.text }}</span>
+              </li>
+            </ol>
+          </template>
+          <table v-for="(t, i) in activeOutput.view.tables" :key="'t' + i" class="wf-output-table">
+            <thead><tr><th v-for="(h, j) in t.header" :key="j">{{ h }}</th></tr></thead>
+            <tbody>
+              <tr v-for="(row, j) in t.rows" :key="j">
+                <td v-for="(cell, k) in row" :key="k">{{ cell }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </section>
+        <div v-if="!paramEntries(activeOutput.inputs).length && !activeOutput.error && !activeOutput.output" class="wf-empty">
+          该节点暂无入参或出参记录（旧运行记录可能未保存节点入参）
+        </div>
       </div>
       <div class="wf-output-foot">
-        <span>全文 {{ activeOutput.output.length }} 字</span>
-        <button type="button" class="wf-output-copy" @click="copyOutput">复制全文</button>
+        <span>入参 {{ paramEntries(activeOutput.inputs).length }} 项 · 出参 {{ activeOutput.output.length }} 字</span>
+        <span class="wf-output-actions">
+          <button v-if="paramEntries(activeOutput.inputs).length" type="button" class="wf-output-copy" @click="copyInputs">复制入参</button>
+          <button v-if="activeOutput.output" type="button" class="wf-output-copy" @click="copyOutput">复制全文</button>
+        </span>
       </div>
     </div>
   </section>
@@ -529,16 +567,34 @@ const pagedHistoryRuns = computed(() => {
 const latestRunId = computed(() => finishedRuns.value[0]?.run_id || '')
 const activeOutput = computed(() => {
   const node = (store.workflowRun?.node_states || []).find(
-    (n) => n.node_id === expandedOutput.value && n.output
+    (n) => n.node_id === expandedOutput.value
+      && (hasInputs(n) || n.output || n.error)
   )
   if (!node) return null
-  return { ...node, output: String(node.output), view: markdownView(node.output) }
+  const output = String(node.output || '')
+  return {
+    ...node,
+    inputs: node.inputs && typeof node.inputs === 'object' ? node.inputs : {},
+    output,
+    error: String(node.error || ''),
+    view: markdownView(output),
+  }
 })
 const outputHeadline = computed(() => {
   const heading = activeOutput.value?.view.blocks?.find((b) => b.type === 'h')
   return heading ? heading.segments.map((s) => s.text).join('') : ''
 })
 
+function hasInputs(node) {
+  return Boolean(node?.inputs && typeof node.inputs === 'object' && Object.keys(node.inputs).length)
+}
+function paramEntries(params) {
+  if (!params || typeof params !== 'object' || Array.isArray(params)) return []
+  return Object.entries(params).map(([key, value]) => [
+    key,
+    typeof value === 'string' ? value : JSON.stringify(value, null, 2),
+  ])
+}
 function isActiveStatus(status) {
   return status === 'running' || status === 'waiting'
 }
@@ -744,6 +800,15 @@ async function copyOutput() {
   try {
     await navigator.clipboard?.writeText(activeOutput.value.output)
     store.showToast('产出全文已复制')
+  } catch {
+    store.showToast('复制失败，请手动选择文本')
+  }
+}
+async function copyInputs() {
+  if (!activeOutput.value) return
+  try {
+    await navigator.clipboard?.writeText(JSON.stringify(activeOutput.value.inputs, null, 2))
+    store.showToast('节点入参已复制')
   } catch {
     store.showToast('复制失败，请手动选择文本')
   }
@@ -1154,7 +1219,16 @@ onUnmounted(() => {
 .wf-record-line { font-size: var(--fs-10); color: var(--muted); line-height: 1.6; }
 .wf-record-fallback { color: #D97706; }
 .wf-record-nodes { margin: 6px 0; padding-left: 18px; font-size: var(--fs-10); color: var(--muted); line-height: 1.7; }
-.wf-node-row-static { width: 100%; display: flex; align-items: center; gap: 6px; padding: 2px 4px; font-size: var(--fs-10); color: var(--muted); }
+.wf-params-details { margin: 0 0 8px; border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; background: var(--paper, #fff); }
+.wf-params-details summary { cursor: pointer; font-size: var(--fs-10); font-weight: 700; color: var(--chat-brand-strong, #6F9C82); }
+.wf-params-list { margin: 6px 0 0; display: grid; grid-template-columns: minmax(80px, max-content) minmax(0, 1fr); gap: 4px 10px; font-size: var(--fs-10); line-height: 1.5; }
+.wf-params-list dt { color: var(--muted); font-family: ui-monospace, monospace; word-break: break-all; }
+.wf-params-list dd { margin: 0; color: var(--ink); white-space: pre-wrap; word-break: break-word; }
+.wf-log-section { margin-bottom: 16px; }
+.wf-log-section:last-child { margin-bottom: 0; }
+.wf-log-title { margin: 0 0 8px; font-size: var(--fs-11); font-weight: 700; color: var(--chat-brand-strong, #6F9C82); border-bottom: 1px solid var(--line); padding-bottom: 4px; }
+.wf-log-error { margin: 0; padding: 8px 10px; border: 1px solid var(--bad); border-radius: 6px; color: var(--bad); font-size: var(--fs-10); line-height: 1.5; white-space: pre-wrap; word-break: break-word; font-family: ui-monospace, monospace; }
+.wf-output-actions { display: inline-flex; gap: 6px; }
 .wf-side { width: 240px; flex: 0 0 240px; align-self: stretch; display: flex; flex-direction: column; min-height: 0; padding: 12px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-md, 10px); overflow: hidden; }
 .wf-side-title { font-size: var(--fs-11); font-weight: 700; color: var(--ink); margin: 4px 0 8px; }
 .wf-side-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
@@ -1209,7 +1283,7 @@ onUnmounted(() => {
 .wf-output-head strong { font-size: var(--fs-12); color: var(--ink); }
 .wf-output-status { margin-left: 8px; font-size: var(--fs-10); color: var(--muted); }
 .wf-output-close { border: none; background: transparent; color: var(--muted); cursor: pointer; font-size: 14px; }
-.wf-output-lead { margin: 0; padding: 10px 16px; font-size: var(--fs-12); font-weight: 700; color: var(--ink); background: var(--surface); border-bottom: 1px solid var(--line); }
+.wf-output-lead { margin: 0 0 6px; font-size: var(--fs-12); font-weight: 700; color: var(--ink); }
 .wf-output-body { overflow: auto; padding: 12px 16px; font-size: var(--fs-11); line-height: 1.65; color: var(--ink); }
 .wf-output-h { margin: 14px 0 6px; font-size: var(--fs-11); color: var(--ink); }
 .wf-output-p { margin: 6px 0; }

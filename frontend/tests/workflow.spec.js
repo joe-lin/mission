@@ -718,3 +718,58 @@ describe('工作流实例历史列表', () => {
     w.unmount()
   })
 })
+
+describe('工作流实例入参与出参', () => {
+  beforeEach(() => setActivePinia(createPinia()))
+
+  it('展开记录可查看运行入参，点击失败节点可查看节点入参与错误', async () => {
+    const store = useMissionStore()
+    vi.spyOn(store, 'loadWorkflows').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflow').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflowVersions').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflowRuns').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflowRun').mockResolvedValue()
+    vi.spyOn(store, 'loadCatalogs').mockResolvedValue()
+    vi.spyOn(store, 'showToast').mockImplementation(() => {})
+    vi.stubGlobal('EventSource', class { close() {} })
+    const run = {
+      run_id: 'run-1', status: 'failed', events: [],
+      inputs: { request: '闪迪最新股票数据分析', symbol: 'SNDK' },
+      node_states: [
+        { node_id: 'run-params', status: 'succeeded', inputs: { request: '闪迪最新股票数据分析' }, output: 'SNDK' },
+        {
+          node_id: 'fundamentals-data', status: 'failed',
+          inputs: { symbol: 'SNDK', 'run-params': 'SNDK' },
+          error: 'RuntimeError: 脚本执行超时 (120s)',
+        },
+      ],
+    }
+    store.workflow = { definition: { version: 1, name: 'demo', nodes: [], edges: [] } }
+    store.workflowList = [{ workflow_id: 'stock-investment', name: '股票投资' }]
+    store.workflowRuns = [run]
+    store.workflowRun = run
+
+    const w = mount(WorkflowView)
+    await flushPromises()
+    await w.findAll('.wf-tab')[1].trigger('click')
+    await flushPromises()
+    await w.find('.wf-record-toggle').trigger('click')
+    await flushPromises()
+
+    expect(w.find('.wf-params-details').text()).toContain('运行入参（2 项）')
+    expect(w.find('.wf-params-list').text()).toContain('SNDK')
+
+    const outputRows = w.findAll('.wf-record-output .wf-node-row')
+    const failedRow = outputRows.find((b) => b.text().includes('fundamentals-data'))
+    expect(failedRow.text()).toContain('入参')
+    await failedRow.trigger('click')
+    await flushPromises()
+
+    const panel = w.find('.wf-output-panel')
+    expect(panel.exists()).toBe(true)
+    expect(panel.text()).toContain('入参（2 项）')
+    expect(panel.text()).toContain('symbol')
+    expect(panel.text()).toContain('RuntimeError: 脚本执行超时 (120s)')
+    w.unmount()
+  })
+})
