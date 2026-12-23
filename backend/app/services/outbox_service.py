@@ -17,7 +17,9 @@ from models.audit_log import AuditLog
 from app.repositories import audit_repo
 from app.repositories.chat_repo import payload
 
-LEASE_S = 60
+# 租约需覆盖单个 LLM 节点（如 AgentFlow 辩论）的耗时，否则长任务执行中
+# 任务会被再次认领并并发推进；状态投影另有乐观并发校验兜底。
+LEASE_S = 600
 MAX_ATTEMPTS = 5
 BACKOFF_BASE_S = 2
 

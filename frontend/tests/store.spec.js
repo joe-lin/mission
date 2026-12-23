@@ -158,6 +158,23 @@ describe('事件工作台 store', () => {
     expect(store.chatMessages[1].workflow_card.status).toBe('succeeded')
   })
 
+  it('refreshWorkflowCard 以后端状态为准纠正过期的终态卡片', async () => {
+    const store = useMissionStore()
+    store.chatMessages = [
+      { role: 'assistant', text: '工作流已完成', workflow_card: {
+        run_id: 'r1', workflow_id: 'stock-investment', status: 'succeeded', summary: '工作流已完成',
+      } },
+    ]
+    vi.spyOn(MissionRepository, 'getWorkflowRun').mockResolvedValue({
+      status: 'waiting',
+      node_states: [{ node_id: 'confirm', status: 'waiting' }],
+    })
+    await store.refreshWorkflowCard(0)
+    expect(store.chatMessages[0].workflow_card.status).toBe('waiting')
+    expect(store.chatMessages[0].workflow_card.summary).toContain('等待人工审批')
+    expect(store.chatMessages[0].workflow_card.node_id).toBe('confirm')
+  })
+
   it('状态更新后刷新时间线与列表', async () => {
     vi.spyOn(MissionRepository, 'updateEventStatus').mockResolvedValue({ key: 'e3' })
     const store = useMissionStore()

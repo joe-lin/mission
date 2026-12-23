@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from agent.runtime.workflow_engine import engine
+from agent.runtime.workflow_engine import StaleWorkflowStateError, engine
 from app.repositories import audit_repo
 from app.schemas.workflow import WorkflowRunState
 from models.audit_log import AuditLog
@@ -49,8 +49,10 @@ def _dicts(items) -> list[dict]:
     ]
 
 
-async def get_run_state(session: AsyncSession, run_id: str) -> WorkflowRunState | None:
-    """读取 run 的最新状态快照（audit_log append-only，取最后一条）。"""
+async def get_run_state_with_id(
+    session: AsyncSession, run_id: str,
+) -> tuple[WorkflowRunState, int] | None:
+    """读取 run 的最新状态快照及其投影行 id（乐观并发校验用）。"""
     row = (await session.execute(
         select(AuditLog)
         .where(AuditLog.action == "workflow_run_state")
@@ -63,9 +65,15 @@ async def get_run_state(session: AsyncSession, run_id: str) -> WorkflowRunState 
         return None
     data = audit_repo.chat_message_payload(row)
     try:
-        return WorkflowRunState.model_validate(data.get("state") or {})
+        return WorkflowRunState.model_validate(data.get("state") or {}), int(row.id)
     except (ValueError, TypeError):
         return None
+
+
+async def get_run_state(session: AsyncSession, run_id: str) -> WorkflowRunState | None:
+    """读取 run 的最新状态快照（audit_log append-only，取最后一条）。"""
+    found = await get_run_state_with_id(session, run_id)
+    return found[0] if found else None
 
 
 def build_card(state: WorkflowRunState, *, title: str = "") -> dict:
@@ -182,13 +190,16 @@ async def post_final_result(
     if await _result_already_posted(session, state.run_id):
         return False
     result_text = _final_result_text(state)
-    if state.status == "succeeded" and not result_text:
-        return False  # 成功但无可回推正文，不写空消息
     card = build_card(state, title=title)
     at = _now()
     summary = _STATUS_TEXT.get(state.status, f"状态：{state.status}")
-    # 成功时正文即结论；失败时正文前仍带状态说明，便于用户一眼识别。
-    text = result_text if state.status == "succeeded" else f"{summary}\n\n{result_text}".strip()
+    # 成功时正文即结论；无结论正文仍写终态卡并带 workflow_result_for，
+    # 保证 _result_already_posted 幂等去重，不会被后续状态卡覆盖成矛盾文案。
+    # 失败时正文前仍带状态说明，便于用户一眼识别。
+    text = (
+        (result_text or summary) if state.status == "succeeded"
+        else f"{summary}\n\n{result_text}".strip()
+    )
     after = {
         "at": at, "group_id": str(group_id or state.session_id or "ungrouped"),
         "agent_id": "", "agent_name": "Mission",
@@ -292,9 +303,10 @@ async def advance(
     chat_session_id = str(payload.get("chat_session_id") or "")
     if not run_id or not workflow_id:
         return {"skipped": "missing run_id/workflow_id"}
-    state = await get_run_state(session, run_id)
-    if state is None:
+    found = await get_run_state_with_id(session, run_id)
+    if found is None:
         return {"skipped": "run not found"}
+    state, base_state_id = found
     # 只给聊天窗口触发的 run 回推卡片；管理页/API 启动的 run 不写聊天消息。
     run_inputs = payload.get("input") if isinstance(payload.get("input"), dict) else {}
     chat_source = is_chat_source(run_inputs) or is_chat_source(state.inputs)
@@ -316,10 +328,16 @@ async def advance(
                 card_posted = True
         return {"status": state.status, "advanced": False, "card_posted": bool(chat_source)}
     definition = await _resolve_definition(session, workflow_id, prefer_builtin=True)
-    state = await engine.run(
-        session, definition, state, workflow_id=workflow_id,
-        inputs=run_inputs or {}, actor_ref=actor_ref, request_id=request_id,
-    )
+    try:
+        state = await engine.run(
+            session, definition, state, workflow_id=workflow_id,
+            inputs=run_inputs or {}, actor_ref=actor_ref, request_id=request_id,
+            expected_state_id=base_state_id,
+        )
+    except StaleWorkflowStateError:
+        # 另一个 Worker 已推进同一 run：丢弃本次过期推进，也不回推卡片，
+        # 防止聊天卡片与实例页状态再次分叉。
+        return {"status": "stale", "advanced": False, "card_posted": False}
     if chat_source:
         if state.status in TERMINAL_STATUSES:
             posted = await post_final_result(

@@ -11,9 +11,9 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from agent.runtime.workflow_engine import engine, topological_waves
+from agent.runtime.workflow_engine import StaleWorkflowStateError, engine, topological_waves
 from app.core.actor_ref import server_actor_ref
-from app.core.errors import NotFoundError, ValidationError
+from app.core.errors import ConflictError, NotFoundError, ValidationError
 from app.core.responses import success
 from app.repositories import chat_repo
 from app.services import outbox_service
@@ -353,10 +353,14 @@ async def start_run(
     else:
         try:
             # 立即推进：run() 遇 human_gate 会停在 waiting 并返回，不会一直 pending。
+            base_id = await chat_repo.latest_workflow_run_id(session, run_id)
             state = await engine.run(
                 session, definition, state, workflow_id=workflow_id,
                 inputs=body.input, actor_ref=actor_ref, request_id=request_id,
+                expected_state_id=base_id,
             )
+        except StaleWorkflowStateError as exc:
+            raise ConflictError(str(exc)) from exc
         except Exception as exc:  # noqa: BLE001 - 交给 outbox 按退避恢复
             await outbox_service.fail(session, task_id, f"{type(exc).__name__}: {exc}")
             raise
@@ -463,10 +467,14 @@ async def continue_run(
         state.execution_approval_ref = body.execution_approval_ref
     # 旧 run 无 workflow_version 时回落最新版，保证历史数据可用。
     definition = await _resolve_definition(session, workflow_id, state.workflow_version)
-    state = await engine.run(
-        session, definition, state, workflow_id=workflow_id,
-        actor_ref=actor_ref, request_id=request_id,
-    )
+    try:
+        state = await engine.run(
+            session, definition, state, workflow_id=workflow_id,
+            actor_ref=actor_ref, request_id=request_id,
+            expected_state_id=int(row.id),
+        )
+    except StaleWorkflowStateError as exc:
+        raise ConflictError(str(exc)) from exc
     from app.services import workflow_chat_service
     if workflow_chat_service.is_chat_source(state.inputs):
         await workflow_chat_service.post_card(
@@ -520,6 +528,7 @@ async def rerun_workflow_node(
             )
             await engine._persist(
                 session, run_id, workflow_id, state, state.event_id, actor_ref, request_id,
+                expected_state_id=int(row.id),
             )
             # task_id / 幂等键必须每次重跑唯一：前端通常不传 request_id，若用
             # request_id[:8] or 'bg' 作后缀，同一节点第二次重跑会因幂等键命中
@@ -544,8 +553,10 @@ async def rerun_workflow_node(
             state = await engine.rerun_node(
                 session, definition, state, node_id,
                 workflow_id=workflow_id, actor_ref=actor_ref, request_id=request_id,
-                only_node=body.only_node,
+                only_node=body.only_node, expected_state_id=int(row.id),
             )
+    except StaleWorkflowStateError as exc:
+        raise ConflictError(str(exc)) from exc
     except ValueError as exc:
         raise ValidationError(str(exc))
 
@@ -589,11 +600,15 @@ async def decide_gate(
         "actor_ref": actor_ref, "request_id": request_id,
     }
     definition = await _resolve_definition(session, workflow_id, prefer_builtin=True)
-    state = await engine.approve(
-        session, state, body.node_id, body.decision, workflow_id=workflow_id,
-        definition=definition, reason=body.reason, scope=body.scope,
-        modified_args=body.modified_args, actor_ref=actor_ref, request_id=request_id,
-    )
+    try:
+        state = await engine.approve(
+            session, state, body.node_id, body.decision, workflow_id=workflow_id,
+            definition=definition, reason=body.reason, scope=body.scope,
+            modified_args=body.modified_args, actor_ref=actor_ref, request_id=request_id,
+            expected_state_id=int(row.id),
+        )
+    except StaleWorkflowStateError as exc:
+        raise ConflictError(str(exc)) from exc
     await chat_repo.insert_workflow_decision_receipt(
         session, run_id, workflow_id, receipt,
         event_id=state.event_id, actor_ref=actor_ref, request_id=request_id,
@@ -633,7 +648,13 @@ async def cancel_run(
     except ValueError as exc:
         raise ValidationError(str(exc))
     state.events.append({"at": _now(), "event": "run_cancelled", "trace_id": state.trace_id})
-    saved = await engine._persist_and_return(session, state, workflow_id, actor_ref, request_id)
+    try:
+        saved = await engine._persist_and_return(
+            session, state, workflow_id, actor_ref, request_id,
+            expected_state_id=int(row.id),
+        )
+    except StaleWorkflowStateError as exc:
+        raise ConflictError(str(exc)) from exc
     await outbox_service.cancel(session, f"run-{run_id}", reason="user_cancel")
     return success(saved.model_dump())
 

@@ -9,7 +9,7 @@ from agent.runtime import tool_registry
 from app.repositories import audit_repo, chat_repo
 from app.schemas.workflow import WorkflowRunState
 from app.services import event_worker, workflow_chat_service
-from app.workflows import DEFAULT_ID
+from app.workflows import DEFAULT_ID, default_workflow
 from tools.workflow_tool import drain_capture, start_capture, start_workflow
 
 
@@ -230,6 +230,68 @@ async def test_history_keeps_latest_card_per_run(db_session):
     cards = [m for m in history.messages if m.workflow_card]
     assert len(cards) == 1
     assert cards[0].workflow_card["status"] == "succeeded"
+
+
+@pytest.mark.asyncio
+async def test_stale_state_persist_cannot_overwrite_newer_state(db_session):
+    """并发过期推进不得把已 succeeded 的运行态覆盖回 waiting。"""
+    from agent.runtime.workflow_engine import StaleWorkflowStateError, engine
+    from app.workflows import DEFAULT_ID
+
+    run_id = "run-stale-guard"
+    definition = default_workflow()
+    state0 = await engine.start(
+        db_session, definition, DEFAULT_ID, run_id=run_id, mode="dry_run"
+    )
+    base_id = await chat_repo.latest_workflow_run_id(db_session, run_id)
+
+    # Worker B 先把 run 推进到终态
+    state_b = state0.model_copy(deep=True)
+    state_b.transition("succeeded", reason="all_nodes_completed")
+    await engine._persist_and_return(
+        db_session, state_b, DEFAULT_ID, "b", "req-b", expected_state_id=base_id
+    )
+
+    # Worker A 持旧 base 完成，写回必须被拒绝
+    state_a = state0.model_copy(deep=True)
+    state_a.transition("waiting", reason="gate_waiting:confirm")
+    with pytest.raises(StaleWorkflowStateError):
+        await engine._persist_and_return(
+            db_session, state_a, DEFAULT_ID, "a", "req-a", expected_state_id=base_id
+        )
+    latest = await workflow_chat_service.get_run_state(db_session, run_id)
+    assert latest is not None and latest.status == "succeeded"
+
+
+@pytest.mark.asyncio
+async def test_advance_skips_card_when_state_is_stale(db_session, monkeypatch):
+    """过期 advance 不回推卡片，避免聊天卡片与实例页状态再次分叉。"""
+    from agent.runtime.workflow_engine import StaleWorkflowStateError, engine
+    from app.workflows import DEFAULT_ID
+
+    run_id = "run-stale-advance"
+    state = WorkflowRunState(
+        run_id=run_id, workflow_id=DEFAULT_ID, status="running", session_id="g-stale",
+        inputs={workflow_chat_service.CHAT_SOURCE_KEY: workflow_chat_service.CHAT_SOURCE_VALUE},
+    )
+    await chat_repo.insert_workflow_run(
+        db_session, run_id, DEFAULT_ID, state.model_dump(), session_id="g-stale"
+    )
+    await db_session.commit()
+
+    async def stale_run(*args, **kwargs):
+        raise StaleWorkflowStateError(run_id, 1, 2)
+
+    monkeypatch.setattr(engine, "run", stale_run)
+    out = await workflow_chat_service.advance(db_session, {
+        "payload": {
+            "run_id": run_id, "workflow_id": DEFAULT_ID, "group_id": "g-stale",
+            "input": {workflow_chat_service.CHAT_SOURCE_KEY: workflow_chat_service.CHAT_SOURCE_VALUE},
+        }
+    })
+    assert out == {"status": "stale", "advanced": False, "card_posted": False}
+    rows = await audit_repo.list_group_chat_history(db_session, "g-stale")
+    assert not [r for r in rows if audit_repo.chat_message_payload(r).get("workflow_card")]
 
 
 def test_symbol_fallback_from_agent_reply():

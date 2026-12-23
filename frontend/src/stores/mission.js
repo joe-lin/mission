@@ -559,20 +559,23 @@ export const useMissionStore = defineStore('mission', {
           const isCard = !!m?.workflow_card || !!m?.approval_card || !!m?.workflow_result_for
           if (!isCard) continue
           const key = String(m.workflow_result_for || m?.workflow_card?.run_id || '')
-          if (key && have.has(key)) continue
           const runId = String(m?.workflow_card?.run_id || '')
+          // 先按 run_id 判定同 run 状态更新，再按 workflow_result_for 去重：
+          // 否则终态结果卡先写入后，同一 run 的后续卡片会被 have 命中跳过而残留旧状态。
           if (runId && haveRun.has(runId)) {
-            // 同一 run 的卡片状态更新：原位替换，避免过期「进行中」残留。
             const idx = this.chatMessages.findIndex(x => String(x?.workflow_card?.run_id || '') === runId)
             if (idx >= 0) {
               this.chatMessages.splice(idx, 1, {
                 ...this.chatMessages[idx],
                 workflow_card: m.workflow_card,
                 text: m.text || this.chatMessages[idx].text,
+                ...(m.workflow_result_for ? { workflow_result_for: m.workflow_result_for } : {}),
               })
             }
+            if (key) have.add(key)
             continue
           }
+          if (key && have.has(key)) continue
           this.chatMessages.push({
             role: 'assistant', text: m.text || '', at: m.at || '',
             agent_name: m.agent_name || 'Mission',
@@ -604,7 +607,8 @@ export const useMissionStore = defineStore('mission', {
         const st = out?.state || out || {}
         const current = this.chatMessages[index]
         if (!current?.workflow_card || current.workflow_card.run_id !== card.run_id) return null
-        const status = String(st.status || card.status || '')
+        const status = String(st.status || '')
+        if (!status) return null
         const waiting = (Array.isArray(st.node_states) ? st.node_states : [])
           .find(n => n?.status === 'waiting')
         const summary = status === 'waiting'

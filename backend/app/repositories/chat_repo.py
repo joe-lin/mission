@@ -299,6 +299,25 @@ async def latest_workflow_run(
     return (await session.execute(_scoped_stmt(stmt, actor))).scalars().first()
 
 
+async def latest_workflow_run_id(
+    session: AsyncSession, run_id: str, actor_ref: str | None = None,
+) -> int:
+    """读取某次运行状态投影的最新审计行 id（乐观并发校验用）；无记录返回 0。"""
+    actor = _scope(actor_ref)
+    stmt = (
+        select(AuditLog.id)
+        .where(
+            AuditLog.target_type == "workflow_run",
+            AuditLog.action == "workflow_run_state",
+            AuditLog.target_id == run_id,
+        )
+        .order_by(AuditLog.id.desc())
+        .limit(1)
+    )
+    row_id = (await session.execute(_scoped_stmt(stmt, actor))).scalars().first()
+    return int(row_id or 0)
+
+
 async def list_workflow_runs(
     session: AsyncSession, workflow_id: str, workflow_version: int | None = None,
     actor_ref: str | None = None, *, limit: int | None = None,

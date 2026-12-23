@@ -33,6 +33,23 @@ from app.schemas.workflow import (
 NodeHandler = Callable[[dict, dict], Awaitable[tuple[str, str]]]
 
 
+class StaleWorkflowStateError(RuntimeError):
+    """运行状态在本次执行期间已被其它 Worker / 请求推进，禁止覆盖写回。
+
+    outbox 租约可能短于 LLM 节点耗时，导致同一 run 被重复认领并并发推进。
+    若不做版本校验，旧执行的终点快照会把已 `succeeded` 的运行态覆盖回
+    `waiting`，并让聊天卡片与实例页互相矛盾。
+    """
+
+    def __init__(self, run_id: str, expected_id: int, actual_id: int):
+        super().__init__(
+            f"工作流 run {run_id} 状态已变更（期望投影 {expected_id}，最新 {actual_id}），丢弃过期推进"
+        )
+        self.run_id = run_id
+        self.expected_id = expected_id
+        self.actual_id = actual_id
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
@@ -237,6 +254,7 @@ class WorkflowEngine:
         self, session: AsyncSession, definition: WorkflowDefinition,
         state: WorkflowRunState, node_id: str, *, workflow_id: str,
         actor_ref: str = "", request_id: str = "", only_node: bool = False,
+        expected_state_id: int | None = None,
     ) -> WorkflowRunState:
         state, inputs = self.prepare_node_rerun(
             definition, state, node_id, actor_ref=actor_ref, request_id=request_id,
@@ -245,12 +263,14 @@ class WorkflowEngine:
         return await self.run(
             session, definition, state, workflow_id=workflow_id,
             inputs=inputs, actor_ref=actor_ref, request_id=request_id,
+            expected_state_id=expected_state_id,
         )
 
     async def run(
         self, session: AsyncSession, definition: WorkflowDefinition,
         state: WorkflowRunState, *, workflow_id: str, inputs: dict | None = None,
         actor_ref: str = "", request_id: str = "",
+        expected_state_id: int | None = None,
     ) -> WorkflowRunState:
         if state.status == "failed":
             state.transition("running", reason="rerun", actor_ref=actor_ref, request_id=request_id)
@@ -283,7 +303,10 @@ class WorkflowEngine:
 
         async def finish() -> WorkflowRunState:
             sync()
-            return await self._persist_and_return(session, state, workflow_id, actor_ref, request_id)
+            return await self._persist_and_return(
+                session, state, workflow_id, actor_ref, request_id,
+                expected_state_id=expected_state_id,
+            )
 
         for wave in topological_waves(definition):
             for node in wave:
@@ -410,6 +433,7 @@ class WorkflowEngine:
         *, workflow_id: str, definition: WorkflowDefinition | None = None,
         reason: str = "", scope: str = "once", modified_args: dict | None = None,
         actor_ref: str = "", request_id: str = "",
+        expected_state_id: int | None = None,
     ) -> WorkflowRunState:
         clean_reason = str(reason or "")[:1000]
         if isinstance(modified_args, dict) and modified_args:
@@ -428,7 +452,10 @@ class WorkflowEngine:
                 "at": _now(), "event": "gate_approve", "node_id": node_id,
                 "reason": clean_reason, "scope": scope,
             })
-            return await self._persist_and_return(session, state, workflow_id, actor_ref, request_id)
+            return await self._persist_and_return(
+                session, state, workflow_id, actor_ref, request_id,
+                expected_state_id=expected_state_id,
+            )
 
         state.approval_feedback[node_id] = clean_reason
         if review.get("on_reject") == "rerun" and definition is not None and gate is not None:
@@ -450,7 +477,10 @@ class WorkflowEngine:
                         "rerun_node": target, "attempt": retries + 1,
                         "reason": clean_reason, "trace_id": state.trace_id,
                     })
-                    return await self._persist_and_return(session, state, workflow_id, actor_ref, request_id)
+                    return await self._persist_and_return(
+                        session, state, workflow_id, actor_ref, request_id,
+                        expected_state_id=expected_state_id,
+                    )
 
         if node_id not in state.rejected:
             state.rejected.append(node_id)
@@ -459,15 +489,29 @@ class WorkflowEngine:
             "at": _now(), "event": "gate_reject", "node_id": node_id,
             "reason": clean_reason, "scope": scope,
         })
-        return await self._persist_and_return(session, state, workflow_id, actor_ref, request_id)
+        return await self._persist_and_return(
+            session, state, workflow_id, actor_ref, request_id,
+            expected_state_id=expected_state_id,
+        )
 
-    async def _persist_and_return(self, session, state, workflow_id, actor_ref, request_id):
+    async def _persist_and_return(
+        self, session, state, workflow_id, actor_ref, request_id,
+        *, expected_state_id: int | None = None,
+    ):
         await self._persist(
-            session, state.run_id, workflow_id, state, state.event_id, actor_ref, request_id
+            session, state.run_id, workflow_id, state, state.event_id, actor_ref, request_id,
+            expected_state_id=expected_state_id,
         )
         return state
 
-    async def _persist(self, session, run_id, workflow_id, state, event_id, actor_ref, request_id):
+    async def _persist(
+        self, session, run_id, workflow_id, state, event_id, actor_ref, request_id,
+        *, expected_state_id: int | None = None,
+    ):
+        if expected_state_id is not None:
+            latest_id = await chat_repo.latest_workflow_run_id(session, run_id)
+            if latest_id != expected_state_id:
+                raise StaleWorkflowStateError(run_id, expected_state_id, latest_id)
         await chat_repo.insert_workflow_run(
             session, run_id, workflow_id, state.model_dump(mode="json"),
             event_id=event_id, actor_ref=actor_ref, request_id=request_id,

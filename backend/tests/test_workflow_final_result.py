@@ -88,5 +88,24 @@ async def test_post_final_result_skips_running(db_session):
     assert len(await _chat_rows(db_session)) == 0
 
 
+@pytest.mark.asyncio
+async def test_post_final_result_succeeded_without_output_still_idempotent(db_session):
+    """成功但无结论正文时也要写带 workflow_result_for 的终态卡，避免状态卡重复覆盖。"""
+    ok = await workflow_chat_service.post_final_result(
+        db_session, _state(feedback_output=""), group_id="g-final", chat_session_id="s-final",
+    )
+    assert ok is True
+    rows = await _chat_rows(db_session)
+    assert len(rows) == 1
+    payload = json.loads(rows[0])
+    assert payload["workflow_result_for"] == "final-run-1"
+    assert payload["workflow_card"]["status"] == "succeeded"
+    assert "已完成" in payload["text"]
+    assert await workflow_chat_service.post_final_result(
+        db_session, _state(feedback_output=""), group_id="g-final", chat_session_id="s-final",
+    ) is False
+    assert len(await _chat_rows(db_session)) == 1
+
+
 def test_final_result_text_prefers_feedback():
     assert "resume.html" in workflow_chat_service._final_result_text(_state())

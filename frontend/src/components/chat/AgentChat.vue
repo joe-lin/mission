@@ -314,7 +314,6 @@ const toolBusy = ref(-1)
 const toolReasons = ref({})
 const toolScopes = ref({})
 let cardTimer = null
-const TERMINAL_CARD_STATUSES = ['succeeded', 'failed', 'cancelled', 'rejected']
 
 function cardStatus(status) {
   return ({
@@ -353,9 +352,11 @@ async function decideToolCard(index, decision) {
 
 function refreshWorkflowCards() {
   if (store.authBlocked) return
+  // 后端运行状态是唯一权威：终态卡也要重新对齐，避免因并发过期写回造成
+  // 「卡片已完成、实例页待审批」长期不一致。
   store.chatMessages.forEach((m, i) => {
     const card = m?.workflow_card
-    if (card?.workflow_id && card?.run_id && !TERMINAL_CARD_STATUSES.includes(card.status)) {
+    if (card?.workflow_id && card?.run_id) {
       store.refreshWorkflowCard(i)
     }
   })
