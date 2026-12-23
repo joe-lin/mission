@@ -193,3 +193,79 @@ def test_fundamentals_timeout_returns_degraded_hint(monkeypatch):
 
     out = akshare_loader.stock_loader.fetch_fundamentals("002304")
     assert "提示" in out and "降级" in out["提示"]
+
+
+def test_a_share_symbol_adds_exchange_prefix():
+    """裸 6 位代码必须补 sh/sz/bj 前缀，否则新浪 hisdata 接口永远返回空。"""
+    from tools.akshare_loader import AKShareLoader
+
+    f = AKShareLoader._a_share_symbol
+    assert f("002304") == "sz002304"   # 洋河股份（深主板）
+    assert f("600519") == "sh600519"   # 贵州茅台（沪主板）
+    assert f("300750") == "sz300750"   # 宁德时代（创业板）
+    assert f("688981") == "sh688981"   # 中芯国际（科创板）
+    assert f("830001") == "bj830001"   # 北交所
+    assert f("600519.SH") == "sh600519"
+    assert f("sz002304") == "sz002304"
+    assert f("002304.SZ") == "sz002304"
+
+
+def test_fetch_a_share_falls_back_across_interfaces(monkeypatch):
+    """新版新浪接口缺失/失败时，回退到东财接口并归一化。"""
+    from tools import akshare_loader
+    from tools.akshare_loader import AKShareLoader
+
+    calls: list[str] = []
+
+    class _FakeDf:
+        empty = False
+
+        def __init__(self, col):
+            self.columns = (col, "open", "high", "low", "close", "volume")
+        def copy(self):
+            return self
+        def rename(self, columns):
+            return self
+        def __getitem__(self, key):
+            return [1, 2]
+
+    class _FakeAk:
+        @staticmethod
+        def stock_zh_a_hist_sina(symbol, period, start_date, end_date, adjust):
+            calls.append(("sina", symbol))
+            raise AttributeError("接口已下线")
+
+        @staticmethod
+        def stock_zh_a_hist_em(symbol, period, start_date, end_date, adjust):
+            calls.append(("em", symbol))
+            return _FakeDf("date")
+
+    loader = AKShareLoader()
+    monkeypatch.setattr(loader, "_normalize", lambda df: df)
+    out = loader._fetch_a_share(_FakeAk, "002304", "2026-08-01", "2026-12-01")
+    assert out is not None
+    assert calls == [("sina", "sz002304"), ("em", "002304")]
+
+
+def test_call_with_timeout_collects_error_reason():
+    """超时/异常时把真实原因写入 errors，供降级文案暴露。"""
+    from tools.akshare_loader import _call_with_timeout
+
+    errs: list[str] = []
+    assert _call_with_timeout(lambda: 1 / 0, 1.0, "行情", "002304", errors=errs) is None
+    assert errs and "ZeroDivisionError" in errs[0]
+
+    errs.clear()
+    import time
+    assert _call_with_timeout(lambda: time.sleep(3), 0.1, "行情", "002304", errors=errs) is None
+    assert errs and "超时" in errs[0]
+
+
+def test_degraded_output_exposes_real_reason():
+    """无 akshare 时降级文案应带真实原因，而不是掩盖成笼统提示。"""
+    from tools import akshare_loader
+
+    akshare_loader.stock_loader.last_error = "stock_zh_a_hist_sina: AttributeError"
+    data = akshare_loader.stock_loader.fetch(["002304"], "2026-08-01", "2026-12-01")
+    assert data == {}
+    assert "akshare 未安装" in akshare_loader.stock_loader.last_error

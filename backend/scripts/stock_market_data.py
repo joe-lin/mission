@@ -141,7 +141,8 @@ def main() -> None:
             if symbol in data:
                 parts.append(_fmt_market(data[symbol], symbol, start, end))
             else:
-                parts.append(f"【行情 {symbol}】AKShare 未返回数据（代码或日期区间可能有误）。")
+                hint = f"；原因：{stock_loader.last_error}" if getattr(stock_loader, "last_error", "") else ""
+                parts.append(f"【行情 {symbol}】AKShare 未返回数据（代码或日期区间可能有误）{hint}。")
         if aspect in ("fundamentals", "all"):
             parts.append(_fmt_fundamentals(stock_loader.fetch_fundamentals(symbol), symbol))
         if aspect in ("news", "all"):

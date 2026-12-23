@@ -29,8 +29,11 @@ _NAME_ALIAS = {
 }
 
 
-def _call_with_timeout(fn, timeout_s: float, label: str, code: str):
-    """在 daemon 线程里调用 fn，超时返回 None（不阻断进程退出）。"""
+def _call_with_timeout(fn, timeout_s: float, label: str, code: str, errors: list[str] | None = None):
+    """在 daemon 线程里调用 fn，超时返回 None（不阻断进程退出）。
+
+    errors 非空时把超时/异常摘要写入，供上游降级文案暴露真实原因。
+    """
     box: dict[str, Any] = {"done": False, "value": None, "error": None}
 
     def _run():
@@ -45,10 +48,16 @@ def _call_with_timeout(fn, timeout_s: float, label: str, code: str):
     t.start()
     t.join(timeout_s)
     if not box["done"]:
-        logger.warning("akshare %s 超时（%.0fs）%s：已降级", label, timeout_s, code)
+        msg = f"{label} 超时（{timeout_s:.0f}s）"
+        logger.warning("akshare %s %s：已降级", msg, code)
+        if errors is not None:
+            errors.append(msg)
         return None
     if box["error"] is not None:
-        logger.warning("akshare %s失败 %s: %s", label, code, box["error"])
+        msg = f"{label} 失败 {type(box['error']).__name__}: {box['error']}"
+        logger.warning("akshare %s", msg)
+        if errors is not None:
+            errors.append(msg)
         return None
     return box["value"]
 
@@ -86,6 +95,7 @@ class AKShareLoader:
 
     name = "akshare"
     requires_auth = False
+    last_error: str = ""  # 最近一次取数失败的真实原因，供降级文案暴露
 
     def fetch(
         self,
@@ -96,19 +106,24 @@ class AKShareLoader:
         interval: str = "1D",
     ) -> dict[str, Any]:
         """批量取 OHLCV，返回 {code: DataFrame}；单只失败跳过。"""
+        self.last_error = ""
         if not is_available():
+            self.last_error = "akshare 未安装"
             logger.warning("akshare 未安装，跳过行情抓取；请 pip install akshare")
             return {}
         import akshare as ak
 
         result: dict[str, Any] = {}
         for code in codes:
+            errors: list[str] = []
             df = _call_with_timeout(
                 lambda: self._fetch_one(ak, str(code).strip(), start_date, end_date, interval),
-                _FINANCE_TIMEOUT_S, "行情", code,
+                _FINANCE_TIMEOUT_S, "行情", code, errors=errors,
             )
             if df is not None and not df.empty:
                 result[code] = df
+            elif errors:
+                self.last_error = "; ".join(errors)
         return result
 
     def _fetch_one(self, ak: Any, code: str, start_date: str, end_date: str, interval: str) -> Any:
@@ -162,11 +177,63 @@ class AKShareLoader:
         except Exception:  # noqa: BLE001
             return df
 
+    @staticmethod
+    def _a_share_symbol(code: str) -> str:
+        """把裸 6 位 A 股代码补成新浪接口要求的 sh/sz/bj 前缀格式。
+
+        新浪 stock_zh_a_hist_sina / stock_zh_a_daily 要求 symbol 带交易所前缀；
+        裸 "002304" 会请求到不存在的 hisdata 地址并返回空 → 节点永远抓不到数据。
+        """
+        c = str(code or "").strip().upper()
+        if c.endswith((".SH", ".SZ", ".BJ")):
+            return ("sh" if c.endswith(".SH") else "sz" if c.endswith(".SZ") else "bj") + c.split(".")[0]
+        if c[:2].lower() in ("sh", "sz", "bj"):
+            return c.lower()
+        digits = c.split(".")[0]
+        if digits.isdigit() and len(digits) == 6:
+            prefix = "sh" if digits[0] in ("6", "9") else "sz" if digits[0] in ("0", "3") else "bj"
+            return prefix + digits
+        return c
+
     def _fetch_a_share(self, ak: Any, code: str, start_date: str, end_date: str) -> Any:
-        symbol = code.split(".")[0]
+        """多接口回退取 A 股日线，兼容 AKShare 新旧版本与新浪/东财数据源。
+
+        - 新浪接口要求带 sh/sz/bj 前缀；东财接口要求裸 6 位代码；
+        - AKShare 1.20.46 起新浪接口加 _sina 后缀、1.20.64 起 stock_zh_a_daily_sina
+          改名为 stock_zh_a_hist_sina，东财 stock_zh_a_hist 也可能改为 _em；
+        - 逐候选尝试，任一返回非空即归一化并停止。
+        """
         sd, ed = start_date.replace("-", ""), end_date.replace("-", "")
-        df = ak.stock_zh_a_daily(symbol=symbol, start_date=sd, end_date=ed, adjust="qfq")
-        return self._normalize(df) if df is not None and not df.empty else None
+        prefixed = self._a_share_symbol(code)
+        bare = code.split(".")[0]
+        candidates = [
+            ("stock_zh_a_hist_sina", {"symbol": prefixed, "period": "daily", "start_date": sd, "end_date": ed, "adjust": "qfq"}),
+            ("stock_zh_a_daily_sina", {"symbol": prefixed, "start_date": sd, "end_date": ed, "adjust": "qfq"}),
+            ("stock_zh_a_daily", {"symbol": prefixed, "start_date": sd, "end_date": ed, "adjust": "qfq"}),
+            ("stock_zh_a_hist_em", {"symbol": bare, "period": "daily", "start_date": sd, "end_date": ed, "adjust": "qfq"}),
+            ("stock_zh_a_hist", {"symbol": bare, "period": "daily", "start_date": sd, "end_date": ed, "adjust": "qfq"}),
+        ]
+        errors: list[str] = []
+        for name, kwargs in candidates:
+            fn = getattr(ak, name, None)
+            if fn is None:
+                continue
+            try:
+                df = fn(**kwargs)
+            except Exception as exc:  # noqa: BLE001 - 逐个候选降级，不阻断回退
+                errors.append(f"{name}: {type(exc).__name__}")
+                continue
+            if df is not None and not df.empty:
+                normalized = self._normalize(df)
+                if normalized is not None and not normalized.empty:
+                    return normalized
+                errors.append(f"{name}: 列归一化后为空")
+            else:
+                errors.append(f"{name}: 空数据")
+        if errors:
+            self.last_error = "; ".join(errors)
+            logger.warning("A 股行情全部候选失败 %s：%s", code, self.last_error)
+        return None
 
     def _fetch_hk(self, ak: Any, code: str, start_date: str, end_date: str) -> Any:
         symbol = code.upper().replace(".HK", "")
@@ -313,3 +380,34 @@ __all__ = [
     "AKShareLoader", "stock_loader", "is_available", "infer_sentiment",
     "_is_a_share", "_is_hk", "_is_us",
 ]
+
+
+
+
+# if __name__ == "__main__":
+#     # import akshare as ak
+#     # df = ak.stock_zh_a_hist_sina(symbol="sh600151",start_date='20260526',end_date='20260527')
+
+#     # df = ak.stock_hk_daily(
+#     #             symbol="00700",
+#     #             adjust="qfq"
+#     #         )
+
+#     # df = ak.stock_us_daily(
+#     #             symbol="AAPL",
+#     #             adjust="qfq"
+#     #         )
+#     # print(df.tail(5))
+
+#     # usld = DataLoader()
+#     # df = usld.fetch(
+#     #     ['00700.HK','sh600151','aapl.US']
+#     #     ,'2026-05-26'
+#     #     ,'2026-05-27'
+#     # )
+#     df = stock_loader.fetch(
+#          ['sz002304']
+#         ,'2026-12-01'
+#         ,'2026-12-27'
+#     )
+#     print(df['sz002304'])

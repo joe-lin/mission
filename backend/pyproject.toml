@@ -73,7 +73,8 @@ ui = [
 ]
 # ── 股票行情数据源（stock-investment 工作流 script 节点用，可选重依赖）──
 # AKShare 免费无 token，覆盖 A股/港股/美股行情与基本面；迭代快，用下限约束。
-# 未安装时 akshare_loader 优雅降级（lazy import），不阻断工作流。
+# 1.20.46/1.20.64 曾批量改名行情接口（加 _sina/_em 后缀），akshare_loader 已做
+# 多候选回退兼容新旧版本；未安装时优雅降级（lazy import），不阻断工作流。
 market = [
   "akshare>=1.14,<2",
   "pandas>=2.0,<3",
