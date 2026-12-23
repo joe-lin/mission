@@ -190,3 +190,7 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+    sys.stdout.flush()
+    # akshare 的超时降级使用 daemon 线程，挂起的上游 HTTP 连接可能拖住解释器退出，
+    # 进而触发 workflow_engine 的 120s 子进程超时误判；正文已写入 stdout，直接退出。
+    os._exit(0)

@@ -195,6 +195,35 @@ def test_fundamentals_timeout_returns_degraded_hint(monkeypatch):
     assert "提示" in out and "降级" in out["提示"]
 
 
+def test_fundamentals_skips_a_share_endpoints_for_us_ticker(monkeypatch):
+    """美股裸代码（如 SNDK）不得调用 A 股专用基本面接口，避免 120s 节点超时。"""
+    import sys
+    from tools import akshare_loader
+
+    called: list[str] = []
+
+    class _FakeAk:
+        @staticmethod
+        def stock_individual_info_em(symbol):
+            called.append("info")
+            raise AssertionError("美股代码不应调用 A 股个股信息接口")
+
+        @staticmethod
+        def stock_financial_abstract(symbol):
+            called.append("fin")
+            raise AssertionError("美股代码不应调用 A 股财务摘要接口")
+
+    fake = type(sys)("akshare")
+    fake.stock_individual_info_em = _FakeAk.stock_individual_info_em
+    fake.stock_financial_abstract = _FakeAk.stock_financial_abstract
+    monkeypatch.setattr(akshare_loader, "is_available", lambda: True)
+    monkeypatch.setitem(sys.modules, "akshare", fake)
+
+    out = akshare_loader.stock_loader.fetch_fundamentals("SNDK")
+    assert called == []
+    assert "提示" in out and "仅支持 A 股" in out["提示"]
+
+
 def test_a_share_symbol_adds_exchange_prefix():
     """裸 6 位代码必须补 sh/sz/bj 前缀，否则新浪 hisdata 接口永远返回空。"""
     from tools.akshare_loader import AKShareLoader

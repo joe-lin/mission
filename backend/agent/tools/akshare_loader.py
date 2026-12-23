@@ -290,11 +290,21 @@ class AKShareLoader:
         import akshare as ak
 
         symbol = self._resolve_symbol(ak, str(code or "").strip()).split(".")[0]
+        # 东财个股信息 / 新浪财务摘要均为 A 股专用接口；美股/港股裸代码（如 SNDK）
+        # 传进去会卡在全市场代码表或长重试上，拖到 script 节点 120s 超时。
+        if not _is_a_share(symbol):
+            return {
+                "提示": (
+                    f"AKShare 基本面接口仅支持 A 股（{code} 非 A 股代码），已跳过；"
+                    "美股/港股请以行情与新闻数据为依据。"
+                )
+            }
         out: dict[str, str] = {}
+        errors: list[str] = []
         # 东财个股信息（公司名/行业/市值/PE/PB 等）
         info = _call_with_timeout(
             lambda: ak.stock_individual_info_em(symbol=symbol),
-            _FINANCE_TIMEOUT_S, "个股信息", code,
+            _FINANCE_TIMEOUT_S, "个股信息", code, errors=errors,
         )
         if info is not None and not info.empty:
             for _, row in info.iterrows():
@@ -304,14 +314,15 @@ class AKShareLoader:
         # 新浪财务摘要（最近几期关键指标）；超时/失败时保留已取到的东财数据
         fin = _call_with_timeout(
             lambda: ak.stock_financial_abstract(symbol=symbol),
-            _FINANCE_TIMEOUT_S, "财务摘要", code,
+            _FINANCE_TIMEOUT_S, "财务摘要", code, errors=errors,
         )
         if fin is not None and not fin.empty:
             cols = [c for c in fin.columns if "报告期" in str(c) or "202" in str(c)]
             for c in cols[:4]:
                 out[f"财务摘要-{c}"] = str(fin[c].dropna().tolist()[:4])
         if not out:
-            out["提示"] = f"AKShare 基本面数据暂不可用（{code}）：上游接口超时或失败，已降级。"
+            reason = f"：{'; '.join(errors)}" if errors else ""
+            out["提示"] = f"AKShare 基本面数据暂不可用（{code}）：上游接口超时或失败{reason}，已降级。"
         return out
 
     def fetch_news(self, code: str, limit: int = 5) -> list[dict[str, str]]:
