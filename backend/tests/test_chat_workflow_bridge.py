@@ -35,10 +35,53 @@ def test_start_workflow_captures_intent():
             "workflow_id": "stock-investment",
             "request": "分析洋河",
             "symbol": "002304",
+            "symbols": ["002304"],
             "group_id": "g1",
         }]
     finally:
         drain_capture(token)
+
+
+def test_start_workflow_normalizes_multi_symbols_and_rejects_invalid():
+    """B+A2：混合串归一化为规范代码列表；无法识别/超额标的拒绝启动。"""
+    token = start_capture()
+    try:
+        assert "已提交" in start_workflow("stock-investment", "对比分析", symbol="闪迪 SNDK, NVDA")
+        assert "已提交" in start_workflow("stock-investment", "多标的", symbol="600519, 00700.HK, AAPL.US")
+        captured = drain_capture()
+        assert captured[0]["symbol"] == "SNDK, NVDA"
+        assert captured[0]["symbols"] == ["SNDK", "NVDA"]
+        assert captured[1]["symbols"] == ["600519", "00700.HK", "AAPL.US"]
+
+        bad = start_workflow("stock-investment", "分析", symbol="600519,000858,300750,002304")
+        assert "启动失败" in bad and "上限" in bad
+        bad2 = start_workflow("stock-investment", "分析", symbol="闪迪")
+        assert "启动失败" in bad2 and "无法识别" in bad2
+        assert drain_capture() == []
+    finally:
+        drain_capture(token)
+
+
+@pytest.mark.asyncio
+async def test_launch_validates_symbol_and_persists_symbols(db_session):
+    """B：入口拒绝非法 symbol；合法多标的写入 symbol/symbols 供数据节点消费。"""
+    with pytest.raises(ValueError, match="无法识别"):
+        await workflow_chat_service.launch(
+            db_session, workflow_id="stock-investment", request="分析", symbol="闪迪",
+        )
+    with pytest.raises(ValueError, match="上限"):
+        await workflow_chat_service.launch(
+            db_session, workflow_id="stock-investment", request="分析",
+            symbol="SNDK, NVDA, AAPL, MSFT",
+        )
+    out = await workflow_chat_service.launch(
+        db_session, workflow_id="stock-investment", request="对比分析",
+        symbol="闪迪 SNDK, NVDA", group_id="g-sym",
+    )
+    state = await workflow_chat_service.get_run_state(db_session, out["run_id"])
+    assert state is not None
+    assert state.inputs["symbol"] == "SNDK, NVDA"
+    assert state.inputs["symbols"] == ["SNDK", "NVDA"]
 
 
 def test_start_workflow_manifest_registered():

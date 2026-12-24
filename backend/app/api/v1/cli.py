@@ -70,9 +70,12 @@ async def cli_workflow_start(
     workflow_id: str, body: CliWorkflowStartIn,
     session: AsyncSession = Depends(get_session),
 ):
-    out = await workflow_chat_service.launch(
-        session, workflow_id=workflow_id, request=body.request,
-        symbol=body.symbol, group_id=body.group_id, mode=body.mode,
-        actor_ref="cli",
-    )
+    try:
+        out = await workflow_chat_service.launch(
+            session, workflow_id=workflow_id, request=body.request,
+            symbol=body.symbol, group_id=body.group_id, mode=body.mode,
+            actor_ref="cli",
+        )
+    except ValueError as exc:
+        return success({"ok": False, "error": str(exc)})
     return success(out)

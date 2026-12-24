@@ -1,5 +1,6 @@
 """AKShare 数据源融合测试：loader 归一化 / 脚本降级 / 工作流节点定义。"""
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -38,11 +39,14 @@ def test_symbol_classification():
     assert not _is_a_share("SNDK")
 
 
-def _run_script(script: str, payload: dict) -> str:
+def _run_script(script: str, payload: dict, *, env: dict | None = None) -> str:
+    run_env = os.environ.copy()
+    if env:
+        run_env.update(env)
     proc = subprocess.run(
         [sys.executable, str(BACKEND / "scripts" / script)],
         input=json.dumps(payload, ensure_ascii=False), text=True,
-        capture_output=True, timeout=30,
+        capture_output=True, timeout=30, env=run_env,
     )
     assert proc.returncode == 0, proc.stderr
     return proc.stdout
@@ -369,3 +373,152 @@ def test_degraded_output_exposes_real_reason(monkeypatch):
     data = akshare_loader.stock_loader.fetch(["002304"], "2026-08-01", "2026-12-01")
     assert data == {}
     assert "akshare 未安装" in akshare_loader.stock_loader.last_error
+
+
+def test_normalize_symbols_mixed_multi_targets():
+    """A2：中文名/代码混合串拆成规范代码，去重并限制上限。"""
+    from tools.akshare_loader import MAX_SYMBOLS, normalize_symbols
+
+    codes, issues = normalize_symbols("闪迪 SNDK, NVDA")
+    assert codes == ["SNDK", "NVDA"] and issues == []
+
+    codes, issues = normalize_symbols("洋河股份 002304, 600519.SH, sh000858, 00700.HK, aapl.us")
+    assert codes == ["002304", "600519", "000858", "00700.HK", "AAPL.US"][:MAX_SYMBOLS]
+    assert issues and "上限" in issues[0]
+
+    codes, issues = normalize_symbols("分析 SNDK 和 NVDA 的行情，SNDK 优先")
+    assert codes == ["SNDK", "NVDA"] and issues == []
+
+    codes, issues = normalize_symbols("洋河股份")
+    assert codes == ["002304"] and issues == []
+
+    codes, issues = normalize_symbols("闪迪")
+    assert codes == [] and issues and "无法识别" in issues[0]
+
+    # 大写英文通用词不应被当成美股 ticker
+    codes, issues = normalize_symbols("AI ETF IPO")
+    assert codes == [] and issues
+
+
+def test_resolve_symbol_skips_full_market_call_for_mixed_string():
+    """D：混合串不得触发无超时的全市场股票名表。"""
+    from tools.akshare_loader import AKShareLoader
+
+    class _BoomAk:
+        @staticmethod
+        def stock_info_a_code_name():
+            raise AssertionError("混合串不应调用全市场代码表")
+
+    assert AKShareLoader._resolve_symbol(_BoomAk, "闪迪 SNDK, NVDA") == "闪迪 SNDK, NVDA"
+    assert AKShareLoader._resolve_symbol(_BoomAk, "600519, 000858") == "600519, 000858"
+    assert AKShareLoader._resolve_symbol(_BoomAk, "洋河股份") == "002304"
+
+
+def test_resolve_symbol_name_lookup_is_bounded(monkeypatch):
+    """D：中文名查全市场表时加超时保护，超时直接降级返回原名。"""
+    from tools import akshare_loader
+
+    called = []
+    monkeypatch.setattr(
+        akshare_loader, "_call_with_timeout",
+        lambda fn, timeout_s, label, code, errors=None: (
+            called.append(timeout_s) or None
+        ),
+    )
+
+    class _BoomAk:
+        @staticmethod
+        def stock_info_a_code_name():
+            raise AssertionError("超时保护下不应执行全市场查询")
+
+    assert akshare_loader.AKShareLoader._resolve_symbol(_BoomAk, "某测试股票") == "某测试股票"
+    assert called and called[0] <= 5.0
+
+
+def test_market_script_rejects_invalid_symbol_fast():
+    """D：非法/混合标的在脚本入口快速输出明确提示，不进入长耗时取数。"""
+    out = _run_script("stock_market.py", {"symbol": "闪迪"})
+    assert "无法识别" in out
+    assert "规范股票代码" in out
+
+    out = _run_script("stock_market.py", {"symbol": "600519,000858,300750,002304"})
+    assert "上限" in out
+
+
+def test_market_script_normalizes_mixed_symbol_string():
+    """A2：脚本入口把混合串归一化为规范代码列表，而非原样透传。"""
+    out = _run_script("stock_market.py", {"symbol": "闪迪 SNDK, NVDA"})
+    assert "【行情 SNDK, NVDA】" in out
+    assert "无法识别" not in out
+
+
+def test_collect_parts_renders_each_symbol():
+    """A2：逐标的取数并拼接，每段带自己的代码标题；单只失败不影响其余。"""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "stock_market_data", BACKEND / "scripts" / "stock_market_data.py"
+    )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    # pandas 未安装时也能跑的轻量假 df：只覆盖 _fmt_market 用到的接口
+    class _CloseSeries:
+        def __len__(self):
+            return 2
+
+        @property
+        def iloc(self):
+            return self
+
+        def __getitem__(self, idx):
+            return 11.0 if idx == 0 else 12.0
+
+        def max(self):
+            return 12.0
+
+        def min(self):
+            return 11.0
+
+    class _Df(dict):
+        def tail(self, n):
+            return self
+
+        def iterrows(self):
+            return iter([
+                (0, {"open": 10.0, "high": 12.0, "low": 9.0, "close": 11.0, "volume": 100}),
+                (1, {"open": 11.0, "high": 13.0, "low": 10.0, "close": 12.0, "volume": 120}),
+            ])
+
+    df = _Df({"close": _CloseSeries()})
+
+    class _FakeLoader:
+        last_error = ""
+
+        def fetch(self, codes, start, end):
+            return {codes[0]: df} if codes[0] == "SNDK" else {}
+
+        def fetch_fundamentals(self, code):
+            return {"名称": code}
+
+        def fetch_news(self, code, limit=5):
+            return [{"title": f"{code} 新闻", "sentiment": "neutral", "time": ""}]
+
+    class _FakeSocialLoader:
+        def fetch_social_sentiment(self, code, limit=10):
+            return {
+                "source": "none", "items": [], "reason": "未配置 Finnhub",
+                "positive": 0, "negative": 0, "neutral": 0, "label": "中性",
+            }
+
+    parts = mod._collect_parts(
+        _FakeLoader(), ["SNDK", "NVDA"],
+        aspect="all", start="2026-08-01", end="2026-12-01", payload={},
+        social_loader=_FakeSocialLoader(),
+    )
+    text = "\n\n".join(parts)
+    assert "【行情 SNDK" in text
+    assert "【行情 NVDA】AKShare 未返回数据" in text
+    assert "【基本面 SNDK" in text and "【基本面 NVDA" in text
+    assert "【新闻舆情 SNDK" in text and "【新闻舆情 NVDA" in text
+    assert "【社媒情绪 SNDK" in text and "【社媒情绪 NVDA" in text

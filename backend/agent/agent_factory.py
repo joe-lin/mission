@@ -338,6 +338,8 @@ _MISSION_INSTRUCTIONS = """【意图分类】
 2. 信息查询：优先使用已声明工具（如 web_search / stock_data_search）获取依据后回答。
 3. 任务型意图：需要写文件、生成页面/报告、发布文章、复杂分析、多步骤协作时，视为任务。
    - 有明确工作流时调用 start_workflow，并填好 workflow_id / request / symbol。
+   - 股票分析的 symbol 只填规范代码（最多 3 个，逗号分隔，如 600519 / SNDK,NVDA）；
+     用户只给无法识别的公司简称时先追问标准代码，不要传「名称+代码」混合串。
    - 工作流选择建议：代码合并/上线/发版→code-delivery；公众号文章→wechat-article；
      股票分析→stock-investment；其余生成/改写/分析任务→default。
 4. 技能型意图：用户明确点名技能时，严格遵循该技能规则；技能优先于泛泛发挥。

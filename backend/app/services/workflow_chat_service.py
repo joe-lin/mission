@@ -17,6 +17,7 @@ from agent.runtime.workflow_engine import StaleWorkflowStateError, engine
 from app.repositories import audit_repo
 from app.schemas.workflow import WorkflowRunState
 from models.audit_log import AuditLog
+from tools.akshare_loader import normalize_symbols
 
 TERMINAL_STATUSES = ("succeeded", "failed", "cancelled", "rejected")
 
@@ -259,8 +260,20 @@ async def launch(
     if isinstance(intent, dict) and intent:
         # 统一意图信封随 run 持久化，default 工作流 intent 节点据此补全执行细节。
         payload_data["intent"] = intent
-    if str(symbol or "").strip():
-        payload_data["symbol"] = str(symbol).strip()
+    # 入口校验：拒绝混合/无法识别/超额标的，统一归一化为规范代码列表，
+    # 防止「闪迪 SNDK, NVDA」这类原串进入脚本并触发全市场查表或误调 A 股接口。
+    raw_symbol = str(symbol or "").strip()
+    if not raw_symbol and isinstance(intent, dict):
+        raw_symbol = str(intent.get("symbol") or "").strip()
+        if not raw_symbol and isinstance(intent.get("symbols"), (list, tuple)):
+            raw_symbol = ", ".join(str(x or "") for x in intent["symbols"])
+    symbols: list[str] = []
+    if raw_symbol:
+        symbols, issues = normalize_symbols(raw_symbol)
+        if issues:
+            raise ValueError("工作流启动失败：" + "；".join(issues))
+        payload_data["symbol"] = ", ".join(symbols)
+        payload_data["symbols"] = symbols
     if isinstance(attachments, dict) and attachments:
         payload_data["attachments"] = attachments
     state = await engine.start(

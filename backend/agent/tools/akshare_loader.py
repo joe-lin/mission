@@ -19,6 +19,7 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 _FINANCE_TIMEOUT_S = 15.0  # 新浪财务摘要常读超时；超过即用已有数据降级，避免拖垮整个 workflow 节点
+MAX_SYMBOLS = 3  # 单次工作流最多分析的标的数（串行取数，避免超时与输出膨胀）
 
 # 常见中文名→代码兜底：AKShare 代码名称接口偶发超时/列名变化时仍能解析。
 _NAME_ALIAS = {
@@ -82,6 +83,84 @@ def _is_us(code: str) -> bool:
     return c.endswith(".US") or bool(re.fullmatch(r"[A-Z]{1,5}", c))
 
 
+# 代码形状匹配（按文本出现位置收集，忽略中文说明/噪声词）：
+# - sh/sz/bj 前缀 + 6 位 A 股；裸 6 位 / 带 .SH/.SZ/.BJ 后缀
+# - 4~5 位 + .HK 港股
+# - 1~5 位大写美股 ticker（可带 .US）；禁止前导 . 避免把 600519.SH 的 SH 误认成 ticker
+_CODE_PATTERNS = (
+    re.compile(r"(?<![A-Za-z0-9])(?:sh|sz|bj)\d{6}(?![A-Za-z0-9])", re.I),
+    re.compile(r"(?<![A-Za-z0-9])\d{6}(?:\.(?:SH|SZ|BJ))?(?![A-Za-z0-9])", re.I),
+    re.compile(r"(?<![A-Za-z0-9])\d{4,5}\.HK(?![A-Za-z0-9])", re.I),
+    re.compile(r"(?<![A-Za-z0-9.])[A-Z]{1,5}(?:\.US)?(?![A-Za-z0-9])"),
+)
+# 大写英文常见词/缩写，不是股票代码
+_TICKER_STOPWORDS = frozenset({
+    "A", "I", "AI", "US", "UK", "HK", "CN", "ETF", "IPO", "CEO", "CFO",
+    "USD", "CNY", "API", "AND", "OR", "THE", "FOR", "BUY", "SELL",
+})
+
+
+def _canonical_code(token: str) -> str:
+    """统一代码写法：去掉 sh/sz/bj 前缀与 .SH/.SZ/.BJ 后缀，其余转大写。"""
+    t = str(token or "").strip().upper()
+    m = re.fullmatch(r"(?:SH|SZ|BJ)(\d{6})", t)
+    if m:
+        return m.group(1)
+    m = re.fullmatch(r"(\d{6})\.(?:SH|SZ|BJ)", t)
+    if m:
+        return m.group(1)
+    return t
+
+
+def normalize_symbols(
+    raw: str | list | tuple | set | None, *, limit: int = MAX_SYMBOLS,
+) -> tuple[list[str], list[str]]:
+    """把工具/入口/脚本的 symbol 字段归一化为规范代码列表。
+
+    返回 (codes, issues)：
+    - codes：按出现顺序去重、最多 limit 个的规范代码；
+    - issues：非空表示输入非法或超标，调用方应拒绝启动/快速降级，不得把原串送进 AKShare。
+
+    支持多个代码混排（逗号/空格/中文分隔）、中文别名（_NAME_ALIAS）与中英文噪声；
+    无法识别的中文名/混合串与超过 limit 的情况都会给出明确 issues。
+    """
+    if raw is None:
+        return [], []
+    if isinstance(raw, (list, tuple, set)):
+        text = ", ".join(str(x or "").strip() for x in raw if str(x or "").strip())
+    else:
+        text = str(raw or "").strip()
+    if not text:
+        return [], []
+
+    found: list[tuple[int, str]] = []
+    for pattern in _CODE_PATTERNS:
+        for m in pattern.finditer(text):
+            token = _canonical_code(m.group(0))
+            if token and token not in _TICKER_STOPWORDS:
+                found.append((m.start(), token))
+    for name, code in _NAME_ALIAS.items():
+        pos = text.find(name)
+        if pos >= 0:
+            found.append((pos, code))
+
+    found.sort(key=lambda item: item[0])
+    codes: list[str] = []
+    for _, code in found:
+        if code not in codes:
+            codes.append(code)
+
+    issues: list[str] = []
+    if not codes:
+        issues.append(
+            f"无法识别股票代码：{text[:60]}（请提供 600519 / 00700.HK / AAPL.US 等规范代码）"
+        )
+    elif len(codes) > limit:
+        issues.append(f"标的数量超过上限 {limit} 个：{', '.join(codes)}；请分批分析")
+        codes = codes[:limit]
+    return codes, issues
+
+
 def is_available() -> bool:
     """akshare 是否已安装（不触发网络）；导入失败时打印根因便于定位镜像缺依赖。"""
     try:
@@ -141,7 +220,11 @@ class AKShareLoader:
 
     @staticmethod
     def _resolve_symbol(ak: Any, code: str) -> str:
-        """把中文股票名解析为代码（如 洋河股份→002304）；已是代码则原样返回。"""
+        """把中文股票名解析为代码（如 洋河股份→002304）；已是代码则原样返回。
+
+        防呆：混合串/多标的/长句绝不进入全市场名称表；单次查表也加 3s 超时，
+        避免上游网络挂起拖垮整个 script 节点。
+        """
         code = str(code or "").strip()
         if not code or re.fullmatch(r"\d{6}(?:\.(?:SH|SZ|BJ))?", code, re.I) \
                 or _is_hk(code) or _is_us(code) or "." in code \
@@ -151,8 +234,13 @@ class AKShareLoader:
         alias = _NAME_ALIAS.get(code)
         if alias:
             return alias
+        # 仅纯中文短名值得查全市场代码表；其余（如「闪迪 SNDK, NVDA」）直接返回。
+        if not re.fullmatch(r"[\u4e00-\u9fff]{2,10}", code):
+            return code
         try:
-            df = ak.stock_info_a_code_name()
+            df = _call_with_timeout(
+                lambda: ak.stock_info_a_code_name(), 3.0, "股票名解析", code,
+            )
             if df is None or df.empty:
                 return code
             name_col = next((c for c in df.columns if "name" in str(c).lower() or "名称" in str(c)), None)
@@ -420,6 +508,7 @@ stock_loader = AKShareLoader()
 
 __all__ = [
     "AKShareLoader", "stock_loader", "is_available", "infer_sentiment",
+    "MAX_SYMBOLS", "normalize_symbols",
     "_is_a_share", "_is_hk", "_is_us",
 ]
 

@@ -2,7 +2,8 @@
 
 由 workflow_engine 以 `sys.executable <script_path>` 执行，stdin 为 inputs JSON：
   {"symbol": "600519", "start_date": "2026-09-01", "end_date": "2026-12-01", "aspect": "market"}
-stdout 为节点输出（下游 agent 作为材料消费）。
+  {"symbol": "SNDK, NVDA", "symbols": ["SNDK", "NVDA"], "aspect": "market"}
+stdout 为节点输出（下游 agent 作为材料消费）；多标的时逐只输出并带代码标题。
 
 aspect:
   - market        : OHLCV 行情（末 30 根 + 区间统计）
@@ -112,54 +113,13 @@ def _fmt_social(data: dict, symbol: str) -> str:
     return "\n".join(lines)
 
 
-def main() -> None:
-    try:
-        payload = json.loads(sys.stdin.read() or "{}")
-    except json.JSONDecodeError:
-        payload = {}
-    symbol = str(payload.get("symbol") or payload.get("input") or payload.get("ticker") or "").strip()
-    if not symbol:
-        # 兜底：从需求文本里提取 A 股代码（老 run 无 inputs 快照 / 工具未传 symbol 时）。
-        import re
-        text = str(payload.get("request") or payload.get("input") or "")
-        m = re.search(r"\b(\d{6})\b", text)
-        if m:
-            symbol = m.group(1)
-    aspect = str(payload.get("aspect") or "market").strip().lower()
-    end = str(payload.get("end_date") or "").strip()
-    start = str(payload.get("start_date") or "").strip()
-    if not end or not start:
-        d0, d1 = _default_dates()
-        start = start or d0
-        end = end or d1
-
-    if not symbol:
-        print("【股票数据】缺少 symbol 参数：请在运行参数中填写股票代码（如 600519 / 00700.HK / AAPL.US）。")
-        return
-
-    try:
-        # 用文件路径显式加载：script 节点以独立进程运行，sys.path 注入属于运行时行为，
-        # 显式 spec 加载避免静态解析告警，也不依赖 agent/ 是否在 sys.path。
-        import importlib.util
-
-        _spec = importlib.util.spec_from_file_location(
-            "akshare_loader", _BACKEND / "agent" / "tools" / "akshare_loader.py"
-        )
-        _mod = importlib.util.module_from_spec(_spec)
-        _spec.loader.exec_module(_mod)
-        stock_loader, is_available = _mod.stock_loader, _mod.is_available
-
-        # social aspect 的 Finnhub 主源走 urllib 不依赖 akshare，故不受此短路限制；
-        # 无 key 时会降级到股吧代理（依赖 akshare），不可用时降级文案说明原因。
-        if aspect != "social" and not is_available():
-            _kind = {"news": "新闻舆情", "fundamentals": "基本面", "market": "行情"}.get(aspect, "股票数据")
-            print(
-                f"【{_kind} {symbol}】AKShare 未安装，无法抓取数据。"
-                "请在生产镜像安装 akshare 后重试；本节点不阻断工作流。"
-            )
-            return
-
-        parts: list[str] = []
+def _collect_parts(
+    stock_loader, symbols: list[str], *, aspect: str, start: str, end: str,
+    payload: dict, social_loader=None,
+) -> list[str]:
+    """逐标的取数并拼接：每段自带代码标题，单只失败不影响其余标的（A2）。"""
+    parts: list[str] = []
+    for symbol in symbols:
         if aspect in ("market", "all"):
             data = stock_loader.fetch([symbol], start, end)
             if symbol in data:
@@ -173,19 +133,84 @@ def main() -> None:
             limit = int(payload.get("news_limit", 5) or 5)
             parts.append(_fmt_news(stock_loader.fetch_news(symbol, limit=limit), symbol))
         if aspect in ("social", "all"):
+            limit = int(payload.get("social_limit", 10) or 10)
+            social = social_loader.fetch_social_sentiment(symbol, limit=limit)
+            parts.append(_fmt_social(social, symbol))
+    return parts
+
+
+def main() -> None:
+    try:
+        payload = json.loads(sys.stdin.read() or "{}")
+    except json.JSONDecodeError:
+        payload = {}
+    aspect = str(payload.get("aspect") or "market").strip().lower()
+    end = str(payload.get("end_date") or "").strip()
+    start = str(payload.get("start_date") or "").strip()
+    if not end or not start:
+        d0, d1 = _default_dates()
+        start = start or d0
+        end = end or d1
+
+    label = ""
+    try:
+        # 用文件路径显式加载：script 节点以独立进程运行，sys.path 注入属于运行时行为，
+        # 显式 spec 加载避免静态解析告警，也不依赖 agent/ 是否在 sys.path。
+        import importlib.util
+
+        _spec = importlib.util.spec_from_file_location(
+            "akshare_loader", _BACKEND / "agent" / "tools" / "akshare_loader.py"
+        )
+        _mod = importlib.util.module_from_spec(_spec)
+        _spec.loader.exec_module(_mod)
+        stock_loader, is_available = _mod.stock_loader, _mod.is_available
+
+        raw_symbol = str(payload.get("symbol") or payload.get("input") or payload.get("ticker") or "").strip()
+        raw_symbols = payload.get("symbols")
+        if not raw_symbol and not raw_symbols:
+            # 兜底：从需求文本里提取代码（老 run 无 inputs 快照 / 工具未传 symbol 时）。
+            raw_symbol = str(payload.get("request") or payload.get("input") or "")
+        symbols, issues = _mod.normalize_symbols(raw_symbols or raw_symbol)
+        label = ", ".join(symbols) if symbols else str(raw_symbol or raw_symbols or "")[:60]
+        if issues:
+            print(
+                f"【股票数据】{'；'.join(issues)}。"
+                f"请在运行参数中填写规范股票代码（如 600519 / 00700.HK / AAPL.US，最多 {_mod.MAX_SYMBOLS} 个）。"
+            )
+            return
+        if not symbols:
+            print(
+                "【股票数据】缺少 symbol 参数：请在运行参数中填写规范股票代码"
+                f"（如 600519 / 00700.HK / AAPL.US，最多 {_mod.MAX_SYMBOLS} 个）。"
+            )
+            return
+
+        # social aspect 的 Finnhub 主源走 urllib 不依赖 akshare，故不受此短路限制；
+        # 无 key 时会降级到股吧代理（依赖 akshare），不可用时降级文案说明原因。
+        if aspect != "social" and not is_available():
+            _kind = {"news": "新闻舆情", "fundamentals": "基本面", "market": "行情"}.get(aspect, "股票数据")
+            print(
+                f"【{_kind} {label}】AKShare 未安装，无法抓取数据。"
+                "请在生产镜像安装 akshare 后重试；本节点不阻断工作流。"
+            )
+            return
+
+        social_loader = None
+        if aspect in ("social", "all"):
             _soc_spec = importlib.util.spec_from_file_location(
                 "social_sentiment_loader",
                 _BACKEND / "agent" / "tools" / "social_sentiment_loader.py",
             )
             _soc_mod = importlib.util.module_from_spec(_soc_spec)
             _soc_spec.loader.exec_module(_soc_mod)
-            limit = int(payload.get("social_limit", 10) or 10)
-            social = _soc_mod.social_loader.fetch_social_sentiment(symbol, limit=limit)
-            parts.append(_fmt_social(social, symbol))
-
-        print("\n\n".join(parts) if parts else f"【股票数据 {symbol}】aspect={aspect} 无匹配输出。")
+            social_loader = _soc_mod.social_loader
+        parts = _collect_parts(
+            stock_loader, symbols, aspect=aspect, start=start, end=end,
+            payload=payload, social_loader=social_loader,
+        )
+        print("\n\n".join(parts) if parts else f"【股票数据 {label}】aspect={aspect} 无匹配输出。")
     except Exception as exc:  # noqa: BLE001 - 永不阻断工作流
-        print(f"【股票数据 {symbol}】抓取异常：{type(exc).__name__}: {exc}")
+        print(f"【股票数据 {label}】抓取异常：{type(exc).__name__}: {exc}")
 
 
 if __name__ == "__main__":

@@ -14,7 +14,7 @@ _SOCIAL_SCRIPT = "scripts/stock_social.py"
 
 # 运行参数字段：前端据此弹出「运行参数」对话框，用户输入股票代码等。
 _RUN_FORM_FIELDS = [
-    {"key": "symbol", "label": "股票代码（如 600519 / 00700.HK / AAPL.US）",
+    {"key": "symbol", "label": "股票代码（可逗号分隔最多 3 个，如 600519 / SNDK,NVDA）",
      "type": "text", "required": True, "default": "600519"},
     {"key": "start_date", "label": "开始日期（YYYY-MM-DD，留空默认近 120 天）",
      "type": "text", "required": False, "default": ""},

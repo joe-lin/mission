@@ -11,6 +11,7 @@ import contextvars
 import json
 
 from app.core.logging import get_logger
+from tools.akshare_loader import MAX_SYMBOLS, normalize_symbols
 
 logger = get_logger()
 
@@ -46,11 +47,13 @@ def start_workflow(
             股票投资分析用 stock-investment；公众号/头条文章用 wechat-article；
             写文件/生成页面/报告等通用任务一律用 default。
         request: 用户的原始需求，务必保留具体对象与目标（如「分析洋河股份今天是否适合买入」）。
-        symbol: 可选但股票分析强烈建议填：股票代码或名称（如 002304 / 洋河股份 / 600519）。
+        symbol: 可选，股票分析强烈建议填写：规范股票代码，可逗号分隔传多个（最多 3 个），
+            如 002304 / 600519,00700.HK,AAPL.US；不要传「名称+代码」混合串，
+            若用户只给了无法识别的公司名/简称，请先追问标准代码再调用本工具。
         group_id: 可选，当前群聊标识；不传时回推到主聊天。
 
     Returns:
-        启动确认文本（实际 run_id 由系统在聊天卡片中给出）。
+        启动确认文本（实际 run_id 由系统在聊天卡片中给出）；symbol 非法时返回原因且不启动。
     """
     workflow_id = str(workflow_id or "").strip()
     request = str(request or "").strip()
@@ -60,12 +63,23 @@ def start_workflow(
         return "工作流启动失败：需求内容为空。"
     if len(request) > 2000:
         request = request[:2000]
+    raw_symbol = str(symbol or "").strip()
+    symbols: list[str] = []
+    if raw_symbol:
+        symbols, issues = normalize_symbols(raw_symbol)
+        if issues:
+            return (
+                f"工作流启动失败：{'；'.join(issues)}。"
+                f"请让用户确认后提供最多 {MAX_SYMBOLS} 个规范股票代码（如 600519 / 00700.HK / AAPL.US）。"
+            )
     intent = {
         "workflow_id": workflow_id,
         "request": request,
-        "symbol": str(symbol or "").strip(),
+        "symbol": ", ".join(symbols),
         "group_id": str(group_id or "").strip(),
     }
+    if symbols:
+        intent["symbols"] = symbols
     buf = _pending.get()
     if buf is None:
         return "工作流启动未开启捕获：本次运行未启用工作流工具。"
@@ -81,10 +95,13 @@ def dispatch_workflow_tool(function_name: str, arguments: dict | None = None, **
     args = arguments or {}
     name = str(function_name or "")
     if name in (TOOL_NAME, "launch_workflow", "run_workflow"):
+        symbol = str(args.get("symbol") or "")
+        if not symbol and isinstance(args.get("symbols"), (list, tuple)):
+            symbol = ", ".join(str(x or "") for x in args["symbols"])
         return start_workflow(
             workflow_id=str(args.get("workflow_id") or ""),
             request=str(args.get("request") or args.get("task") or ""),
-            symbol=str(args.get("symbol") or ""),
+            symbol=symbol,
             group_id=str(args.get("group_id") or ""),
         )
     return f"未知工具：{name}"
