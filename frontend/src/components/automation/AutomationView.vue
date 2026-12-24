@@ -20,7 +20,6 @@
         v-for="c in categories" :key="c.key" type="button" class="cat-pill"
         :class="{ active: !showMine && category === c.key }" @click="selectCategory(c.key)"
       >{{ c.label }}</button>
-      <span class="cat-spacer"></span>
       <button type="button" class="cat-pill is-mine" :class="{ active: showMine }" @click="showMine = true">
         我的自动化 <span class="cat-count">{{ store.timers.length }}</span>
       </button>
@@ -273,7 +272,6 @@ function formatDue(value) {
 .cat-pill:hover { background: var(--surface); color: var(--ink); }
 .cat-pill.active { background: var(--ink); color: #fff; }
 .cat-pill.is-mine.active { background: #1f9d55; color: #fff; }
-.cat-spacer { flex: 1; }
 .cat-count { display: inline-block; min-width: 18px; padding: 0 5px; margin-left: 4px; border-radius: var(--r-full); background: rgba(127,127,127,.18); font-size: 11px; }
 .auto-section { margin-bottom: var(--s5); }
 .section-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: var(--s3); }
