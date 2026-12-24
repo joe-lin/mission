@@ -11,6 +11,8 @@ from typing import Callable
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agent.llm.service import LLMService, llm_service
+# 只读边界单一事实源：与 agentflow_executor 共用，避免两份不同口径叠加注入。
+from agent.runtime.agentflow_executor import _READONLY_BOUNDARY as _READONLY_INSTRUCTIONS
 from agent.runtime.contracts import (
     AgentRunError,
     RunMode,
@@ -21,11 +23,6 @@ from agent.runtime.contracts import (
 )
 
 AgentInvoker = Callable[[RunSpec], str]
-
-_READONLY_INSTRUCTIONS = (
-    "你是只读分析 Agent。只依据用户给出的信息作答，不联网、不发布、不写外部系统；"
-    "不输出任何密钥或个人信息；结论保持精炼。"
-)
 
 
 class AgentRunner:

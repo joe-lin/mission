@@ -133,11 +133,20 @@ async def write_skill_invocations(
         })
 
 
+def collect_prompt_refs(usage: dict | None) -> list[str]:
+    """取本次回答实际加载的 prompt_ref@version；无 trace 透传时回退进程已加载清单。"""
+    refs = (usage or {}).get("prompt_refs")
+    if isinstance(refs, list) and refs:
+        return [str(r) for r in refs if r]
+    from agent.roles.prompt_bundle import loaded_prompt_refs
+    return loaded_prompt_refs()
+
+
 async def write_chain_summary(
     session: AsyncSession, *, message: str, intent, intent_payload: dict | None,
     intent_phase: str = "", tool_names: list[str] | None = None,
     skills: list[dict] | None = None, workflow_ids: list[str] | None = None,
-    reply: str = "", elapsed_ms: int = 0,
+    reply: str = "", elapsed_ms: int = 0, prompt_refs: list[str] | None = None,
     group_id: str = "", session_id: str = "", agent_id: str = "", agent_name: str = "",
     actor_ref: str = "", request_id: str = "", trace_id: str = "",
 ) -> None:
@@ -156,6 +165,7 @@ async def write_chain_summary(
         "skill_names": [s.get("name", "") for s in (skills or [])],
         "skills": skills or [],
         "workflow_ids": workflow_ids or [],
+        "prompt_refs": list(prompt_refs or []),
         "reply_summary": str(reply or "")[:500],
         "elapsed_ms": int(elapsed_ms or 0),
         "group_id": group_id, "session_id": session_id,

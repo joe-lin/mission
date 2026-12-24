@@ -1,6 +1,7 @@
 """代码交付流水线内置工作流定义。"""
 from __future__ import annotations
 
+from agent.roles.prompt_bundle import workflow_prompt
 from app.schemas.workflow import WorkflowDefinition, WorkflowEdge, WorkflowNode
 
 CODE_DELIVERY_ID = "code-delivery"
@@ -21,29 +22,14 @@ def code_delivery_workflow() -> WorkflowDefinition:
     """
     # (step id, 显示名, prompt, dry_run模板) —— gate 前
     preflight_steps = [
-        ("review", "审代码",
-         "审查本轮待交付的代码改动。依据审查要点（AGENTS.md 或输入材料里的 review.points）"
-         "逐条给出发现：挡上线的问题与建议；只报告不改代码。输出结构化审查结论。",
-         "[审代码结论] {{input}}"),
-        ("checks", "跑检查",
-         "基于审查结论规划需要运行的检查项（CI workflow / job、测试、静态检查），"
-         "列出检查命令与通过/失败判据；本步骤只生成检查清单，不实际执行远端操作。",
-         "[检查清单] 基于审查：{{review}}"),
+        ("review", "审代码", workflow_prompt("code_delivery", "review"), "[审代码结论] {{input}}"),
+        ("checks", "跑检查", workflow_prompt("code_delivery", "checks"), "[检查清单] 基于审查：{{review}}"),
     ]
     # gate 后
     rollout_steps = [
-        ("merge", "合代码",
-         "依据已获人工批准的审查与检查结果，生成合并 PR 的步骤与说明"
-         "（含目标分支、合并方式、关联 issue 的 Closes #N）；本步骤输出执行指令，不直接改远端。",
-         "[合并指令] 审查：{{review}}；检查：{{checks}}"),
-        ("deploy", "自动上线",
-         "依据合并结果生成上线步骤（触发 ship workflow、等待部署完成），"
-         "列出需核对的部署产物与版本标识；本步骤输出上线指令，不直接改远端。",
-         "[上线指令] 合并：{{merge}}"),
-        ("verify", "核对线上版本",
-         "依据上线指令给出线上版本核对方案：访问 health.url，按 field/pattern 提取 commit SHA，"
-         "与本轮合并 commit 比对，输出一致/不一致结论与后续动作。",
-         "[版本核对] 上线：{{deploy}}"),
+        ("merge", "合代码", workflow_prompt("code_delivery", "merge"), "[合并指令] 审查：{{review}}；检查：{{checks}}"),
+        ("deploy", "自动上线", workflow_prompt("code_delivery", "deploy"), "[上线指令] 合并：{{merge}}"),
+        ("verify", "核对线上版本", workflow_prompt("code_delivery", "verify"), "[版本核对] 上线：{{deploy}}"),
     ]
 
     def flow_meta(steps, prompt, template):

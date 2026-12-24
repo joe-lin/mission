@@ -42,12 +42,21 @@ def test_collect_tool_names_dedup():
     assert chain_trace_service.collect_tool_names(usage) == ["web_search", "memory_write"]
 
 
+def test_collect_prompt_refs_prefers_trace():
+    refs = ["roles/analyst@1.0.0", "global/shared/no_parrot@deadbeef"]
+    assert chain_trace_service.collect_prompt_refs({"prompt_refs": refs}) == refs
+    assert isinstance(chain_trace_service.collect_prompt_refs({"prompt_refs": []}), list)
+    assert isinstance(chain_trace_service.collect_prompt_refs(None), list)
+
+
 @pytest.mark.asyncio
 async def test_chat_writes_chain_summary_and_skill_invocation(db_session, monkeypatch):
     from app.services import agent_adapter_service
 
     async def fake_run(prompt, mode, **kwargs):
-        # 模拟工具调用事实，验证汇总里的 tool_names
+        # 模拟工具调用与角色 prompt 加载事实，验证汇总里的 tool_names / prompt_refs
+        from agent.roles.prompt_bundle import render
+        render("senior_engineer")
         return "已访谈", None, {"tool_calls": [{"name": "web_search"}]}
 
     monkeypatch.setattr(agent_chat_service.chat_agent, "run", fake_run)
@@ -79,6 +88,8 @@ async def test_chat_writes_chain_summary_and_skill_invocation(db_session, monkey
     assert "web_search" in payload["tool_names"]
     assert payload["reply_summary"] == "已访谈"
     assert payload["elapsed_ms"] >= 0
+    assert isinstance(payload["prompt_refs"], list)
+    assert "roles/senior_engineer@1.0.0" in payload["prompt_refs"]
     assert summary[0].actor_ref == "tester"
 
     invocations = await audit_repo.list_chain_traces(

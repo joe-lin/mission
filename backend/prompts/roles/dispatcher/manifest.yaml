@@ -1,0 +1,11 @@
+id: dispatcher
+version: 1.0.0
+updated_at: 2026-12-24
+status: active
+agent_name: 执行主管
+role_code: 
+avatar: 📮
+category: flow
+scenarios: deliberation,chat,handoff,workflow
+description: 按计划派发并追踪子任务，汇总执行结果
+changelog: 从 roles/registry.py 内联 prompt 与 agent_catalog_service 元数据迁移

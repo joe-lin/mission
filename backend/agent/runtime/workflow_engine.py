@@ -561,6 +561,8 @@ class WorkflowEngine:
             latest_id = await chat_repo.latest_workflow_run_id(session, run_id)
             if latest_id != expected_state_id:
                 raise StaleWorkflowStateError(run_id, expected_state_id, latest_id)
+        from agent.roles.prompt_bundle import loaded_prompt_refs
+        state.prompt_refs = loaded_prompt_refs()
         await chat_repo.insert_workflow_run(
             session, run_id, workflow_id, state.model_dump(mode="json"),
             event_id=event_id, actor_ref=actor_ref, request_id=request_id,

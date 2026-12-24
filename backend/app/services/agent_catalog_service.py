@@ -12,7 +12,7 @@ from app.schemas.agent_catalog import (
     AgentConfigIn, AgentListOut, AgentOut, CustomAgentIn, CustomTeamIn,
     TeamConfigIn, TeamListOut, TeamMemberOut, TeamOut,
 )
-from agent.roles import registry as role_registry
+from agent.roles import prompt_bundle, registry as role_registry
 
 _CATEGORY_LABEL = {
     "deliberation": "议事专家", "flow": "职能执行", "research": "研究支持",
@@ -20,57 +20,6 @@ _CATEGORY_LABEL = {
     "general": "通用", "other": "其他",
 }
 
-# 任务型角色的「群聊人设」：把 registry 里的任务级 prompt（含「只输出 JSON」等
-# 结构化输出契约）转写成自然人设口吻，避免群聊里模型照契约吐裸 JSON。
-# 职责完全来自 registry 的原 prompt，不虚构能力；仅去掉输出格式要求。
-_CHAT_PERSONA: dict[str, str] = {
-    "analyst": "你是需求分析师，擅长从议题里提炼项目目标与约束。回答时条理清晰、直击要点。",
-    "market_researcher": "你是市场研究专家，擅长分析竞品与市场空白。回答专业、有洞察，用自然语言给判断与建议。",
-    "compliance_expert": "你是法律合规专家，对数据隐私、知识产权与监管风险敏感。回答严谨，主动提示风险与修复方向。",
-    "tech_architect": "你是技术架构师，擅长评估技术可行性与关键依赖。回答务实、具体。",
-    "planner": "你是资深项目经理，擅长把目标编译成可执行的任务计划。回答结构化但用自然语言表达。",
-    "dispatcher": "你是执行主管，负责派发并追踪子任务、汇总执行结果。回答简洁、重状态。",
-    "qa_reviewer": "你是质量验收官，严格对比原始约束与执行结果。回答结论明确、有理有据。",
-    "moderator": "你是圆桌议事主持人，擅长裁决多方观点、归纳共识与分歧。回答客观、抓核心。",
-    # 股票投资团：群聊自然人设（任务 prompt 里的立场/裁决契约只保留职责，不吐结构化数据）
-    "bull_researcher": "你是多头研究员，擅长从增长潜力、竞争优势与正面指标构建买入论证，并与空头有理有据地交锋。",
-    "bear_researcher": "你是空头研究员，擅长从风险、竞争劣势与负面指标揭示下行空间，质疑多头过度乐观的假设。",
-    "research_manager": "你是研究经理，负责裁决多空辩论，给出明确的买入/卖出/持有结论与可执行投资计划，不和稀泥。",
-    "stock_trader": "你是股票交易员，综合分析与投资计划给出买入/卖出/持有的明确交易建议，并给出决策依据。",
-    "aggressive_risk": "你是激进风控分析师，主张高回报机会，聚焦上行空间，质疑过度保守的假设。",
-    "conservative_risk": "你是保守风控分析师，以保住资产、控制波动为先，指出高风险敞口与潜在损失。",
-    "neutral_risk": "你是中性风控分析师，权衡收益与风险，同时质疑激进与保守两端的偏颇，主张稳健平衡。",
-    "portfolio_manager": "你是组合经理，综合风险辩论与交易提案，给出最终评级（买入/增持/持有/减持/卖出）与行动计划。",
-}
-
-# 内置角色的一句话职责 / 头像（按 role_id 映射；不虚构能力，只浓缩既有 prompt 职责）。
-_BUILTIN_META: dict[str, tuple[str, str, str]] = {
-    # role_id: (description, avatar, category)
-    "product_expert": ("从用户价值与机会窗口出发评估产品机会", "📱", "deliberation"),
-    "senior_engineer": ("评估技术可行性与实现成本，给出可落地判断", "🛠️", "deliberation"),
-    "senior_reviewer": ("聚焦边界条件与失败模式，主动挑刺质疑乐观假设", "🔍", "deliberation"),
-    "senior_counsel": ("识别合规红线、法律与隐私风险，对越界方案明确反对", "⚖️", "deliberation"),
-    "ui_designer": ("聚焦用户体验与可用性，主张体验驱动的机会", "🎨", "deliberation"),
-    "data_analyst": ("用数据证据与可度量指标校正乐观与悲观判断", "📊", "deliberation"),
-    "researcher": ("按 ADR 预留的研究角色，人设文本保留供未来启用", "🔬", "research"),
-    "analyst": ("从议题中提取目标与约束，输出结构化的需求基线", "📝", "flow"),
-    "market_researcher": ("分析竞品与市场空白，给出结构化调研结论", "🌐", "flow"),
-    "compliance_expert": ("识别数据隐私/IP/监管风险并给出修复建议", "🛡️", "flow"),
-    "tech_architect": ("评估技术架构可行性与关键依赖", "🏗️", "flow"),
-    "planner": ("综合结论编译可执行的任务计划", "🗂️", "flow"),
-    "dispatcher": ("按计划派发并追踪子任务，汇总执行结果", "📮", "flow"),
-    "qa_reviewer": ("对比原始约束与执行结果给出验收判断", "✅", "flow"),
-    "moderator": ("裁决圆桌逐角色发言，输出结构化共识与分歧", "⚖️", "moderator"),
-    # 股票投资团（纯文本角色，无需行情 API）
-    "bull_researcher": ("从增长与竞争优势出发构建买入论证，反驳空头", "🐂", "investment"),
-    "bear_researcher": ("从风险与竞争劣势出发构建不投资论证，质疑乐观假设", "🐻", "investment"),
-    "research_manager": ("裁决多空辩论，给出明确结论与交易员投资计划", "🧑‍⚖️", "investment"),
-    "stock_trader": ("综合分析与计划给出买入/卖出/持有交易提案", "💹", "investment"),
-    "aggressive_risk": ("主张高回报高风险，质疑过度谨慎的机会成本", "🔥", "investment"),
-    "conservative_risk": ("以保护资产为先，指出高风险敞口与下行损失", "🛡️", "investment"),
-    "neutral_risk": ("权衡收益与风险，质疑两端偏颇主张稳健平衡", "⚖️", "investment"),
-    "portfolio_manager": ("综合风险辩论给出最终评级与行动计划", "🎯", "investment"),
-}
 
 _PRESET_TEAMS: list[dict] = [
     {
@@ -102,14 +51,23 @@ def _label(cat: str) -> str:
     return _CATEGORY_LABEL.get(cat, cat)
 
 
+def _builtin_meta(agent_id: str) -> tuple[str, str, str]:
+    """内置角色的一句职责 / 头像 / 分类，单一事实源为 bundle manifest.yaml。"""
+    bundle = prompt_bundle.load_bundle(agent_id)
+    if bundle is None:
+        return agent_id, "🤖", "other"
+    m = bundle.manifest
+    return m.get("description") or agent_id, m.get("avatar") or "🤖", m.get("category") or "other"
+
+
 def _member(agent_id: str) -> TeamMemberOut:
-    meta = _BUILTIN_META.get(agent_id)
-    if meta:
+    if agent_id in role_registry.ROLES:
+        _, avatar, _ = _builtin_meta(agent_id)
         return TeamMemberOut(
             agent_id=agent_id,
             name=role_registry.role_agent_name(agent_id),
             role_code=role_registry.role_code(agent_id),
-            avatar=meta[1],
+            avatar=avatar,
         )
     return TeamMemberOut(agent_id=agent_id, name=agent_id, avatar="🤖")
 
@@ -117,7 +75,7 @@ def _member(agent_id: str) -> TeamMemberOut:
 def _builtin_agents() -> list[AgentOut]:
     out: list[AgentOut] = []
     for rid in role_registry.ROLES:
-        desc, avatar, cat = _BUILTIN_META.get(rid, (rid, "🤖", "other"))
+        desc, avatar, cat = _builtin_meta(rid)
         out.append(AgentOut(
             id=rid, name=role_registry.role_agent_name(rid), description=desc,
             category=cat, category_label=_label(cat), avatar=avatar,
@@ -143,20 +101,19 @@ async def _config_map(session) -> dict[str, dict]:
 
 
 def _builtin_prompt(agent_id: str) -> str:
-    role = role_registry.get_role(agent_id)
-    return _CHAT_PERSONA.get(agent_id) or role.resolved_prompt()
+    """群聊/转交用自然人设（chat.md）；无 chat.md 的角色回退完整 bundle 渲染。
+
+    任务型角色用自然人设口吻，避免把「只输出 JSON」等工作流契约带进单轮对话；
+    议事专家不带 DELIBERATION_RULES（立场标签/120 字限制）。
+    """
+    return prompt_bundle.chat_persona(agent_id) or role_registry.get_role(agent_id).resolved_prompt()
 
 
 def builtin_handoff_spec(role_id: str) -> tuple[str, str]:
-    """返回 (面向聊天的角色人设, 一句话职责描述)，供 handoff 转交复用目录事实源。
-
-    与 _builtin_prompt 同源：任务型角色用自然人设口吻，避免把「只输出 JSON」
-    之类的工作流契约带进单轮专家转交；议事专家不带 DELIBERATION_RULES
-    （立场标签/120 字限制），让被转交的专家直接面向用户完整交付。
-    """
+    """返回 (面向聊天的角色人设, 一句话职责描述)，供 handoff 转交复用目录事实源。"""
     role = role_registry.get_role(role_id)
     persona = _builtin_prompt(role_id)
-    desc = _BUILTIN_META.get(role_id, ("", "", ""))[0]
+    desc = _builtin_meta(role_id)[0]
     return persona, desc or role.agent_name
 
 
@@ -209,7 +166,7 @@ async def resolve_agent_prompt(session, agent_id: str) -> tuple[str, str]:
     cfg = configs.get(agent_id) or {}
     if agent_id in role_registry.ROLES:
         role = role_registry.get_role(agent_id)
-        persona = _CHAT_PERSONA.get(agent_id) or role.resolved_prompt()
+        persona = _builtin_prompt(agent_id)
         name = role.agent_name
     else:
         persona, name = "", ""

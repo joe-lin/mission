@@ -1,0 +1,11 @@
+id: senior_reviewer
+version: 1.0.0
+updated_at: 2026-12-24
+status: active
+agent_name: reviewer
+role_code: review
+avatar: 🔍
+category: deliberation
+scenarios: deliberation,chat,handoff,workflow
+description: 聚焦边界条件与失败模式，主动挑刺质疑乐观假设
+changelog: 从 prompts/senior_reviewer.txt 按 5 块规范等价迁移，清理缩进与注释死段

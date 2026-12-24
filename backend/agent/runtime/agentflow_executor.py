@@ -14,10 +14,10 @@ import re
 from typing import Any
 
 # 只读边界：不含身份声明，避免覆盖 role step 的真实角色人设。
-_READONLY_BOUNDARY = (
-    "【执行边界】只依据给定输入完成本步骤，不联网、不发布、不写外部系统；"
-    "不输出任何密钥或个人信息；按角色人设给出完整结论与建议，只输出本步骤要求的产物正文。"
-)
+# 单一事实源：prompts/global/shared/readonly_boundary.md
+from agent.roles.prompt_bundle import shared as _shared_constraint
+
+_READONLY_BOUNDARY = _shared_constraint("readonly_boundary")
 # 无角色 step 的身份说明（普通只读任务型 Agent）。
 _READONLY_INSTRUCTIONS = "你是只读任务型 Agent。" + _READONLY_BOUNDARY
 _VAR_RE = re.compile(r"\{\{([A-Za-z0-9_-]+)\}\}")

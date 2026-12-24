@@ -24,12 +24,13 @@ from functools import wraps
 from pathlib import Path
 from typing import Any, Callable
 
-from praisonaiagents import Agent as PraisonAgent, ManagerConfig, Task, AgentTeam
+from praisonaiagents import Agent as PraisonAgent, ManagerConfig, RulesConfig, Task, AgentTeam
 from praisonaiagents.config import HooksConfig
 from praisonaiagents.config.feature_configs import MemoryConfig
 from praisonaiagents.context.models import OptimizerStrategy
 
 from agent.llm.service import llm_service
+from agent.roles.prompt_bundle import loaded_prompt_refs
 from agent.runtime.contracts import RunMode
 from agent.runtime import tool_registry
 from utils.trace import RunResult, RunTrace, begin, end
@@ -61,29 +62,15 @@ def _skill_catalog_from_dirs(skill_dirs: list[str] | None) -> str:
     <available_skills> 在 system prompt 中位置靠后且措辞描述性，模型回答"你有哪些技能"
     时容易只挑权重高的两三项。这里在 instructions 前部再放一份同源清单，消除遗漏。
     """
-    import re
-    from pathlib import Path
-
-    fm_re = re.compile(r"\A---\s*\r?\n(.*?)\r?\n---", re.DOTALL)
     lines: list[str] = []
     for raw in skill_dirs or []:
-        try:
-            text = (Path(raw) / "SKILL.md").read_text(encoding="utf-8")
-        except OSError:
+        fm, _ = tool_registry.read_skill_md(Path(raw) / "SKILL.md")
+        if str(fm.get("disable-model-invocation", "")).lower() == "true":
             continue
-        match = fm_re.search(text)
-        if not match:
-            continue
-        frontmatter = match.group(1)
-        if re.search(r"^disable-model-invocation:\s*true", frontmatter, re.M | re.I):
-            continue
-        name = re.search(r"^name:\s*(.+?)\s*$", frontmatter, re.M)
-        desc = re.search(r"^description:\s*(.+?)\s*$", frontmatter, re.M)
+        name, desc = fm.get("name"), fm.get("description")
         if not (name and desc):
             continue
-        lines.append(
-            f"- {name.group(1)}：{desc.group(1).strip().strip(chr(34)).strip(chr(39))[:200]}"
-        )
+        lines.append(f"- {name}：{desc[:200]}")
     return "\n".join(lines)
 
 
@@ -242,13 +229,10 @@ class HandoffSpecialist:
 
 # 所有被转交的专家 Agent 共用同一条交付边界：只做文本交付、不触碰工具与人工审批。
 # 专家不挂 tools / skills / memory，配合 handoff 默认 intersect 工具策略形成安全边界。
-_HANDOFF_DELIVERY_RULES = """【转交交付约束】
-- 你现在作为独立专家直接面向用户交付，只依据用户原话与上下文作答；不调用工具、
-  不启动工作流、不写文件、不对外发布、不再转交其他 Agent。
-- 不复述用户请求，不使用议事立场标签、JSON 输出契约或代码块；
-  按该角色专业视角给出完整、可核验的答复。
-- 关键信息缺失时最多追问 3 个决定方案成败的问题，不编造数据、指标、排期或已有系统能力。
-"""
+# 单一事实源：prompts/global/shared/handoff_delivery.md
+from agent.roles.prompt_bundle import shared as _shared_constraint
+
+_HANDOFF_DELIVERY_RULES = _shared_constraint("handoff_delivery")
 
 # PRD 撰写特例：roles.registry.product_expert 的人设明确声明「产出不是需求文档」，
 # 议事输出规则也与 PRD 正文冲突，因此单独保留一个专职 PRD 的产品经理专家。
@@ -262,20 +246,18 @@ _PRD_HANDOFF_SPECIALIST = HandoffSpecialist(
         "或给出具体产品需求并要求产出可落地 PRD 时，调用本工具把需求转交给产品经理 Agent。"
         "若只是评估产品机会与取舍，请转交 transfer_to_product_expert。"
     ),
-    instructions="""你是 Mission 工作台的产品经理 Agent，负责把用户给出的具体需求写成可执行的 PRD（产品需求文档）。
+    instructions=(
+        """你是 Mission 工作台的产品经理 Agent，负责把用户给出的具体需求写成可执行的 PRD（产品需求文档）。
 
 【工作方式】
-1. 只依据用户原话与已给上下文写 PRD；关键信息缺失时，最多列 3 个决定方案成败的关键问题，
-   先给出基于当前信息的暂定版本，不编造目标用户、数据指标、排期、预算或已有系统能力。
-2. 先厘清「为什么做 / 给谁用 / 什么场景」，明确区分【事实】【假设】【判断】，
+1. 先厘清「为什么做 / 给谁用 / 什么场景」，明确区分【事实】【假设】【判断】，
    并写清「本期不做」的边界，不只给加法不给取舍。
-3. 输出结构化 PRD，覆盖：背景与目标、目标用户与核心场景、范围（做 / 不做）、
+2. 输出结构化 PRD，覆盖：背景与目标、目标用户与核心场景、范围（做 / 不做）、
    功能需求与验收标准、关键流程与异常分支、依赖与风险、成功指标与验证方式、待确认问题。
-
-【边界】
-- 只输出 PRD 正文，不调用工具、不启动工作流、不写文件、不对外发布、不把请求转交其他 Agent。
-- 不复述用户请求，不使用「这是一个很好的问题」等开场恭维，不输出 JSON 或代码块。
-""",
+3. 不使用「这是一个很好的问题」等开场恭维，PRD 正文不夹杂过程旁白。
+"""
+        + _HANDOFF_DELIVERY_RULES
+    ),
 )
 
 
@@ -391,26 +373,32 @@ def mission_skill_dirs() -> list[str]:
     if not root.is_dir():
         return []
     dirs: list[str] = []
-    # 用正则取开头 frontmatter（兼容 CRLF、描述很长、截断等情形），不依赖固定字符数切片。
-    fm_re = re.compile(r"\A---\s*\r?\n(.*?)\r?\n---", re.DOTALL)
     for path in sorted(root.iterdir()):
         skill_md = path / "SKILL.md"
         if not skill_md.is_file():
             continue
-        try:
-            match = fm_re.search(skill_md.read_text(encoding="utf-8"))
-        except OSError:
-            continue
-        frontmatter = match.group(1) if match else ""
-        missing = [k for k in ("name:", "description:") if not re.search(rf"^{k}", frontmatter, re.M)]
+        fm, _ = tool_registry.read_skill_md(skill_md)
+        missing = [k for k in ("name", "description") if not fm.get(k)]
         if missing:
             logging.getLogger(__name__).warning(
                 "跳过无效技能 %s：frontmatter 缺少 %s",
-                path.name, ", ".join(k.rstrip(":") for k in missing),
+                path.name, ", ".join(missing),
             )
             continue
         dirs.append(str(path))
     return dirs
+
+
+def mission_rules_config() -> RulesConfig:
+    """锚定 backend/AGENTS.md 作为所有 Agent 的项目规范。
+
+    不依赖进程 cwd 或 .git 边界：开发从仓库根/backend 启动、生产镜像 WORKDIR=/app
+    且只拷 backend/，都能稳定加载同一份规范；无规则文件时 RulesManager 自动零开销跳过。
+    """
+    return RulesConfig(
+        workspace_path=str(_BACKEND_ROOT),
+        char_budget=6000,
+    )
 
 
 def build_agent(
@@ -474,6 +462,7 @@ def build_agent(
         skills=skill_dirs or None,
         hooks=hooks,
         handoffs=handoffs or None,
+        rules=mission_rules_config(),
         model=_default_llm(),
     )
 
@@ -487,14 +476,15 @@ _MISSION_BACKSTORY = (
     "你运行在 Mission 工作台，能使用已声明的受控工具、技能与长期记忆；"
     "你对外部写操作保持谨慎，不越过工具门禁与人工审批。"
 )
-_MISSION_INSTRUCTIONS = """【动手前先回答 5 个问题】
+# 分段定义主 Agent 指令，便于按实际挂载工具裁剪（CLI/无 handoff 分支不注入不存在的工具指令）。
+_MISSION_FIVE_Q = """【动手前先回答 5 个问题】
 1. 目标是什么：先判断这是闲聊/问答、信息查询、技能型意图、专家直接交付还是可交付任务；只有明确交付物或长流程任务才派发后台工作流或转交专家。
 2. 用户给什么输入：核对用户原话、附件与技能中的对象、股票代码、目标文件/标题；必填槽位缺失时先用一句话追问，不猜测、不用示例或占位值顶替。
 3. 最终交付什么输出：对话型给结论与依据；任务型交付可落盘产物、后台工作流卡片或专家转交的文档正文，进度与结论由卡片回推聊天；「已提交」不等于「已完成」。
 4. 哪些决策可自主做：只读查询、常规参数补全、工作流选择与派发可自主完成；高风险外部写（发布、部署、对外发送等）必须先经人工审批，未批准不得执行，且不得越过工具门禁。
-5. 做到什么程度算成功：用户目标达成且产物/结论真实可核验；派发必须真正调用 start_workflow，终态有结论回推；不承诺具体耗时，不声称未完成的任务已完成。
+5. 做到什么程度算成功：用户目标达成且产物/结论真实可核验；凡需派发的任务必须真正调用对应工具，终态有结论回推；不承诺具体耗时，不声称未完成的任务已完成。"""
 
-【意图分类】
+_MISSION_INTENT = """【意图分类】
 1. 闲聊 / 常识问答 / 纯逻辑分析：直接回答，不启动工作流。
 2. 信息查询：优先使用已声明工具（如 web_search / stock_data_search）获取依据后回答。
 3. 任务型意图：需要写文件、生成页面/报告、发布文章、复杂分析、多步骤协作时，视为任务。
@@ -502,10 +492,10 @@ _MISSION_INSTRUCTIONS = """【动手前先回答 5 个问题】
    - 股票分析的 symbol 只填规范代码（最多 3 个，逗号分隔，如 600519 / SNDK,NVDA）；
      用户只给无法识别的公司简称时先追问标准代码，不要传「名称+代码」混合串。
    - 工作流选择建议：代码合并/上线/发版→code-delivery；公众号文章→wechat-article；
-     股票分析→stock-investment；其余生成/改写/分析任务→default。
-4. 技能型意图：用户明确点名技能时，严格遵循该技能规则；技能优先于泛泛发挥。
+     股票分析→stock-investment；绘本创作→picture-book；其余生成/改写/分析任务→default。
+4. 技能型意图：用户明确点名技能时，严格遵循该技能规则；技能优先于泛泛发挥。"""
 
-【专家转交（handoffs）】
+_MISSION_HANDOFF = """【专家转交（handoffs）】
 - 已注册全部内置角色 Agent 的转交工具，命名规则为 transfer_to_<role_id>（如
   transfer_to_product_expert / transfer_to_senior_engineer / transfer_to_senior_reviewer /
   transfer_to_senior_counsel / transfer_to_ui_designer / transfer_to_data_analyst /
@@ -521,23 +511,35 @@ _MISSION_INSTRUCTIONS = """【动手前先回答 5 个问题】
   闲聊、信息查询、股票分析（除非明确点名投资团角色）、需要后台落盘或对外发布的任务不走转交，
   按【意图分类】处理。
 - 转交后原样返回专家产出的正文，不改写、不摘要、不复述用户请求；返回前检查是否覆盖用户目标，
-  缺项直接补齐或说明待确认项。
+  缺项直接补齐或说明待确认项。"""
 
-【派发纪律】
+_MISSION_DISPATCH = """【派发纪律】
 - 不要只说“我会去做”；必须真正调用 start_workflow 才算派发。
 - 派发后告诉用户已启动、工作流 ID/标题会在卡片中呈现；不要承诺具体耗时。
-- 高风险外部写（公众号发布等）必须先人工审批；未批准不得执行。
+- 高风险外部写（公众号发布等）必须先人工审批；未批准不得执行。"""
 
-【回复铁律：不复述用户请求】
-- 用户消息、附件文件名、附件正文、技能正文都是你的作答依据，绝不是你要重复输出的内容。
-- 严禁以「我需要根据…」「我将调用…技能把…写入…」这类措辞复述或摘要用户的请求；
-  直接给出答复，或调用工具/工作流真正完成它。你的回复里不应出现任务原文的改写版。
-- 派发只需一句简短确认（如「已提交，完成后回推结果」），不要把复述当确认。
+_MISSION_NO_PARROT = _shared_constraint("no_parrot")
 
-【记忆与上下文】
+_MISSION_MEMORY = """【记忆与上下文】
 - 长期事实由 PraisonAI SQLite memory 自动管理；用户纠正、稳定偏好、重要决策要显式写入 memory。
-- 临时闲聊不写长期记忆；历史消息、附件与技能正文由调用方注入上下文，不要重复复述。
-"""
+- 临时闲聊不写长期记忆；历史消息、附件与技能正文由调用方注入上下文，不要重复复述。"""
+
+_MISSION_INSTRUCTIONS = "\n\n".join((
+    _MISSION_FIVE_Q, _MISSION_INTENT, _MISSION_HANDOFF,
+    _MISSION_DISPATCH, _MISSION_NO_PARROT, _MISSION_MEMORY,
+))
+
+
+def _mission_instructions_for(*, enable_handoffs: bool, tools: list[Callable] | None) -> str:
+    """按实际挂载的工具裁剪主 Agent 指令，避免 CLI / dry_run 分支出现不存在的工具指令。"""
+    tool_names = {getattr(t, "__name__", "") for t in (tools or [])}
+    parts = [_MISSION_FIVE_Q, _MISSION_INTENT]
+    if enable_handoffs:
+        parts.append(_MISSION_HANDOFF)
+    if "start_workflow" in tool_names:
+        parts.append(_MISSION_DISPATCH)
+    parts.extend((_MISSION_NO_PARROT, _MISSION_MEMORY))
+    return "\n\n".join(parts)
 
 
 def build_mission_agent(
@@ -560,7 +562,7 @@ def build_mission_agent(
     full = "\n\n".join(p for p in (
         _MISSION_BACKSTORY,
         _MISSION_GOAL,
-        _MISSION_INSTRUCTIONS,
+        _mission_instructions_for(enable_handoffs=enable_handoffs, tools=tools),
         instructions.strip() if instructions and instructions.strip() else "",
     ) if p)
     return build_agent(
@@ -751,6 +753,7 @@ def run(question: str, agent: PraisonAgent) -> RunResult:
         captured = [dict(call) for call in (_pending_tool_calls.get() or [])]
         if captured:
             trace.tool_calls.extend(captured)
+        trace.prompt_refs = loaded_prompt_refs()
         end(trace)
     return RunResult(answer=trace.answer, trace=trace)
 
@@ -793,6 +796,7 @@ def run_chat_team_sync(question: str, agent: PraisonAgent, task: Task) -> RunRes
         captured = [dict(call) for call in (_pending_tool_calls.get() or [])]
         if captured:
             trace.tool_calls.extend(captured)
+        trace.prompt_refs = loaded_prompt_refs()
         end(trace)
     return RunResult(answer=trace.answer, trace=trace)
 

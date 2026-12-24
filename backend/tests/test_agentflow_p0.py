@@ -114,6 +114,12 @@ async def test_p0_workflow_dry_run_end_to_end(
     flow_node = next(s for s in state.node_states if s.node_id == flow_node_id)
     assert flow_node.status == "succeeded", f"节点失败: {flow_node.error or flow_node.output}"
     assert "{{" not in (flow_node.output or ""), "dry_run 输出不应残留未替换占位符"
+    assert state.prompt_refs, "运行快照应记录已加载的 prompt_ref@version"
+    assert all("@" in r for r in state.prompt_refs)
+    from app.repositories import chat_repo
+    row = await chat_repo.latest_workflow_run(db_session, f"p0-{workflow_id}")
+    assert row is not None
+    assert chat_repo.payload(row)["state"]["prompt_refs"] == state.prompt_refs
 
 
 def test_compose_output_keeps_middle_step():

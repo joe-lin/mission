@@ -87,11 +87,11 @@ MANIFESTS: dict[str, CapabilityManifest] = {
 
 
 _SKILLS_DIR = Path(__file__).resolve().parents[1] / "skills"
-_FRONTMATTER_RE = re.compile(r"^---\s*\n(.*?)\n---", re.S)
+_FRONTMATTER_RE = re.compile(r"\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|$)", re.S)
 _FIELD_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*)\s*:\s*(.*)$")
 
 
-def _parse_frontmatter(text: str) -> dict[str, str]:
+def parse_skill_frontmatter(text: str) -> dict[str, str]:
     """解析 SKILL.md 的极简 YAML frontmatter（只需 key: value，避免引入 PyYAML）。"""
     m = _FRONTMATTER_RE.match(text or "")
     if not m:
@@ -100,9 +100,27 @@ def _parse_frontmatter(text: str) -> dict[str, str]:
     for line in m.group(1).splitlines():
         f = _FIELD_RE.match(line.strip())
         if f:
-            val = f.group(2).strip().strip('"').strip("'")
-            out[f.group(1)] = val
+            out[f.group(1)] = f.group(2).strip().strip('"').strip("'")
     return out
+
+
+_parse_frontmatter = parse_skill_frontmatter  # 兼容既有调用
+
+
+def read_skill_md(path: Path) -> tuple[dict[str, str], str]:
+    """统一解析 SKILL.md 的极简 YAML frontmatter 与正文（单一事实源）。
+
+    兼容 CRLF、引号包裹与缺失 frontmatter；
+    agent_factory 与 tool_registry 的技能清单/正文注入都复用本函数。
+    """
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return {}, ""
+    m = _FRONTMATTER_RE.match(text)
+    if not m:
+        return {}, text.strip()
+    return parse_skill_frontmatter(text), text[m.end():].strip()
 
 
 def scan_skill_directory(*, enabled: bool | None = None) -> list[CapabilityManifest]:
@@ -122,10 +140,7 @@ def scan_skill_directory(*, enabled: bool | None = None) -> list[CapabilityManif
         skill_file = d / "SKILL.md"
         if not skill_file.is_file():
             continue
-        try:
-            fm = _parse_frontmatter(skill_file.read_text(encoding="utf-8", errors="replace"))
-        except OSError:
-            continue
+        fm, _ = read_skill_md(skill_file)
         name = fm.get("name") or d.name
         if name in MANIFESTS:  # 已由内置常量登记（如 grill-me），不重复
             continue
@@ -204,18 +219,8 @@ def _prompt_only_skill_body(name: str) -> str:
         # 延迟导入避免 agent.tools.grill_me 与注册表相互依赖。
         from agent.tools.grill_me import load_grill_me_skill
         return load_grill_me_skill()
-    skill_file = _SKILLS_DIR / clean / "SKILL.md"
-    if not skill_file.is_file():
-        return ""
-    try:
-        text = skill_file.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return ""
-    if text.startswith("---"):
-        parts = text.split("---", 2)
-        if len(parts) >= 3:
-            text = parts[2]
-    return text.strip()
+    _, body = read_skill_md(_SKILLS_DIR / clean / "SKILL.md")
+    return body
 
 
 def capability_prompt(tools: list[str], skills: list[str]) -> str:

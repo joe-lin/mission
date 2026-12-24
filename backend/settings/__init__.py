@@ -173,17 +173,8 @@ chunk_size = 200
 chunk_overlap = 20
 separators = ["\n\n", "\n", "。", ".","?","？","!", "；"," ",""]
 
-#prompts
-main_prompt_path = "prompts/main_prompt.txt"
+#prompts（角色人设已迁到 prompts/roles/*/ bundle；仅保留 RAG 模板特例路径）
 rag_summarize_prompt_path = "prompts/rag_summarize.txt"
-report_prompt_path = "prompts/report_prompt.txt"
-product_expert_prompt = "prompts/product_expert.txt"
-data_analyst_prompt = "prompts/data_analyst.txt"
-senior_engineer_prompt = "prompts/senior_engineer.txt"
-senior_counsel_prompt = "prompts/senior_counsel.txt"
-senior_reviewer_prompt = "prompts/senior_reviewer.txt"
-ui_designer_prompt = "prompts/ui_designer.txt"
-researcher_prompt = "prompts/researcher.txt"
 
 # ==================== B10 · D4 真实 Agent 执行 / LLM 服务 ====================
 # A-PLAN.md 9.2 B10 / 10.2：外部 API 调用须逐项登记 endpoint、数据出域范围与

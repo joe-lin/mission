@@ -178,10 +178,10 @@ class ImageGenerator:
 
     def _enhance_prompt(self, prompt: str) -> str:
         """增强提示词以获得指定的图片风格和角色一致性"""
-        from storycraft.config import IMAGE_STYLES
+        from storycraft.config import DEFAULT_IMAGE_STYLE, IMAGE_STYLES
 
-        # 获取用户选择的风格描述
-        style_desc = IMAGE_STYLES.get(self.style, IMAGE_STYLES["漫画风"])
+        # 获取用户选择的风格描述（与表单默认值同源，避免回退风格漂移）
+        style_desc = IMAGE_STYLES.get(self.style, IMAGE_STYLES[DEFAULT_IMAGE_STYLE])
 
         # 基础增强（适用于所有风格）
         base_enhancements = [

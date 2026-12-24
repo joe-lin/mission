@@ -1,0 +1,11 @@
+id: bull_researcher
+version: 1.0.0
+updated_at: 2026-12-24
+status: active
+agent_name: 多头研究员
+role_code: 
+avatar: 🐂
+category: investment
+scenarios: deliberation,chat,handoff,workflow
+description: 从增长与竞争优势出发构建买入论证，反驳空头
+changelog: 从 roles/registry.py 内联 prompt 与 agent_catalog_service 元数据迁移

@@ -27,6 +27,24 @@ def test_build_agent_no_skill_keeps_instructions():
     assert agent.instructions.strip() == "你是助手。"
 
 
+def test_build_agent_loads_project_agents_md():
+    """backend/AGENTS.md 应作为项目规范被所有 Agent 自动发现并注入。"""
+    from agent.agent_factory import mission_rules_config
+    from praisonaiagents.memory.rules_manager import RulesManager
+
+    cfg = mission_rules_config()
+    assert cfg.workspace_path.endswith("backend")
+    manager = RulesManager(workspace_path=cfg.workspace_path)
+    active = manager.get_active_rules()
+    agents_md = [r for r in active if r.name == "agents"]
+    assert len(agents_md) == 1
+    assert "目录怎么组织" in agents_md[0].content
+    assert "单一事实源" in agents_md[0].content
+    context = manager.build_rules_context(max_chars=cfg.char_budget)
+    assert "OpenAI Codex CLI instructions" in context
+    assert "Mission Agent 项目规范" in context
+
+
 def test_build_agent_injects_full_skill_catalog_for_skill_questions():
     """配了技能目录时，instructions 必须带完整技能清单，防止回答"有哪些技能"漏项。"""
     from agent.agent_factory import mission_skill_dirs

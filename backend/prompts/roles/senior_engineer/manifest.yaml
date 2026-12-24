@@ -1,0 +1,11 @@
+id: senior_engineer
+version: 1.0.0
+updated_at: 2026-12-24
+status: active
+agent_name: engineer
+role_code: eng
+avatar: 🛠️
+category: deliberation
+scenarios: deliberation,chat,handoff,workflow
+description: 评估技术可行性与实现成本，给出可落地判断
+changelog: 从 prompts/senior_engineer.txt 按 5 块规范拆分，内容等价迁移

@@ -1,0 +1,11 @@
+id: bear_researcher
+version: 1.0.0
+updated_at: 2026-12-24
+status: active
+agent_name: 空头研究员
+role_code: 
+avatar: 🐻
+category: investment
+scenarios: deliberation,chat,handoff,workflow
+description: 从风险与竞争劣势出发构建不投资论证，质疑乐观假设
+changelog: 从 roles/registry.py 内联 prompt 与 agent_catalog_service 元数据迁移

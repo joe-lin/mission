@@ -26,18 +26,25 @@ sys.path.insert(0, str(BACKEND))
 # 显式导入前先切断 .env 的生产 URL 干扰：smoke 只读配置，不连库。
 os.environ.setdefault("MISSION_DB_PATH", str(BACKEND / "mission.db"))
 
-# 仅列实际被 prompt_loader / roles 加载的提示词。
-# settings 里的 main_prompt_path / report_prompt_path 是历史死配置（全库无读取点），
-# 不纳入门禁，避免对不存在的空占位文件误报。
-_PROMPT_SETTINGS = (
-    "rag_summarize_prompt_path", "product_expert_prompt", "data_analyst_prompt",
-    "senior_engineer_prompt", "senior_counsel_prompt", "senior_reviewer_prompt",
-    "ui_designer_prompt", "researcher_prompt",
+# 角色人设已统一迁到 prompts/roles/*/ bundle；settings 仅保留 RAG 模板特例路径。
+_PROMPT_SETTINGS = ("rag_summarize_prompt_path",)
+_REQUIRED_BLOCKS = ("system", "constraints", "task", "output_schema")
+_SHARED_BLOCKS = (
+    "readonly_boundary", "handoff_delivery", "no_parrot",
+    "deliberation_rules", "real_data", "instruction_data_separation",
 )
+_WORKFLOW_PROMPTS = {
+    "wechat_article": ("topic", "article"),
+    "default_task": ("intent", "execute", "feedback"),
+    "code_delivery": ("review", "checks", "merge", "deploy", "verify"),
+}
 
 
 def _check_prompts() -> list[str]:
     import settings
+    from agent.roles import registry as role_registry
+    from agent.roles.prompt_bundle import load_bundle
+
     missing = []
     for name in _PROMPT_SETTINGS:
         rel = str(getattr(settings, name, "") or "").strip()
@@ -45,6 +52,28 @@ def _check_prompts() -> list[str]:
             missing.append(f"{name}: 未配置")
         elif not (BACKEND / rel).is_file():
             missing.append(f"{name}: 文件不存在 {rel}")
+    for rid in role_registry.ROLES:
+        bundle = load_bundle(rid)
+        if bundle is None:
+            missing.append(f"roles/{rid}: 缺少 manifest.yaml")
+            continue
+        if not bundle.version or bundle.manifest.get("status") not in ("active", "deprecated"):
+            missing.append(f"roles/{rid}: manifest 缺少 version/status")
+        for key in ("description", "avatar", "category"):
+            if not bundle.manifest.get(key):
+                missing.append(f"roles/{rid}: manifest 缺少 {key}")
+        for block in _REQUIRED_BLOCKS:
+            if not (bundle.directory / f"{block}.md").is_file():
+                missing.append(f"roles/{rid}: 缺少 {block}.md")
+    for name in _SHARED_BLOCKS:
+        path = BACKEND / "prompts" / "global" / "shared" / f"{name}.md"
+        if not path.is_file() or not path.read_text(encoding="utf-8").strip():
+            missing.append(f"global/shared/{name}.md: 缺失或为空")
+    for key, steps in _WORKFLOW_PROMPTS.items():
+        for step in steps:
+            path = BACKEND / "prompts" / "workflows" / key / f"{step}.md"
+            if not path.is_file() or not path.read_text(encoding="utf-8").strip():
+                missing.append(f"workflows/{key}/{step}.md: 缺失或为空")
     return missing
 
 

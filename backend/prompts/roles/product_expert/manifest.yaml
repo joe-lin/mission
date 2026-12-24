@@ -1,0 +1,11 @@
+id: product_expert
+version: 1.0.0
+updated_at: 2026-12-24
+status: active
+agent_name: productor
+role_code: pm
+avatar: 📱
+category: deliberation
+scenarios: deliberation,chat,handoff,workflow
+description: 从用户价值与机会窗口出发评估产品机会
+changelog: 从 prompts/product_expert.txt 按 5 块规范等价迁移，清理缩进与注释死段

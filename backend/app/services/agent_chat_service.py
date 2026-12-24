@@ -866,6 +866,7 @@ async def chat(
             workflow_ids=[str(s.get("workflow_id") or "") for s in workflow_starts],
             reply=reply,
             elapsed_ms=int((time.perf_counter() - _chain_started) * 1000),
+            prompt_refs=_trace.collect_prompt_refs(usage),
             group_id=str(body.group_id or ""), session_id=str(body.session_id or ""),
             agent_id=body.agent_id or "", agent_name=agent_name,
             actor_ref=_trace_actor, request_id=request_id, trace_id=_trace_id,

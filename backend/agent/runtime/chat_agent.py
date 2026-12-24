@@ -518,6 +518,9 @@ async def run(
             usage = {"token_usage": getattr(result.trace, "token_usage", {}) or {}}
             if result.trace.tool_calls:
                 usage["tool_calls"] = result.trace.tool_calls
+            trace_refs = getattr(result.trace, "prompt_refs", None)
+            if trace_refs:
+                usage["prompt_refs"] = trace_refs
         finally:
             pending = drain_capture(capture_token)
             if pending:

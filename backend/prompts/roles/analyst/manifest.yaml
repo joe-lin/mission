@@ -1,0 +1,11 @@
+id: analyst
+version: 1.0.0
+updated_at: 2026-12-24
+status: active
+agent_name: 议题分析师
+role_code: 
+avatar: 📝
+category: flow
+scenarios: deliberation,chat,handoff,workflow
+description: 从议题中提取目标与约束，输出结构化的需求基线
+changelog: 从 roles/registry.py 内联 prompt 与 agent_catalog_service 元数据迁移

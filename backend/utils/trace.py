@@ -38,6 +38,7 @@ class RunTrace:
     question: str = ""
     answer: str = ""
     tool_calls: list = field(default_factory=list)
+    prompt_refs: list[str] = field(default_factory=list)  # 本轮加载的 prompt_ref@version
     error: str = ""
     duration_ms: float = 0.0
     _t0: float = field(default_factory=perf_counter, repr=False)

@@ -177,6 +177,7 @@ class WorkflowRunState(BaseModel):
     approval_ref: str = ""
     execution_approval_ref: str = ""
     trace_id: str = ""  # 阶段 3：request_id/trace 贯通到 run 快照
+    prompt_refs: list[str] = Field(default_factory=list)  # 本轮加载的 prompt_ref@version
     # 启动参数快照：worker 分次推进 / 审批续跑时复用，避免 symbol 等初始输入丢失。
     inputs: dict[str, Any] = Field(default_factory=dict)
     # 启动时的定义快照：运行实例页据此展示"当时的脚本配置"，不受后续 DB 快照漂移影响。

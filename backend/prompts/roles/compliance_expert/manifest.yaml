@@ -1,0 +1,11 @@
+id: compliance_expert
+version: 1.0.0
+updated_at: 2026-12-24
+status: active
+agent_name: 合规审核专家
+role_code: 
+avatar: 🛡️
+category: flow
+scenarios: deliberation,chat,handoff,workflow
+description: 识别数据隐私/IP/监管风险并给出修复建议
+changelog: 从 roles/registry.py 内联 prompt 与 agent_catalog_service 元数据迁移

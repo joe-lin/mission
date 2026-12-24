@@ -1,0 +1,11 @@
+id: aggressive_risk
+version: 1.0.0
+updated_at: 2026-12-24
+status: active
+agent_name: 激进风控
+role_code: 
+avatar: 🔥
+category: investment
+scenarios: deliberation,chat,handoff,workflow
+description: 主张高回报高风险，质疑过度谨慎的机会成本
+changelog: 从 roles/registry.py 内联 prompt 与 agent_catalog_service 元数据迁移

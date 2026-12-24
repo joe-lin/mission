@@ -97,6 +97,30 @@ async def test_run_chat_team_async_executes_single_task_team(monkeypatch):
     assert captured["content"] == "开始吧"
 
 
+def test_p0_conflict_fixes():
+    """主 Agent 指令与实际工具一致、工作流清单完整、公共约束单一事实源。"""
+    from agent import agent_factory as af
+    from agent.runtime import agentflow_executor, runner
+
+    assert "picture-book" in af._MISSION_INSTRUCTIONS
+    assert af._HANDOFF_DELIVERY_RULES in af._PRD_HANDOFF_SPECIALIST.instructions
+
+    def cli_dispatch(request: str) -> str:
+        return request
+
+    agent = af.build_mission_agent(
+        "【CLI 派发要求】请使用 cli_dispatch 工具。",
+        tools=[cli_dispatch],
+        enable_handoffs=False,
+    )
+    assert "transfer_to_" not in agent.instructions
+    assert "必须真正调用 start_workflow" not in agent.instructions
+    assert "【CLI 派发要求】" in agent.instructions
+
+    # 只读边界单一事实源，避免两份不同定义叠加。
+    assert runner._READONLY_INSTRUCTIONS is agentflow_executor._READONLY_BOUNDARY
+
+
 def test_mission_instructions_define_generic_handoff_criteria():
     """转交条件、通用命名规则与边界在指令中显式声明，避免模型随意转交或代写。"""
     from agent.agent_factory import _MISSION_INSTRUCTIONS, build_handoff_specialists
