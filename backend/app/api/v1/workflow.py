@@ -662,13 +662,22 @@ async def cancel_run(
 @router.get("/{workflow_id}/runs/{run_id}/stream")
 async def stream_run(
     workflow_id: str, run_id: str, request: Request,
-    session: AsyncSession = Depends(get_session),
 ):
-    """SSE 推送运行进度；断线后客户端可重新订阅并重放全量事件。"""
+    """SSE 推送运行进度；断线后客户端可重新订阅并重放全量事件。
+
+    不注入 Depends(get_session)：SSE 是长连接，若整条流持有同一个 AsyncSession，
+    其数据库连接会被独占到流结束（最多 150s），多标签页/反复重连将耗尽连接池，
+    拖慢普通刷新请求。每轮轮询用独立短会话，查询完立即归还连接。
+    """
+    from models import AsyncSessionFactory
+
     async def events():
         last_count = -1
         for _ in range(300):
-            row = await chat_repo.latest_workflow_run(session, run_id)
+            if await request.is_disconnected():
+                break
+            async with AsyncSessionFactory() as session:
+                row = await chat_repo.latest_workflow_run(session, run_id)
             if row is None:
                 break
             state = chat_repo.payload(row).get("state") or {}
@@ -679,8 +688,9 @@ async def stream_run(
             if state.get("status") in ("succeeded", "failed", "cancelled", "rejected"):
                 yield f"data: {json.dumps({'event': 'run_end', 'status': state['status']}, ensure_ascii=False)}\n\n"
                 break
-            if await request.is_disconnected():
-                break
             await asyncio.sleep(0.5)
 
-    return StreamingResponse(events(), media_type="text/event-stream")
+    return StreamingResponse(
+        events(), media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )

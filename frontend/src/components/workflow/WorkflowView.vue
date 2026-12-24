@@ -12,7 +12,7 @@
       <button type="button" role="tab" class="wf-tab" :class="{ active: page === 'instances' }" :aria-selected="page === 'instances'" @click="page = 'instances'">工作流实例</button>
     </nav>
 
-    <p v-if="page === 'manage' && store.workflowError" class="wf-error" role="alert">{{ store.workflowError }}</p>
+    <p v-if="store.workflowError" class="wf-error" role="alert">{{ store.workflowError }}</p>
     <p v-if="page === 'manage' && failureDetail" class="wf-error wf-run-error" role="alert">
       运行失败：{{ failureDetail.node ? `${failureDetail.node} · ` : '' }}{{ failureDetail.message }}
     </p>
@@ -138,96 +138,100 @@
         <div class="wf-run-records">
           <div
             v-for="r in runRecords" :key="r.run_id" class="wf-run-record"
-            :class="{ active: r.run_id === runId }"
+            :class="{ active: r.run_id === runId, 'is-expanded': expandedRun === r.run_id }"
           >
             <div
               class="wf-record-head" role="button" tabindex="0"
-              @click="selectRun(r.run_id)" @keyup.enter="selectRun(r.run_id)"
+              :aria-expanded="expandedRun === r.run_id"
+              @click="toggleRunExpand(r.run_id)" @keyup.enter="toggleRunExpand(r.run_id)"
             >
+              <span class="wf-record-caret" aria-hidden="true">{{ expandedRun === r.run_id ? '▾' : '▸' }}</span>
               <span class="wf-record-id">{{ r.run_id }}</span>
               <span class="wf-status" :class="`s-${r.status}`">{{ r.status }}</span>
               <span class="wf-record-time">{{ runStartedText(r) }}</span>
               <span class="wf-record-ver">{{ r.workflow_version ? `v${r.workflow_version}` : '未绑定版本' }}</span>
-              <button
-                type="button" class="wf-record-toggle"
-                @click.stop="toggleRunExpand(r.run_id)"
-              >{{ expandedRun === r.run_id ? '收起' : '展开' }}</button>
             </div>
-            <div v-if="expandedRun === r.run_id" class="wf-record-body">
-              <div class="wf-record-config">
-                <div class="wf-record-subtitle">当时的版本配置</div>
-                <template v-if="versionConfigOf(r)">
-                  <div class="wf-record-line">名称：{{ versionConfigOf(r).name || '未命名' }}</div>
-                  <div class="wf-record-line">
-                    版本：v{{ versionConfigOf(r).version }}
-                    <span v-if="versionConfigOf(r).fallback" class="wf-record-fallback">（旧记录未绑定版本，显示当前定义）</span>
-                  </div>
-                  <div class="wf-record-line">节点 {{ (versionConfigOf(r).nodes || []).length }} 个 · 边 {{ (versionConfigOf(r).edges || []).length }} 条</div>
-                  <ul class="wf-record-nodes">
-                    <li v-for="n in versionConfigOf(r).nodes || []" :key="n.id">
-                      {{ n.id }} · {{ n.name || n.kind }}（{{ n.kind }}）
-                      <template v-if="(n.depends_on || []).length"> ← {{ n.depends_on.join(', ') }}</template>
-                    </li>
-                  </ul>
-                  <div v-if="(versionConfigOf(r).edges || []).length" class="wf-record-line">
-                    边：{{ versionConfigOf(r).edges.map((e) => `${e.source}→${e.target}`).join('，') }}
-                  </div>
-                </template>
-                <div v-else class="wf-empty">该版本的配置快照不可用</div>
+            <div v-if="expandedRun === r.run_id" class="wf-record-detail" @click.stop>
+              <div class="wf-record-detail-bar">
+                <span>运行详情</span>
+                <button type="button" class="wf-record-toggle" @click="toggleRunExpand(r.run_id)">收起</button>
               </div>
-              <div class="wf-record-output">
-                <div class="wf-record-subtitle">本次运行节点与产出</div>
-                <details v-if="paramEntries(r.inputs).length" class="wf-params-details">
-                  <summary>运行入参（{{ paramEntries(r.inputs).length }} 项）</summary>
-                  <dl class="wf-params-list">
-                    <template v-for="[k, v] in paramEntries(r.inputs)" :key="k">
-                      <dt>{{ k }}</dt>
-                      <dd>{{ v }}</dd>
-                    </template>
-                  </dl>
-                </details>
-                <template v-for="n in (r.node_states || [])" :key="n.node_id">
-                  <div class="wf-node-line">
-                    <button
-                      type="button" class="wf-node-row"
-                      :title="hasInputs(n) || n.output || n.error ? '点击查看该节点入参 / 出参' : null"
-                      @click="openRunOutput(r, n.node_id)"
-                    >
-                      <span class="wf-dot" :class="`s-${n.status}`" />
-                      <span class="wf-node-label">{{ n.node_id }}</span>
-                      <span v-if="hasInputs(n)" class="wf-output-mark">入参</span>
-                      <span v-if="n.output" class="wf-output-mark">产出</span>
-                      <span class="wf-node-state">{{ n.status }}</span>
-                    </button>
-                    <template v-if="n.status === 'waiting'">
-                      <button
-                        type="button" class="wf-node-decide is-approve" :disabled="deciding"
-                        title="通过并继续" @click="decideNode({ nodeId: n.node_id, decision: 'approve' })"
-                      >通过</button>
-                      <button
-                        type="button" class="wf-node-decide is-reject" :disabled="deciding"
-                        title="驳回" @click="decideNode({ nodeId: n.node_id, decision: 'reject' })"
-                      >驳回</button>
-                    </template>
-                  </div>
-                  <div v-if="n.status === 'failed' && n.error" class="wf-node-error">{{ n.error }}</div>
-                </template>
-                <div v-if="!(r.node_states || []).length" class="wf-empty">无节点记录</div>
-                <p v-if="r.status === 'waiting'" class="wf-wait-hint">在待审批节点上点「通过 / 驳回」完成人工审批，系统会自动推进。</p>
-                <div class="wf-record-actions">
-                  <button
-                    type="button" class="wf-record-action" :disabled="refreshing || starting"
-                    @click="refreshRun(false, r.run_id)"
-                  >刷新</button>
-                  <button
-                    v-if="r.status === 'running' || r.status === 'waiting'" type="button" class="wf-record-action is-danger"
-                    :disabled="operating" @click="stopRun(r.run_id)"
-                  >停止</button>
-                  <button
-                    v-if="r.status === 'failed'" type="button" class="wf-record-action is-primary"
-                    :disabled="operating" @click="rerunRun(r.run_id)"
-                  >重跑</button>
+              <div class="wf-record-body">
+                <div class="wf-record-config">
+                  <div class="wf-record-subtitle">当时的版本配置</div>
+                  <template v-if="versionConfigOf(r)">
+                    <div class="wf-record-line">名称：{{ versionConfigOf(r).name || '未命名' }}</div>
+                    <div class="wf-record-line">
+                      版本：v{{ versionConfigOf(r).version }}
+                      <span v-if="versionConfigOf(r).fallback" class="wf-record-fallback">（旧记录未绑定版本，显示当前定义）</span>
+                    </div>
+                    <div class="wf-record-line">节点 {{ (versionConfigOf(r).nodes || []).length }} 个 · 边 {{ (versionConfigOf(r).edges || []).length }} 条</div>
+                    <ul class="wf-record-nodes">
+                      <li v-for="n in versionConfigOf(r).nodes || []" :key="n.id">
+                        {{ n.id }} · {{ n.name || n.kind }}（{{ n.kind }}）
+                        <template v-if="(n.depends_on || []).length"> ← {{ n.depends_on.join(', ') }}</template>
+                      </li>
+                    </ul>
+                    <div v-if="(versionConfigOf(r).edges || []).length" class="wf-record-line">
+                      边：{{ versionConfigOf(r).edges.map((e) => `${e.source}→${e.target}`).join('，') }}
+                    </div>
+                  </template>
+                  <div v-else class="wf-empty">该版本的配置快照不可用</div>
                 </div>
+                <div class="wf-record-output">
+                  <div class="wf-record-subtitle">本次运行节点与产出</div>
+                  <details v-if="paramEntries(r.inputs).length" class="wf-params-details">
+                    <summary>运行入参（{{ paramEntries(r.inputs).length }} 项）</summary>
+                    <dl class="wf-params-list">
+                      <template v-for="[k, v] in paramEntries(r.inputs)" :key="k">
+                        <dt>{{ k }}</dt>
+                        <dd>{{ v }}</dd>
+                      </template>
+                    </dl>
+                  </details>
+                  <template v-for="n in (r.node_states || [])" :key="n.node_id">
+                    <div class="wf-node-line">
+                      <button
+                        type="button" class="wf-node-row"
+                        :title="hasInputs(n) || n.output || n.error ? '点击查看该节点入参 / 出参' : null"
+                        @click="openRunOutput(r, n.node_id)"
+                      >
+                        <span class="wf-dot" :class="`s-${n.status}`" />
+                        <span class="wf-node-label">{{ n.node_id }}</span>
+                        <span v-if="hasInputs(n)" class="wf-output-mark">入参</span>
+                        <span v-if="n.output" class="wf-output-mark">产出</span>
+                        <span class="wf-node-state">{{ n.status }}</span>
+                      </button>
+                      <template v-if="n.status === 'waiting'">
+                        <button
+                          type="button" class="wf-node-decide is-approve" :disabled="deciding"
+                          title="通过并继续" @click="decideNode({ nodeId: n.node_id, decision: 'approve' })"
+                        >通过</button>
+                        <button
+                          type="button" class="wf-node-decide is-reject" :disabled="deciding"
+                          title="驳回" @click="decideNode({ nodeId: n.node_id, decision: 'reject' })"
+                        >驳回</button>
+                      </template>
+                    </div>
+                    <div v-if="n.status === 'failed' && n.error" class="wf-node-error">{{ n.error }}</div>
+                  </template>
+                  <div v-if="!(r.node_states || []).length" class="wf-empty">无节点记录</div>
+                  <p v-if="r.status === 'waiting'" class="wf-wait-hint">在待审批节点上点「通过 / 驳回」完成人工审批，系统会自动推进。</p>
+                  <div class="wf-record-actions">
+                    <button
+                      type="button" class="wf-record-action" :disabled="refreshing || starting"
+                      @click="refreshRun(false, r.run_id)"
+                    >刷新</button>
+                    <button
+                      v-if="r.status === 'running' || r.status === 'waiting'" type="button" class="wf-record-action is-danger"
+                      :disabled="operating" @click="stopRun(r.run_id)"
+                    >停止</button>
+                    <button
+                      v-if="r.status === 'failed'" type="button" class="wf-record-action is-primary"
+                      :disabled="operating" @click="rerunRun(r.run_id)"
+                    >重跑</button>
+                  </div>
+              </div>
               </div>
             </div>
             <details v-if="expandedRun === r.run_id && r.run_id === runId" class="wf-record-events" open>
@@ -402,6 +406,7 @@ const deciding = ref(false)
 const deleteTarget = ref(null)
 const deleting = ref(false)
 let source = null
+let activeStreamKey = ''
 let loadSeq = 0  // 加载令牌：快速切换时旧响应不得覆盖新画布
 
 // ===== 刷新模式：manual（默认，仅手动点刷新）/ auto（按间隔轮询）=====
@@ -493,7 +498,13 @@ const sortedRuns = computed(() => {
     .map((x) => x.run)
 })
 // 运行实例列表：运行中 / 待审批也直接可见，详情、审批与事件流全部内嵌于展开卡片。
-const runRecords = computed(() => sortedRuns.value)
+// 防御性按当前工作流/版本过滤：切换时若旧请求残留或加载失败，也不会展示别的工作流的实例。
+const runRecords = computed(() => sortedRuns.value.filter((r) => {
+  if (r.workflow_id && r.workflow_id !== workflowId.value) return false
+  const ver = selectedVersion.value
+  if (ver !== null && ver !== '' && r.workflow_version && Number(r.workflow_version) !== Number(ver)) return false
+  return true
+}))
 const sortedEvents = computed(() => (store.workflowEvents || [])
   .map((e, index) => ({ e, index, at: eventAtMs(e) }))
   .sort((a, b) => (b.at - a.at) || (b.index - a.index))
@@ -707,8 +718,9 @@ async function load(version = null) {
   if (seq !== loadSeq) return
   if (link?.run_id) {
     selectRun(link.run_id)   // 定位到聊天卡片指定的 run
-  } else if (sortedRuns.value.length) {
-    selectRun(sortedRuns.value[0].run_id)
+  } else if (runRecords.value.length) {
+    // 只从过滤后的实例中自动展开，避免残留的旧工作流 run 被误选中
+    selectRun(runRecords.value[0].run_id)
   } else {
     closeStream()
   }
@@ -757,6 +769,7 @@ function patchRunRecord(id, detail = null) {
   if (idx >= 0) store.workflowRuns[idx] = { ...store.workflowRuns[idx], ...src }
 }
 function selectRun(id) {
+  if (!id || !runRecords.value.some((r) => r.run_id === id)) return
   runId.value = id
   expandedRun.value = id
   expandedOutput.value = ''
@@ -764,13 +777,22 @@ function selectRun(id) {
   store.loadWorkflowRun(workflowId.value, id, { silent: true })
   subscribe()
 }
+// 参考事件箱：整行点击切换展开/收起，详情内也提供「收起」按钮。
 function toggleRunExpand(id) {
+  if (!runRecords.value.some((r) => r.run_id === id)) return
   if (expandedRun.value === id) {
     expandedRun.value = ''
+    expandedOutput.value = ''
     return
   }
   selectRun(id)
 }
+watch(runRecords, (list) => {
+  if (expandedRun.value && !list.some((r) => r.run_id === expandedRun.value)) {
+    expandedRun.value = ''
+    expandedOutput.value = ''
+  }
+})
 async function openRunOutput(r, nodeId) {
   if (runId.value !== r.run_id) {
     runId.value = r.run_id
@@ -1075,11 +1097,15 @@ async function scheduleRunSync(immediate = false) {
   syncTimer = setTimeout(() => { syncTimer = null; doSync() }, 400)
 }
 function subscribe() {
+  const key = `${workflowId.value}/${runId.value}`
+  // 同一运行已有 SSE 时不再重连：刷新/自动轮询只需补拉详情，避免堆积长连接。
+  if (source && activeStreamKey === key) return
   closeStream()
   if (!runId.value) return
   const status = store.workflowRun?.status
   if (['succeeded', 'failed', 'cancelled', 'rejected'].includes(status)) return
   const base = (import.meta.env.VITE_API_BASE || '/api/v1')
+  activeStreamKey = key
   source = new EventSource(`${base}/workflows/${encodeURIComponent(workflowId.value)}/runs/${encodeURIComponent(runId.value)}/stream`)
   source.onmessage = (e) => {
     try {
@@ -1100,6 +1126,7 @@ function closeStream() {
   if (syncTimer !== null) { clearTimeout(syncTimer); syncTimer = null }
   try { source?.close() } catch { /* noop */ }
   source = null
+  activeStreamKey = ''
 }
 
 watch(() => store.workflowList, (list) => {
@@ -1178,13 +1205,16 @@ onUnmounted(() => {
 .wf-instance-btn.is-danger { border-color: var(--bad, #d9534f); color: var(--bad, #d9534f); }
 .wf-run-records { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
 .wf-run-record { border: 1px solid var(--line); border-radius: 8px; background: var(--surface); overflow: hidden; }
-.wf-run-record.active { border-color: var(--chat-brand, #8DB89E); }
+.wf-run-record.active, .wf-run-record.is-expanded { border-color: var(--accent-strong, var(--chat-brand, #8DB89E)); }
 .wf-record-head { display: flex; align-items: center; gap: 10px; padding: 8px 10px; cursor: pointer; font-size: var(--fs-11); color: var(--muted); }
 .wf-record-head:hover { background: var(--surface); }
+.wf-record-caret { flex: 0 0 12px; color: var(--muted); }
 .wf-record-id { font-family: ui-monospace, monospace; color: var(--ink); }
 .wf-record-time, .wf-record-ver { font-size: var(--fs-10); }
-.wf-record-head > button:first-of-type { margin-left: auto; }
-.wf-record-toggle, .wf-record-rerun { padding: 2px 7px; border: 1px solid var(--line); border-radius: 4px; background: transparent; color: var(--muted); cursor: pointer; font-size: 9px; font-family: var(--sans); white-space: nowrap; }
+.wf-record-ver { margin-left: auto; }
+.wf-record-detail-bar { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-top: 1px dashed var(--line); font-size: var(--fs-10); color: var(--muted); }
+.wf-record-toggle, .wf-record-rerun { flex: 0 0 auto; padding: 2px 9px; border: 1px solid var(--line); border-radius: 4px; background: transparent; color: var(--muted); cursor: pointer; font-size: var(--fs-10); font-family: var(--sans); white-space: nowrap; }
+.wf-record-detail-bar .wf-record-toggle { margin-left: auto; }
 .wf-record-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; padding: 10px; border-top: 1px solid var(--line); }
 .wf-record-actions { display: flex; align-items: center; gap: 6px; margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--line); }
 .wf-record-action { padding: 2px 9px; border: 1px solid var(--line); border-radius: 4px; background: transparent; color: var(--muted); cursor: pointer; font-size: 9px; font-family: var(--sans); white-space: nowrap; }

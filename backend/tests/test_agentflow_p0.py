@@ -122,6 +122,35 @@ async def test_p0_workflow_dry_run_end_to_end(
     assert chat_repo.payload(row)["state"]["prompt_refs"] == state.prompt_refs
 
 
+@pytest.mark.asyncio
+async def test_stream_run_does_not_pin_db_session(monkeypatch):
+    """SSE 长连接不得注入请求级 session，否则占满连接池拖慢普通刷新。"""
+    import inspect
+    from types import SimpleNamespace
+    from app.api.v1.workflow import stream_run
+    from app.repositories import chat_repo
+
+    assert "session" not in inspect.signature(stream_run).parameters
+
+    async def fake_latest(_session, _run_id):
+        return SimpleNamespace(after_json={
+            "state": {"status": "succeeded", "events": [{"event": "node_succeeded"}]},
+        })
+
+    monkeypatch.setattr(chat_repo, "latest_workflow_run", fake_latest)
+    async def not_disconnected():
+        return False
+
+    req = SimpleNamespace(is_disconnected=not_disconnected)
+    resp = await stream_run("default", "run-1", req)
+    assert resp.headers["cache-control"] == "no-cache"
+    assert resp.headers["x-accel-buffering"] == "no"
+    chunks = [c async for c in resp.body_iterator]
+    text = "".join(chunks)
+    assert '"event": "run_end"' in text
+    assert '"event": "node_succeeded"' in text
+
+
 def test_compose_output_keeps_middle_step():
     """compose_output 汇总所有 step 正文，交易员等中间步骤不被末步吞掉。"""
     from agent.runtime.agentflow_executor import run_pipeline

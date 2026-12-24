@@ -830,4 +830,98 @@ describe('工作流实例列表包含运行中记录', () => {
     expect(w.findAll('.wf-run-record')[0].text()).toContain('running')
     w.unmount()
   })
+
+  it('实例过滤不串工作流，展开收起参考事件箱整行切换', async () => {
+    const store = useMissionStore()
+    vi.spyOn(store, 'loadWorkflows').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflow').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflowVersions').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflowRuns').mockImplementation(async (id) => {
+      // 模拟切换到 stock-investment 时旧的 default 实例仍残留在 store
+      if (id === 'stock-investment') store.workflowRuns = [staleRun]
+      else store.workflowRuns = [staleRun, targetRun]
+    })
+    vi.spyOn(store, 'loadWorkflowRun').mockResolvedValue()
+    vi.spyOn(store, 'loadCatalogs').mockResolvedValue()
+    vi.spyOn(store, 'showToast').mockImplementation(() => {})
+    vi.stubGlobal('EventSource', class { close() {} })
+    const staleRun = {
+      run_id: 'run-stock', workflow_id: 'stock-investment', status: 'succeeded',
+      events: [{ event: 'run_started', at: '2026-12-24 17:25:00' }],
+    }
+    const targetRun = {
+      run_id: 'run-default', workflow_id: 'default-five-step', status: 'succeeded',
+      events: [{ event: 'run_started', at: '2026-12-16 21:57:00' }],
+    }
+    store.workflow = { definition: { version: 1, name: 'demo', nodes: [], edges: [] } }
+    store.workflowList = [
+      { workflow_id: 'default-five-step', name: '通用任务' },
+      { workflow_id: 'stock-investment', name: '股票投资' },
+    ]
+    store.workflowRuns = [staleRun, targetRun]
+
+    const w = mount(WorkflowView)
+    await flushPromises()
+    await w.findAll('.wf-tab')[1].trigger('click')
+    await flushPromises()
+
+    // 选中 default 时不显示 stock-investment 的实例，也不误展开旧 run
+    expect(w.find('.wf-instance-bar').text()).toContain('共 1 条运行记录')
+    expect(w.findAll('.wf-run-record')).toHaveLength(1)
+    expect(w.find('.wf-record-id').text()).toBe('run-default')
+    expect(w.find('.wf-record-detail').exists()).toBe(true)
+
+    // 整行点击收起/展开，详情内「收起」按钮也可收起
+    expect(w.find('.wf-record-caret').text()).toBe('▾')
+    await w.find('.wf-record-head').trigger('click')
+    expect(w.find('.wf-record-detail').exists()).toBe(false)
+    expect(w.find('.wf-record-caret').text()).toBe('▸')
+    await w.find('.wf-record-head').trigger('click')
+    expect(w.find('.wf-record-detail').exists()).toBe(true)
+    await w.find('.wf-record-detail-bar .wf-record-toggle').trigger('click')
+    expect(w.find('.wf-record-detail').exists()).toBe(false)
+
+    // 下拉切换工作流后只显示该工作流的实例
+    await w.find('.wf-select').setValue('stock-investment')
+    await flushPromises()
+    expect(w.find('.wf-instance-bar').text()).toContain('共 1 条运行记录')
+    expect(w.find('.wf-record-id').text()).toBe('run-stock')
+    expect(w.find('.wf-record-detail').exists()).toBe(true)
+    w.unmount()
+  })
+
+  it('刷新运行中实例不重复建立 SSE 连接', async () => {
+    const store = useMissionStore()
+    let streamCount = 0
+    vi.spyOn(store, 'loadWorkflows').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflow').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflowVersions').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflowRuns').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflowRun').mockResolvedValue()
+    vi.spyOn(store, 'loadCatalogs').mockResolvedValue()
+    vi.spyOn(store, 'showToast').mockImplementation(() => {})
+    vi.stubGlobal('EventSource', class {
+      constructor() { streamCount += 1 }
+      close() {}
+    })
+    const run = {
+      run_id: 'run-active', status: 'running',
+      events: [{ event: 'run_started', at: '2026-12-24 17:25:00' }],
+    }
+    store.workflow = { definition: { version: 1, name: 'demo', nodes: [], edges: [] } }
+    store.workflowList = [{ workflow_id: 'default-five-step', name: '通用任务' }]
+    store.workflowRuns = [run]
+    store.workflowRun = run
+
+    const w = mount(WorkflowView)
+    await flushPromises()
+    await w.findAll('.wf-tab')[1].trigger('click')
+    await flushPromises()
+    expect(streamCount).toBe(1)
+
+    await w.find('.wf-instance-btn').trigger('click')
+    await flushPromises()
+    expect(streamCount).toBe(1)
+    w.unmount()
+  })
 })
