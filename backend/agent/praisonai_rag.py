@@ -13,7 +13,7 @@ for _p in (_AGENT_DIR, _PROJ_ROOT):
 from praisonaiagents import Agent, KnowledgeConfig
 
 # chat 模型：复用项目统一配置的 praison_llm（阿里云百炼千问，含 timeout=600 与正确 key/base_url）。
-# 不传 llm= 会让 Agent 回落到库默认 gpt-4o-mini（OpenAI 免费层，额度已耗尽）→ 报 Free quota exhausted。
+# 不传 model= 会让 Agent 回落到库默认 gpt-4o-mini（OpenAI 免费层，额度已耗尽）→ 报 Free quota exhausted。
 from agent.llm.factory import praison_llm as llm
 
 # 项目在用的 embedding / rerank 模型与知识路径（全部来自 settings，最终读自 .env）。
@@ -43,7 +43,7 @@ KNOWLEDGE_DIR = str(mission_data_dir())
 agent = Agent(
     name="Research Agent",
     instructions="Answer with citations from research papers",
-    llm=llm,                                              # chat 模型（项目千问）
+    model=llm,                                            # chat 模型（项目千问）
     knowledge=KnowledgeConfig(
         sources=[KNOWLEDGE_DIR],                           # 知识文件路径（项目 data/）
         embedder="openai",                                 # 与下方 embedder_config.provider 一致

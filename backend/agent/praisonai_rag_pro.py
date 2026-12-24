@@ -97,7 +97,7 @@ def build() -> None:
     agent = Agent(
         name="SchemeC Agent",
         instructions="基于知识库内容作答。",
-        llm=llm,
+        model=llm,
         knowledge=KnowledgeConfig(
             sources=[str(PRECHUNK_DIR)],
             embedder="openai",

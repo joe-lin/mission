@@ -320,7 +320,7 @@ def build_agent(
         context=context,
         skills=skill_dirs or None,
         hooks=hooks,
-        llm=_default_llm(),
+        model=_default_llm(),
     )
 
 
