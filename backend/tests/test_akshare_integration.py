@@ -33,6 +33,9 @@ def test_symbol_classification():
     assert _is_a_share("600519") and _is_a_share("sz000572.SH")
     assert _is_hk("00700.HK")
     assert _is_us("AAPL.US")
+    assert _is_us("SNDK") and _is_us("aapl")
+    assert not _is_us("600519") and not _is_us("00700.HK") and not _is_us("洋河股份")
+    assert not _is_a_share("SNDK")
 
 
 def _run_script(script: str, payload: dict) -> str:
@@ -195,6 +198,45 @@ def test_fundamentals_timeout_returns_degraded_hint(monkeypatch):
     assert "提示" in out and "降级" in out["提示"]
 
 
+def test_fetch_us_falls_back_across_interfaces(monkeypatch):
+    """裸美股代码应路由美股接口并支持多版本回退，而非走 A 股接口。"""
+    from tools import akshare_loader
+    from tools.akshare_loader import AKShareLoader
+
+    calls: list[tuple[str, str]] = []
+
+    class _FakeDf:
+        empty = False
+        columns = ("date", "open", "high", "low", "close", "volume")
+
+        def copy(self):
+            return self
+
+        def rename(self, columns):
+            return self
+
+        def __getitem__(self, key):
+            return ["2026-12-22", 1, 2, 0.5, 1.5, 100]
+
+    class _FakeAk:
+        @staticmethod
+        def stock_us_hist_sina(symbol, period, start_date, end_date, adjust):
+            calls.append(("stock_us_hist_sina", symbol))
+            raise AttributeError("接口已下线")
+
+        @staticmethod
+        def stock_us_daily(symbol, adjust):
+            calls.append(("stock_us_daily", symbol))
+            return _FakeDf()
+
+    loader = AKShareLoader()
+    monkeypatch.setattr(loader, "_normalize", lambda df: df)
+    monkeypatch.setattr(loader, "_date_slice", lambda df, s, e: df)
+    out = loader._fetch_one(_FakeAk, "SNDK", "2026-08-01", "2026-12-01", "1D")
+    assert out is not None
+    assert calls == [("stock_us_hist_sina", "SNDK"), ("stock_us_daily", "SNDK")]
+
+
 def test_fundamentals_skips_a_share_endpoints_for_us_ticker(monkeypatch):
     """美股裸代码（如 SNDK）不得调用 A 股专用基本面接口，避免 120s 节点超时。"""
     import sys
@@ -222,6 +264,31 @@ def test_fundamentals_skips_a_share_endpoints_for_us_ticker(monkeypatch):
     out = akshare_loader.stock_loader.fetch_fundamentals("SNDK")
     assert called == []
     assert "提示" in out and "仅支持 A 股" in out["提示"]
+
+
+def test_us_ticker_skips_a_share_news_and_social(monkeypatch):
+    """美股代码不应调用 A 股新闻/股吧接口（Finnhub 未配置时给出明确原因）。"""
+    from tools import akshare_loader, social_sentiment_loader
+
+    monkeypatch.setattr(akshare_loader, "is_available", lambda: True)
+    monkeypatch.delenv("FINNHUB_API_KEY", raising=False)
+    monkeypatch.setattr(
+        akshare_loader.AKShareLoader, "_resolve_symbol",
+        staticmethod(lambda ak, code: code),
+    )
+    called: list[str] = []
+    fake = type(sys)("akshare")
+    fake.stock_news_em = lambda symbol: called.append("news") or None
+    fake.stock_hot_rank_detail_realtime_em = lambda symbol: called.append("hot_rank") or None
+    monkeypatch.setitem(sys.modules, "akshare", fake)
+
+    news = akshare_loader.stock_loader.fetch_news("SNDK")
+    assert called == []
+    assert "仅支持 A 股" in news[0]["title"]
+
+    social = social_sentiment_loader.social_loader.fetch_social_sentiment("SNDK")
+    assert called == []
+    assert "仅覆盖 A 股" in social["reason"]
 
 
 def test_a_share_symbol_adds_exchange_prefix():

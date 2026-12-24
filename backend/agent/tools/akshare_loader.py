@@ -77,7 +77,9 @@ def _is_hk(code: str) -> bool:
 
 
 def _is_us(code: str) -> bool:
-    return str(code or "").strip().upper().endswith(".US")
+    """美股代码：带 .US 后缀，或 1~5 位英文字母的裸 ticker（如 SNDK / AAPL）。"""
+    c = str(code or "").strip().upper()
+    return c.endswith(".US") or bool(re.fullmatch(r"[A-Z]{1,5}", c))
 
 
 def is_available() -> bool:
@@ -243,11 +245,37 @@ class AKShareLoader:
         return self._date_slice(self._normalize(df), start_date, end_date)
 
     def _fetch_us(self, ak: Any, code: str, start_date: str, end_date: str) -> Any:
-        symbol = code.upper().replace(".US", "")
-        df = ak.stock_us_hist_sina(symbol=symbol, adjust="qfq")
-        if df is None or df.empty:
-            return None
-        return self._date_slice(self._normalize(df), start_date, end_date)
+        """美股日线：按 AKShare 版本多候选回退（新浪 / 东财）。"""
+        bare = code.upper().replace(".US", "")
+        sd, ed = start_date.replace("-", ""), end_date.replace("-", "")
+        candidates = [
+            ("stock_us_hist_sina", {"symbol": bare, "period": "daily", "start_date": sd, "end_date": ed, "adjust": "qfq"}),
+            ("stock_us_daily", {"symbol": bare, "adjust": "qfq"}),
+            # 东财美股 secid：105 = 纳斯达克、106 = 纽交所
+            ("stock_us_hist_em", {"symbol": f"105.{bare}", "period": "daily", "start_date": sd, "end_date": ed, "adjust": "qfq"}),
+            ("stock_us_hist_em", {"symbol": f"106.{bare}", "period": "daily", "start_date": sd, "end_date": ed, "adjust": "qfq"}),
+        ]
+        errors: list[str] = []
+        for name, kwargs in candidates:
+            fn = getattr(ak, name, None)
+            if fn is None:
+                continue
+            try:
+                df = fn(**kwargs)
+            except Exception as exc:  # noqa: BLE001 - 逐个候选降级，不阻断回退
+                errors.append(f"{name}: {type(exc).__name__}")
+                continue
+            if df is None or df.empty:
+                errors.append(f"{name}: 空数据")
+                continue
+            normalized = self._normalize(df)
+            if normalized is not None and not normalized.empty:
+                return self._date_slice(normalized, start_date, end_date)
+            errors.append(f"{name}: 列归一化后为空")
+        if errors:
+            self.last_error = "; ".join(errors)
+            logger.warning("美股行情全部候选失败 %s：%s", code, self.last_error)
+        return None
 
     @staticmethod
     def _normalize(df: Any) -> Any:
@@ -337,6 +365,9 @@ class AKShareLoader:
         import akshare as ak
 
         symbol = self._resolve_symbol(ak, str(code or "").strip()).split(".")[0]
+        if not _is_a_share(symbol):
+            return [{"title": f"{code} 暂无最新新闻（AKShare 新闻接口仅支持 A 股）",
+                     "sentiment": "neutral", "time": ""}]
         try:
             try:
                 import pandas as pd

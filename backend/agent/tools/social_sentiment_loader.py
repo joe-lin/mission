@@ -60,7 +60,14 @@ class SocialSentimentLoader:
                 return out
             # Finnhub 失败则继续走无 key 兜底
 
-        # 2) 无 key 兜底：东方财富股吧热度 + 新闻标题关键词
+        # 2) 无 key 兜底：东方财富股吧热度 + 新闻标题关键词（仅 A 股）
+        from tools import akshare_loader
+
+        bare = symbol.split(".")[0]
+        if not akshare_loader._is_a_share(bare):
+            reason = "东方财富股吧/新闻仅覆盖 A 股；美股社媒情绪需配置 FINNHUB_API_KEY（当前未启用）"
+            self.last_error = reason
+            return _empty(reason)
         return self._fetch_eastmoney_proxy(symbol, limit=limit)
 
     def _fetch_finnhub(self, symbol: str, api_key: str) -> dict[str, Any]:
