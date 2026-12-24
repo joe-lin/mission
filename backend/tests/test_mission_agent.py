@@ -97,50 +97,71 @@ async def test_run_chat_team_async_executes_single_task_team(monkeypatch):
     assert captured["content"] == "开始吧"
 
 
-def test_mission_instructions_define_handoff_criteria():
-    """转交条件、边界与专家职责在指令中显式声明，避免模型随意转交或代写。"""
-    from agent.agent_factory import _HANDOFF_SPECIALISTS, _MISSION_INSTRUCTIONS
+def test_mission_instructions_define_generic_handoff_criteria():
+    """转交条件、通用命名规则与边界在指令中显式声明，避免模型随意转交或代写。"""
+    from agent.agent_factory import _MISSION_INSTRUCTIONS, build_handoff_specialists
+    from agent.roles import registry as role_registry
 
+    assert "transfer_to_<role_id>" in _MISSION_INSTRUCTIONS
     assert "transfer_to_product_manager" in _MISSION_INSTRUCTIONS
-    assert "PRD" in _MISSION_INSTRUCTIONS
+    assert "transfer_to_product_expert" in _MISSION_INSTRUCTIONS
     assert "一轮只转交一次" in _MISSION_INSTRUCTIONS
     assert "原样返回专家产出的正文" in _MISSION_INSTRUCTIONS
 
-    specs = {spec.id: spec for spec in _HANDOFF_SPECIALISTS}
+    specs = {spec.id: spec for spec in build_handoff_specialists()}
+    assert set(role_registry.ROLES).issubset(specs)
     assert "product_manager" in specs
-    spec = specs["product_manager"]
-    assert spec.tool_name == "transfer_to_product_manager"
-    assert "PRD" in spec.description
-    assert "PRD" in spec.instructions
-    assert "不调用工具" in spec.instructions
+
+    # 通用角色转交：不但含人设正文，还带统一交付约束，且不带议事立场标签/JSON 契约。
+    eng = specs["senior_engineer"]
+    assert eng.tool_name == "transfer_to_senior_engineer"
+    assert "【转交交付约束】" in eng.instructions
+    assert "不调用工具" in eng.instructions
+    assert "第一行只输出一个立场标签" not in eng.instructions
+    assert "只输出 JSON" not in specs["analyst"].instructions
+
+    pm = specs["product_manager"]
+    assert pm.tool_name == "transfer_to_product_manager"
+    assert "PRD" in pm.description and "PRD" in pm.instructions
+    assert "transfer_to_product_manager" in specs["product_expert"].description
 
 
-def test_build_mission_agent_registers_product_manager_handoff():
+def test_build_mission_agent_registers_all_role_handoffs():
     pytest.importorskip("praisonaiagents")
     from praisonaiagents.agent.handoff import ContextPolicy, Handoff
 
     from agent.agent_factory import build_mission_agent
+    from agent.roles import registry as role_registry
 
     agent = build_mission_agent(user_id="tester")
-    assert len(agent.handoffs) == 1
-    item = agent.handoffs[0]
-    assert isinstance(item, Handoff)
-    assert item.tool_name == "transfer_to_product_manager"
-    assert "PRD" in item.tool_description
-    assert item.config.max_depth == 1
-    assert item.config.detect_cycles is True
-    assert item.config.context_policy == ContextPolicy.SUMMARY
-    assert item.config.tool_policy.mode == "intersect"
-    assert item.agent.name == "ProductManager"
-    assert item.agent.tools == []
-    assert "PRD" in item.agent.instructions
+    expected = len(role_registry.ROLES) + 1  # 全部内置角色 + PRD 特例
+    assert len(agent.handoffs) == expected
+    by_name = {item.tool_name: item for item in agent.handoffs}
+    for rid in role_registry.ROLES:
+        assert f"transfer_to_{rid}" in by_name
+    assert "transfer_to_product_manager" in by_name
+
+    for item in agent.handoffs:
+        assert isinstance(item, Handoff)
+        assert item.config.max_depth == 1
+        assert item.config.detect_cycles is True
+        assert item.config.context_policy == ContextPolicy.SUMMARY
+        assert item.config.tool_policy.mode == "intersect"
+        assert item.agent.tools == []
+
     tool_names = [getattr(t, "__name__", getattr(t, "name", "")) for t in agent.tools]
+    assert "transfer_to_senior_engineer" in tool_names
     assert "transfer_to_product_manager" in tool_names
 
-    # CLI 绑定等固定工具链路关闭 handoff，避免转交抢工具。
+    # handoff_roles 可收窄白名单；CLI 绑定链路则完全关闭 handoff。
+    subset = build_mission_agent(user_id="tester", handoff_roles=["senior_engineer"])
+    assert {item.tool_name for item in subset.handoffs} == {
+        "transfer_to_senior_engineer", "transfer_to_product_manager",
+    }
     no_handoff = build_mission_agent(user_id="tester", enable_handoffs=False)
     assert not no_handoff.handoffs
     names = [getattr(t, "__name__", getattr(t, "name", "")) for t in no_handoff.tools]
+    assert "transfer_to_senior_engineer" not in names
     assert "transfer_to_product_manager" not in names
 
 
@@ -178,5 +199,39 @@ def test_handoff_tool_delegates_prd_request_and_logs_process(monkeypatch):
         assert [log["event"] for log in logs] == ["handoff", "handoff_complete"]
         assert logs[0]["target"] == "ProductManager"
         assert logs[1]["success"] is True
+    finally:
+        af.drain_process_log_capture(token)
+
+
+def test_handoff_tool_delegates_to_arbitrary_role(monkeypatch):
+    """除产品经理外，任意内置角色（如工程师）也走同一条通用 handoff 链路。"""
+    pytest.importorskip("praisonaiagents")
+    from agent import agent_factory as af
+
+    class FakeSpecialist:
+        name = "engineer"
+        role = "engineer"
+        goal = "技术可行性评估"
+
+        def chat(self, prompt, tools=None):
+            self.prompt = prompt
+            self.tools = tools
+            return "技术结论：可复用现有 SQLite 链路。"
+
+    fake = FakeSpecialist()
+    monkeypatch.setattr(af, "build_handoff_specialist", lambda spec: fake)
+    token = af.start_process_log_capture()
+    try:
+        agent = af.build_mission_agent(user_id="tester")
+        tool = next(t for t in agent.tools if getattr(t, "__name__", "") == "transfer_to_senior_engineer")
+        result = tool(task="评估这个方案的技术可行性")
+
+        assert "engineer response" in result
+        assert "技术结论" in result
+        assert "评估这个方案的技术可行性" in fake.prompt
+        assert fake.tools == []
+        logs = af.drain_process_log_capture(token)
+        assert [log["event"] for log in logs] == ["handoff", "handoff_complete"]
+        assert logs[0]["target"] == "engineer"
     finally:
         af.drain_process_log_capture(token)

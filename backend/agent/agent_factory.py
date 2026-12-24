@@ -240,23 +240,29 @@ class HandoffSpecialist:
     instructions: str
 
 
-# 转交专家清单：首个场景是「用户给出具体需求 → 产品经理输出 PRD」。
-# 刻意不直接复用 roles.registry.product_expert：该人设明确声明"产出不是需求文档"，
-# 而是机会判断与取舍，议事输出规则也与 PRD 正文冲突。
-# 专家 Agent 不挂 tools / skills / memory，配合 handoff 默认 intersect 工具策略，
-# 形成「专家只做文本交付、不触碰工具与人工审批」的安全边界。
-_HANDOFF_SPECIALISTS: tuple[HandoffSpecialist, ...] = (
-    HandoffSpecialist(
-        id="product_manager",
-        name="ProductManager",
-        role="产品经理（PRD）",
-        tool_name="transfer_to_product_manager",
-        description=(
-            "当用户明确要求产品经理/PM 输出 PRD（产品需求文档），"
-            "或给出具体产品需求并要求产出可落地 PRD 时，调用本工具把需求转交给产品经理 Agent。"
-            "闲聊、信息查询、股票分析、需要后台工作流落盘或对外发布的任务不要转交。"
-        ),
-        instructions="""你是 Mission 工作台的产品经理 Agent，负责把用户给出的具体需求写成可执行的 PRD（产品需求文档）。
+# 所有被转交的专家 Agent 共用同一条交付边界：只做文本交付、不触碰工具与人工审批。
+# 专家不挂 tools / skills / memory，配合 handoff 默认 intersect 工具策略形成安全边界。
+_HANDOFF_DELIVERY_RULES = """【转交交付约束】
+- 你现在作为独立专家直接面向用户交付，只依据用户原话与上下文作答；不调用工具、
+  不启动工作流、不写文件、不对外发布、不再转交其他 Agent。
+- 不复述用户请求，不使用议事立场标签、JSON 输出契约或代码块；
+  按该角色专业视角给出完整、可核验的答复。
+- 关键信息缺失时最多追问 3 个决定方案成败的问题，不编造数据、指标、排期或已有系统能力。
+"""
+
+# PRD 撰写特例：roles.registry.product_expert 的人设明确声明「产出不是需求文档」，
+# 议事输出规则也与 PRD 正文冲突，因此单独保留一个专职 PRD 的产品经理专家。
+_PRD_HANDOFF_SPECIALIST = HandoffSpecialist(
+    id="product_manager",
+    name="ProductManager",
+    role="产品经理（PRD）",
+    tool_name="transfer_to_product_manager",
+    description=(
+        "当用户明确要求产品经理/PM 输出 PRD（产品需求文档），"
+        "或给出具体产品需求并要求产出可落地 PRD 时，调用本工具把需求转交给产品经理 Agent。"
+        "若只是评估产品机会与取舍，请转交 transfer_to_product_expert。"
+    ),
+    instructions="""你是 Mission 工作台的产品经理 Agent，负责把用户给出的具体需求写成可执行的 PRD（产品需求文档）。
 
 【工作方式】
 1. 只依据用户原话与已给上下文写 PRD；关键信息缺失时，最多列 3 个决定方案成败的关键问题，
@@ -270,8 +276,45 @@ _HANDOFF_SPECIALISTS: tuple[HandoffSpecialist, ...] = (
 - 只输出 PRD 正文，不调用工具、不启动工作流、不写文件、不对外发布、不把请求转交其他 Agent。
 - 不复述用户请求，不使用「这是一个很好的问题」等开场恭维，不输出 JSON 或代码块。
 """,
-    ),
 )
+
+
+def build_handoff_specialists(role_ids: list[str] | None = None) -> list[HandoffSpecialist]:
+    """从角色目录派生所有可转交的专家 Agent，附带 PRD 产品经理特例。
+
+    role_ids 为 None 时覆盖 roles.registry.ROLES 全部内置角色；传入子集时按给定
+    顺序生成。人设与职责描述复用 agent_catalog_service 的单一事实源，避免把议事
+    立场标签或工作流 JSON 契约带进单轮专家转交。
+    """
+    from agent.roles import registry as role_registry
+    from app.services import agent_catalog_service as catalog
+
+    ids = list(role_registry.ROLES) if role_ids is None else [
+        rid for rid in role_ids if rid in role_registry.ROLES
+    ]
+    specs: list[HandoffSpecialist] = []
+    for rid in ids:
+        role = role_registry.get_role(rid)
+        persona, desc = catalog.builtin_handoff_spec(rid)
+        extra = (
+            "；若用户要的是 PRD / 产品需求文档，请转交 transfer_to_product_manager。"
+            if rid == "product_expert" else ""
+        )
+        specs.append(HandoffSpecialist(
+            id=rid,
+            name=role.agent_name,
+            role=role.agent_name,
+            tool_name=f"transfer_to_{rid}",
+            description=(
+                f"把任务转交给{role.agent_name}（{rid}）：{desc}。"
+                "仅当用户明确点名该角色/智能体，或明确要求该角色视角的专业交付时调用；"
+                "闲聊、信息查询、股票分析、需要后台工作流落盘或对外发布的任务不要转交。"
+                + extra
+            ),
+            instructions=f"{persona}\n\n{_HANDOFF_DELIVERY_RULES}",
+        ))
+    specs.append(_PRD_HANDOFF_SPECIALIST)
+    return specs
 
 
 def _handoff_process_callbacks(spec: HandoffSpecialist) -> tuple[Callable, Callable]:
@@ -304,8 +347,8 @@ def build_handoff_specialist(spec: HandoffSpecialist) -> PraisonAgent:
     )
 
 
-def build_mission_handoffs() -> list[Any]:
-    """构造 Mission 主 Agent 的 PraisonAI handoffs 列表。
+def build_mission_handoffs(role_ids: list[str] | None = None) -> list[Any]:
+    """构造 Mission 主 Agent 的 PraisonAI handoffs 列表（覆盖角色目录全部内置角色）。
 
     - context_policy=SUMMARY 保留最近 3 条非系统消息，remove_all_tools 过滤工具调用轨迹，
       避免把主 Agent 的工具细节灌给专家。
@@ -316,7 +359,7 @@ def build_mission_handoffs() -> list[Any]:
     from praisonaiagents.agent.handoff import ContextPolicy, HandoffConfig, HandoffToolPolicy
 
     items: list[Any] = []
-    for spec in _HANDOFF_SPECIALISTS:
+    for spec in build_handoff_specialists(role_ids):
         on_handoff, on_complete = _handoff_process_callbacks(spec)
         items.append(handoff(
             build_handoff_specialist(spec),
@@ -463,12 +506,20 @@ _MISSION_INSTRUCTIONS = """【动手前先回答 5 个问题】
 4. 技能型意图：用户明确点名技能时，严格遵循该技能规则；技能优先于泛泛发挥。
 
 【专家转交（handoffs）】
-- 当用户明确要求由产品经理 / PM 输出 PRD / 产品需求文档，或给出具体产品需求并要求产出可落地 PRD 时，
-  调用 transfer_to_product_manager 把原始需求与上下文转交给产品经理 Agent；不要自己代写，
+- 已注册全部内置角色 Agent 的转交工具，命名规则为 transfer_to_<role_id>（如
+  transfer_to_product_expert / transfer_to_senior_engineer / transfer_to_senior_reviewer /
+  transfer_to_senior_counsel / transfer_to_ui_designer / transfer_to_data_analyst /
+  transfer_to_analyst / transfer_to_tech_architect / transfer_to_planner 等）。
+- 当用户明确点名某角色/智能体（如工程师、审查员、法务、设计师、数据分析师、架构师、
+  规划师、多空研究员、风控分析师等），或明确要求该角色视角的专业交付时，
+  调用对应的 transfer_to_<role_id> 把原始需求与上下文转交该角色 Agent；不要自己代写，
   也不要用 start_workflow 替代这类直接文本交付。
+- 产品类需求按交付物区分：要 PRD / 产品需求文档 → transfer_to_product_manager；
+  要评估产品机会与取舍 → transfer_to_product_expert。
 - 转交前核对必填信息：只有一个模糊想法、缺目标/对象/场景时先用一句话追问，不猜测、不编造。
 - 转交边界：一轮只转交一次；专家 Agent 无工具与工作流权限，不得借转交绕过工具门禁或人工审批；
-  闲聊、信息查询、股票分析、需要后台落盘或对外发布的任务不走转交，按【意图分类】处理。
+  闲聊、信息查询、股票分析（除非明确点名投资团角色）、需要后台落盘或对外发布的任务不走转交，
+  按【意图分类】处理。
 - 转交后原样返回专家产出的正文，不改写、不摘要、不复述用户请求；返回前检查是否覆盖用户目标，
   缺项直接补齐或说明待确认项。
 
@@ -498,11 +549,13 @@ def build_mission_agent(
     approver: Callable[[str, dict], bool] | None = None,
     user_id: str = "default",
     enable_handoffs: bool = True,
+    handoff_roles: list[str] | None = None,
 ) -> PraisonAgent:
     """构造 Mission 主 Agent：PraisonAI Agent + role + SQLite memory + context + hooks + handoffs。
 
     身份背景/目标/行为指令统一并入 instructions（build_agent 不再接 goal/backstory）。
     enable_handoffs=False 用于 CLI 绑定等必须走固定工具的链路，避免转交抢工具。
+    handoff_roles 可收窄转交角色白名单（默认角色目录全部内置角色 + PRD 特例）。
     """
     full = "\n\n".join(p for p in (
         _MISSION_BACKSTORY,
@@ -522,7 +575,7 @@ def build_mission_agent(
         context=mission_context_config(),
         skill_dirs=mission_skill_dirs(),
         hooks=mission_hooks(),
-        handoffs=build_mission_handoffs() if enable_handoffs else None,
+        handoffs=build_mission_handoffs(handoff_roles) if enable_handoffs else None,
     )
 
 

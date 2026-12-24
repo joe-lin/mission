@@ -147,6 +147,19 @@ def _builtin_prompt(agent_id: str) -> str:
     return _CHAT_PERSONA.get(agent_id) or role.resolved_prompt()
 
 
+def builtin_handoff_spec(role_id: str) -> tuple[str, str]:
+    """返回 (面向聊天的角色人设, 一句话职责描述)，供 handoff 转交复用目录事实源。
+
+    与 _builtin_prompt 同源：任务型角色用自然人设口吻，避免把「只输出 JSON」
+    之类的工作流契约带进单轮专家转交；议事专家不带 DELIBERATION_RULES
+    （立场标签/120 字限制），让被转交的专家直接面向用户完整交付。
+    """
+    role = role_registry.get_role(role_id)
+    persona = _builtin_prompt(role_id)
+    desc = _BUILTIN_META.get(role_id, ("", "", ""))[0]
+    return persona, desc or role.agent_name
+
+
 def _with_capabilities(prompt: str, tools: list[str], skills: list[str]) -> str:
     parts = [str(prompt or "").strip()]
     capability_text = tool_registry.capability_prompt(tools, skills)
