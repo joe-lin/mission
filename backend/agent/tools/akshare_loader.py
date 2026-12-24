@@ -11,6 +11,7 @@
 """
 from __future__ import annotations
 
+import inspect
 import logging
 import re
 import threading
@@ -332,12 +333,30 @@ class AKShareLoader:
             return None
         return self._date_slice(self._normalize(df), start_date, end_date)
 
+    @staticmethod
+    def _invoke_ak(fn: Any, kwargs: dict[str, Any]) -> Any:
+        """按函数真实签名裁剪参数，兼容 AKShare 各版本接口改名与参数增删。"""
+        try:
+            sig = inspect.signature(fn)
+        except (TypeError, ValueError):
+            return fn(**kwargs)
+        if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()):
+            return fn(**kwargs)
+        return fn(**{k: v for k, v in kwargs.items() if k in sig.parameters})
+
     def _fetch_us(self, ak: Any, code: str, start_date: str, end_date: str) -> Any:
-        """美股日线：按 AKShare 版本多候选回退（新浪 / 东财）。"""
+        """美股日线：按 AKShare 版本多候选回退（新浪 / 东财）后按日期切片。
+
+        1.20.64+ 的 stock_us_hist_sina 签名为 (symbol, period, adjust)，
+        不接受 start_date/end_date；统一用 _invoke_ak 按签名裁剪，避免 TypeError。
+        """
         bare = code.upper().replace(".US", "")
         sd, ed = start_date.replace("-", ""), end_date.replace("-", "")
         candidates = [
-            ("stock_us_hist_sina", {"symbol": bare, "period": "daily", "start_date": sd, "end_date": ed, "adjust": "qfq"}),
+            ("stock_us_hist_sina", {"symbol": bare, "period": "daily", "adjust": "qfq"}),
+            # 新浪个别标的复权因子异常（见 akshare 源码注释），再试不复权
+            ("stock_us_hist_sina", {"symbol": bare, "period": "daily", "adjust": ""}),
+            ("stock_us_daily_sina", {"symbol": bare, "adjust": "qfq"}),
             ("stock_us_daily", {"symbol": bare, "adjust": "qfq"}),
             # 东财美股 secid：105 = 纳斯达克、106 = 纽交所
             ("stock_us_hist_em", {"symbol": f"105.{bare}", "period": "daily", "start_date": sd, "end_date": ed, "adjust": "qfq"}),
@@ -349,7 +368,7 @@ class AKShareLoader:
             if fn is None:
                 continue
             try:
-                df = fn(**kwargs)
+                df = self._invoke_ak(fn, kwargs)
             except Exception as exc:  # noqa: BLE001 - 逐个候选降级，不阻断回退
                 errors.append(f"{name}: {type(exc).__name__}")
                 continue
@@ -399,6 +418,33 @@ class AKShareLoader:
             df["amount"] = 0.0
         return df
 
+    _US_VALUATION_INDICATORS = ("总市值", "市盈率(TTM)", "市盈率(静)", "市净率", "市现率")
+
+    def _fetch_us_valuation(self, ak: Any, code: str) -> dict[str, str]:
+        """美股估值：百度股市通总市值/PE/PB/市现率，逐指标带超时保护。"""
+        fn = getattr(ak, "stock_us_valuation_baidu", None)
+        if fn is None:
+            return {}
+        bare = code.upper().replace(".US", "")
+        out: dict[str, str] = {}
+        for indicator in self._US_VALUATION_INDICATORS:
+            df = _call_with_timeout(
+                lambda ind=indicator: self._invoke_ak(
+                    fn, {"symbol": bare, "indicator": ind, "period": "近一年"}
+                ),
+                8.0, f"美股估值-{indicator}", code,
+            )
+            if df is None or df.empty:
+                continue
+            try:
+                last = df.iloc[-1]
+                val, dt = last.get("value"), last.get("date")
+                if val is not None and str(val) != "nan":
+                    out[indicator] = f"{val}" + (f"（{dt}）" if dt is not None else "")
+            except Exception:  # noqa: BLE001 - 单指标失败不影响其余
+                continue
+        return out
+
     def fetch_fundamentals(self, code: str) -> dict[str, str]:
         """取个股基本面（东财个股信息 + 新浪财务摘要），失败降级为空 dict。"""
         if not is_available():
@@ -406,13 +452,21 @@ class AKShareLoader:
         import akshare as ak
 
         symbol = self._resolve_symbol(ak, str(code or "").strip()).split(".")[0]
-        # 东财个股信息 / 新浪财务摘要均为 A 股专用接口；美股/港股裸代码（如 SNDK）
-        # 传进去会卡在全市场代码表或长重试上，拖到 script 节点 120s 超时。
+        # 美股走百度股市通估值接口（总市值/PE/PB/市现率），不接入 Finnhub。
+        if _is_us(symbol):
+            out = self._fetch_us_valuation(ak, symbol)
+            if out:
+                return out
+            return {
+                "提示": f"美股估值数据暂不可用（{code}）：上游接口超时或失败，已降级。"
+            }
+        # 东财个股信息 / 新浪财务摘要均为 A 股专用接口；港股裸代码传进去会卡在
+        # 全市场代码表或长重试上，拖到 script 节点 120s 超时。
         if not _is_a_share(symbol):
             return {
                 "提示": (
                     f"AKShare 基本面接口仅支持 A 股（{code} 非 A 股代码），已跳过；"
-                    "美股/港股请以行情与新闻数据为依据。"
+                    "港股请以行情与新闻数据为依据。"
                 )
             }
         out: dict[str, str] = {}

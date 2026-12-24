@@ -203,8 +203,7 @@ def test_fundamentals_timeout_returns_degraded_hint(monkeypatch):
 
 
 def test_fetch_us_falls_back_across_interfaces(monkeypatch):
-    """裸美股代码应路由美股接口并支持多版本回退，而非走 A 股接口。"""
-    from tools import akshare_loader
+    """裸美股代码应路由美股接口并按真实签名调用，避免 TypeError。"""
     from tools.akshare_loader import AKShareLoader
 
     calls: list[tuple[str, str]] = []
@@ -213,20 +212,12 @@ def test_fetch_us_falls_back_across_interfaces(monkeypatch):
         empty = False
         columns = ("date", "open", "high", "low", "close", "volume")
 
-        def copy(self):
-            return self
-
-        def rename(self, columns):
-            return self
-
-        def __getitem__(self, key):
-            return ["2026-12-22", 1, 2, 0.5, 1.5, 100]
-
     class _FakeAk:
+        # 1.20.64+ 真实签名：不接受 start_date/end_date
         @staticmethod
-        def stock_us_hist_sina(symbol, period, start_date, end_date, adjust):
+        def stock_us_hist_sina(symbol, period, adjust):
             calls.append(("stock_us_hist_sina", symbol))
-            raise AttributeError("接口已下线")
+            raise RuntimeError("上游暂时不可用")
 
         @staticmethod
         def stock_us_daily(symbol, adjust):
@@ -238,15 +229,62 @@ def test_fetch_us_falls_back_across_interfaces(monkeypatch):
     monkeypatch.setattr(loader, "_date_slice", lambda df, s, e: df)
     out = loader._fetch_one(_FakeAk, "SNDK", "2026-08-01", "2026-12-01", "1D")
     assert out is not None
-    assert calls == [("stock_us_hist_sina", "SNDK"), ("stock_us_daily", "SNDK")]
+    assert calls == [
+        ("stock_us_hist_sina", "SNDK"), ("stock_us_hist_sina", "SNDK"),
+        ("stock_us_daily", "SNDK"),
+    ]
+
+
+def test_fetch_us_sina_signature_and_date_slice(monkeypatch):
+    """新浪美股接口不接受日期参数，取全量历史后再按区间切片。"""
+    from tools.akshare_loader import AKShareLoader
+
+    calls: list[dict] = []
+
+    class _FakeDf:
+        empty = False
+
+    class _FakeAk:
+        @staticmethod
+        def stock_us_hist_sina(symbol, period, adjust):
+            calls.append({"symbol": symbol, "period": period, "adjust": adjust})
+            return _FakeDf()
+
+    loader = AKShareLoader()
+    monkeypatch.setattr(loader, "_normalize", lambda df: df)
+    monkeypatch.setattr(loader, "_date_slice", lambda df, s, e: ("sliced", s, e))
+    out = loader._fetch_one(_FakeAk, "NVDA", "2026-11-01", "2026-12-24", "1D")
+    assert calls == [{"symbol": "NVDA", "period": "daily", "adjust": "qfq"}]
+    assert out == ("sliced", "2026-11-01", "2026-12-24")
+
+
+def test_invoke_ak_filters_kwargs_by_signature():
+    """签名裁剪：只传函数实际接受的参数，兼容 AKShare 版本差异。"""
+    from tools.akshare_loader import AKShareLoader
+
+    assert AKShareLoader._invoke_ak(
+        lambda symbol, period, adjust: (symbol, period, adjust),
+        {"symbol": "NVDA", "period": "daily", "adjust": "qfq", "start_date": "20261101"},
+    ) == ("NVDA", "daily", "qfq")
 
 
 def test_fundamentals_skips_a_share_endpoints_for_us_ticker(monkeypatch):
-    """美股裸代码（如 SNDK）不得调用 A 股专用基本面接口，避免 120s 节点超时。"""
+    """美股裸代码（如 SNDK）走百度估值，不得调用 A 股专用基本面接口。"""
     import sys
     from tools import akshare_loader
 
     called: list[str] = []
+
+    class _FakeDf:
+        empty = False
+
+        @property
+        def iloc(self):
+            return _FakeIloc()
+
+    class _FakeIloc:
+        def __getitem__(self, idx):
+            return {"value": 123.45, "date": "2026-12-23"}
 
     class _FakeAk:
         @staticmethod
@@ -259,15 +297,22 @@ def test_fundamentals_skips_a_share_endpoints_for_us_ticker(monkeypatch):
             called.append("fin")
             raise AssertionError("美股代码不应调用 A 股财务摘要接口")
 
+        @staticmethod
+        def stock_us_valuation_baidu(symbol, indicator, period):
+            called.append(f"us:{symbol}:{indicator}")
+            return _FakeDf()
+
     fake = type(sys)("akshare")
     fake.stock_individual_info_em = _FakeAk.stock_individual_info_em
     fake.stock_financial_abstract = _FakeAk.stock_financial_abstract
+    fake.stock_us_valuation_baidu = _FakeAk.stock_us_valuation_baidu
     monkeypatch.setattr(akshare_loader, "is_available", lambda: True)
     monkeypatch.setitem(sys.modules, "akshare", fake)
 
     out = akshare_loader.stock_loader.fetch_fundamentals("SNDK")
-    assert called == []
-    assert "提示" in out and "仅支持 A 股" in out["提示"]
+    assert not any(c in ("info", "fin") for c in called)
+    assert "总市值" in out and "123.45" in out["总市值"]
+    assert "市盈率(TTM)" in out
 
 
 def test_us_ticker_skips_a_share_news_and_social(monkeypatch):
