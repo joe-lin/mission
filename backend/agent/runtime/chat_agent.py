@@ -336,6 +336,7 @@ async def run(
                 ),
                 tools=[cli_dispatch],
                 user_id=_stable_memory_user_id(approval_context, session_id) or "default",
+                enable_handoffs=False,
             )
             task = agent_factory.build_chat_task(agent, question)
             result = await agent_factory.run_chat_team_async(question, agent, task)

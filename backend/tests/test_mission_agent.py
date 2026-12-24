@@ -95,3 +95,88 @@ async def test_run_chat_team_async_executes_single_task_team(monkeypatch):
     assert captured["agents"] == [agent]
     assert captured["tasks"] == [task]
     assert captured["content"] == "开始吧"
+
+
+def test_mission_instructions_define_handoff_criteria():
+    """转交条件、边界与专家职责在指令中显式声明，避免模型随意转交或代写。"""
+    from agent.agent_factory import _HANDOFF_SPECIALISTS, _MISSION_INSTRUCTIONS
+
+    assert "transfer_to_product_manager" in _MISSION_INSTRUCTIONS
+    assert "PRD" in _MISSION_INSTRUCTIONS
+    assert "一轮只转交一次" in _MISSION_INSTRUCTIONS
+    assert "原样返回专家产出的正文" in _MISSION_INSTRUCTIONS
+
+    specs = {spec.id: spec for spec in _HANDOFF_SPECIALISTS}
+    assert "product_manager" in specs
+    spec = specs["product_manager"]
+    assert spec.tool_name == "transfer_to_product_manager"
+    assert "PRD" in spec.description
+    assert "PRD" in spec.instructions
+    assert "不调用工具" in spec.instructions
+
+
+def test_build_mission_agent_registers_product_manager_handoff():
+    pytest.importorskip("praisonaiagents")
+    from praisonaiagents.agent.handoff import ContextPolicy, Handoff
+
+    from agent.agent_factory import build_mission_agent
+
+    agent = build_mission_agent(user_id="tester")
+    assert len(agent.handoffs) == 1
+    item = agent.handoffs[0]
+    assert isinstance(item, Handoff)
+    assert item.tool_name == "transfer_to_product_manager"
+    assert "PRD" in item.tool_description
+    assert item.config.max_depth == 1
+    assert item.config.detect_cycles is True
+    assert item.config.context_policy == ContextPolicy.SUMMARY
+    assert item.config.tool_policy.mode == "intersect"
+    assert item.agent.name == "ProductManager"
+    assert item.agent.tools == []
+    assert "PRD" in item.agent.instructions
+    tool_names = [getattr(t, "__name__", getattr(t, "name", "")) for t in agent.tools]
+    assert "transfer_to_product_manager" in tool_names
+
+    # CLI 绑定等固定工具链路关闭 handoff，避免转交抢工具。
+    no_handoff = build_mission_agent(user_id="tester", enable_handoffs=False)
+    assert not no_handoff.handoffs
+    names = [getattr(t, "__name__", getattr(t, "name", "")) for t in no_handoff.tools]
+    assert "transfer_to_product_manager" not in names
+
+
+def test_handoff_tool_delegates_prd_request_and_logs_process(monkeypatch):
+    pytest.importorskip("praisonaiagents")
+    from agent import agent_factory as af
+
+    class FakeSpecialist:
+        name = "ProductManager"
+        role = "产品经理（PRD）"
+        goal = "输出 PRD"
+
+        def __init__(self):
+            self.prompts: list[tuple[str, object]] = []
+
+        def chat(self, prompt, tools=None):
+            self.prompts.append((prompt, tools))
+            return "# PRD\n\n## 背景与目标\n打卡小程序"
+
+    fake = FakeSpecialist()
+    monkeypatch.setattr(af, "build_handoff_specialist", lambda spec: fake)
+    token = af.start_process_log_capture()
+    try:
+        agent = af.build_mission_agent(user_id="tester")
+        tool = next(t for t in agent.tools if getattr(t, "__name__", "") == "transfer_to_product_manager")
+        result = tool(task="做一个打卡小程序，期望输出 PRD")
+
+        assert "ProductManager response" in result
+        assert "# PRD" in result
+        assert len(fake.prompts) == 1
+        assert "做一个打卡小程序" in fake.prompts[0][0]
+        assert fake.prompts[0][1] == []  # intersect 策略：专家拿不到主 Agent 的工具
+
+        logs = af.drain_process_log_capture(token)
+        assert [log["event"] for log in logs] == ["handoff", "handoff_complete"]
+        assert logs[0]["target"] == "ProductManager"
+        assert logs[1]["success"] is True
+    finally:
+        af.drain_process_log_capture(token)

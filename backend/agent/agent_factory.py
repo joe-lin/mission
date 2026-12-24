@@ -19,6 +19,7 @@ import inspect
 import re
 import time
 import uuid
+from dataclasses import dataclass
 from functools import wraps
 from pathlib import Path
 from typing import Any, Callable
@@ -227,6 +228,114 @@ def mission_hooks() -> HooksConfig:
     return HooksConfig(on_step=on_step, on_tool_call=on_tool_call)
 
 
+@dataclass(frozen=True)
+class HandoffSpecialist:
+    """一个可通过 PraisonAI handoff 转交的专家 Agent 定义。"""
+
+    id: str
+    name: str
+    role: str
+    tool_name: str
+    description: str
+    instructions: str
+
+
+# 转交专家清单：首个场景是「用户给出具体需求 → 产品经理输出 PRD」。
+# 刻意不直接复用 roles.registry.product_expert：该人设明确声明"产出不是需求文档"，
+# 而是机会判断与取舍，议事输出规则也与 PRD 正文冲突。
+# 专家 Agent 不挂 tools / skills / memory，配合 handoff 默认 intersect 工具策略，
+# 形成「专家只做文本交付、不触碰工具与人工审批」的安全边界。
+_HANDOFF_SPECIALISTS: tuple[HandoffSpecialist, ...] = (
+    HandoffSpecialist(
+        id="product_manager",
+        name="ProductManager",
+        role="产品经理（PRD）",
+        tool_name="transfer_to_product_manager",
+        description=(
+            "当用户明确要求产品经理/PM 输出 PRD（产品需求文档），"
+            "或给出具体产品需求并要求产出可落地 PRD 时，调用本工具把需求转交给产品经理 Agent。"
+            "闲聊、信息查询、股票分析、需要后台工作流落盘或对外发布的任务不要转交。"
+        ),
+        instructions="""你是 Mission 工作台的产品经理 Agent，负责把用户给出的具体需求写成可执行的 PRD（产品需求文档）。
+
+【工作方式】
+1. 只依据用户原话与已给上下文写 PRD；关键信息缺失时，最多列 3 个决定方案成败的关键问题，
+   先给出基于当前信息的暂定版本，不编造目标用户、数据指标、排期、预算或已有系统能力。
+2. 先厘清「为什么做 / 给谁用 / 什么场景」，明确区分【事实】【假设】【判断】，
+   并写清「本期不做」的边界，不只给加法不给取舍。
+3. 输出结构化 PRD，覆盖：背景与目标、目标用户与核心场景、范围（做 / 不做）、
+   功能需求与验收标准、关键流程与异常分支、依赖与风险、成功指标与验证方式、待确认问题。
+
+【边界】
+- 只输出 PRD 正文，不调用工具、不启动工作流、不写文件、不对外发布、不把请求转交其他 Agent。
+- 不复述用户请求，不使用「这是一个很好的问题」等开场恭维，不输出 JSON 或代码块。
+""",
+    ),
+)
+
+
+def _handoff_process_callbacks(spec: HandoffSpecialist) -> tuple[Callable, Callable]:
+    """把 handoff 的开始/完成写进 process log，复用既有审计链路。"""
+    def on_handoff(_source_agent: Any, kwargs: dict) -> None:
+        _append_process_log("handoff", {
+            "target": spec.name,
+            "tool": spec.tool_name,
+            "arguments": kwargs or {},
+        })
+
+    def on_complete(_source_agent: Any, result: Any) -> None:
+        _append_process_log("handoff_complete", {
+            "target": spec.name,
+            "success": bool(getattr(result, "success", True)),
+            "duration_seconds": getattr(result, "duration_seconds", 0),
+            "error": getattr(result, "error", "") or "",
+        })
+
+    return on_handoff, on_complete
+
+
+def build_handoff_specialist(spec: HandoffSpecialist) -> PraisonAgent:
+    """构造一个专用于 handoff 的专家 Agent（无工具、无技能、无记忆）。"""
+    return build_agent(
+        name=spec.name,
+        role=spec.role,
+        instructions=spec.instructions,
+        tools=[],
+    )
+
+
+def build_mission_handoffs() -> list[Any]:
+    """构造 Mission 主 Agent 的 PraisonAI handoffs 列表。
+
+    - context_policy=SUMMARY 保留最近 3 条非系统消息，remove_all_tools 过滤工具调用轨迹，
+      避免把主 Agent 的工具细节灌给专家。
+    - max_depth=1 + detect_cycles=True：一轮只允许一次转交，专家也不再转交，杜绝循环。
+    - 默认 intersect 工具策略 + 专家无工具：专家只产出文本，不越过工具门禁与审批边界。
+    """
+    from praisonaiagents import handoff, handoff_filters
+    from praisonaiagents.agent.handoff import ContextPolicy, HandoffConfig, HandoffToolPolicy
+
+    items: list[Any] = []
+    for spec in _HANDOFF_SPECIALISTS:
+        on_handoff, on_complete = _handoff_process_callbacks(spec)
+        items.append(handoff(
+            build_handoff_specialist(spec),
+            tool_name_override=spec.tool_name,
+            tool_description_override=spec.description,
+            input_filter=handoff_filters.remove_all_tools,
+            config=HandoffConfig(
+                context_policy=ContextPolicy.SUMMARY,
+                max_concurrent=1,
+                detect_cycles=True,
+                max_depth=1,
+                tool_policy=HandoffToolPolicy(mode="intersect"),
+                on_handoff=on_handoff,
+                on_complete=on_complete,
+            ),
+        ))
+    return items
+
+
 def mission_skill_dirs() -> list[str]:
     """收集技能目录，并校验 SKILL.md frontmatter 必填字段（name/description）。
 
@@ -274,6 +383,7 @@ def build_agent(
     context: Any = None,
     skill_dirs: list[str] | None = None,
     hooks: Any = None,
+    handoffs: list[Any] | None = None,
 ) -> PraisonAgent:
     """构造一个生产可用的 PraisonAI Agent。
 
@@ -320,6 +430,7 @@ def build_agent(
         context=context,
         skills=skill_dirs or None,
         hooks=hooks,
+        handoffs=handoffs or None,
         model=_default_llm(),
     )
 
@@ -333,7 +444,14 @@ _MISSION_BACKSTORY = (
     "你运行在 Mission 工作台，能使用已声明的受控工具、技能与长期记忆；"
     "你对外部写操作保持谨慎，不越过工具门禁与人工审批。"
 )
-_MISSION_INSTRUCTIONS = """【意图分类】
+_MISSION_INSTRUCTIONS = """【动手前先回答 5 个问题】
+1. 目标是什么：先判断这是闲聊/问答、信息查询、技能型意图、专家直接交付还是可交付任务；只有明确交付物或长流程任务才派发后台工作流或转交专家。
+2. 用户给什么输入：核对用户原话、附件与技能中的对象、股票代码、目标文件/标题；必填槽位缺失时先用一句话追问，不猜测、不用示例或占位值顶替。
+3. 最终交付什么输出：对话型给结论与依据；任务型交付可落盘产物、后台工作流卡片或专家转交的文档正文，进度与结论由卡片回推聊天；「已提交」不等于「已完成」。
+4. 哪些决策可自主做：只读查询、常规参数补全、工作流选择与派发可自主完成；高风险外部写（发布、部署、对外发送等）必须先经人工审批，未批准不得执行，且不得越过工具门禁。
+5. 做到什么程度算成功：用户目标达成且产物/结论真实可核验；派发必须真正调用 start_workflow，终态有结论回推；不承诺具体耗时，不声称未完成的任务已完成。
+
+【意图分类】
 1. 闲聊 / 常识问答 / 纯逻辑分析：直接回答，不启动工作流。
 2. 信息查询：优先使用已声明工具（如 web_search / stock_data_search）获取依据后回答。
 3. 任务型意图：需要写文件、生成页面/报告、发布文章、复杂分析、多步骤协作时，视为任务。
@@ -343,6 +461,16 @@ _MISSION_INSTRUCTIONS = """【意图分类】
    - 工作流选择建议：代码合并/上线/发版→code-delivery；公众号文章→wechat-article；
      股票分析→stock-investment；其余生成/改写/分析任务→default。
 4. 技能型意图：用户明确点名技能时，严格遵循该技能规则；技能优先于泛泛发挥。
+
+【专家转交（handoffs）】
+- 当用户明确要求由产品经理 / PM 输出 PRD / 产品需求文档，或给出具体产品需求并要求产出可落地 PRD 时，
+  调用 transfer_to_product_manager 把原始需求与上下文转交给产品经理 Agent；不要自己代写，
+  也不要用 start_workflow 替代这类直接文本交付。
+- 转交前核对必填信息：只有一个模糊想法、缺目标/对象/场景时先用一句话追问，不猜测、不编造。
+- 转交边界：一轮只转交一次；专家 Agent 无工具与工作流权限，不得借转交绕过工具门禁或人工审批；
+  闲聊、信息查询、股票分析、需要后台落盘或对外发布的任务不走转交，按【意图分类】处理。
+- 转交后原样返回专家产出的正文，不改写、不摘要、不复述用户请求；返回前检查是否覆盖用户目标，
+  缺项直接补齐或说明待确认项。
 
 【派发纪律】
 - 不要只说“我会去做”；必须真正调用 start_workflow 才算派发。
@@ -369,10 +497,12 @@ def build_mission_agent(
     guard: Callable[[str, dict], bool] | None = None,
     approver: Callable[[str, dict], bool] | None = None,
     user_id: str = "default",
+    enable_handoffs: bool = True,
 ) -> PraisonAgent:
-    """构造 Mission 主 Agent：PraisonAI Agent + role + SQLite memory + context + hooks。
+    """构造 Mission 主 Agent：PraisonAI Agent + role + SQLite memory + context + hooks + handoffs。
 
     身份背景/目标/行为指令统一并入 instructions（build_agent 不再接 goal/backstory）。
+    enable_handoffs=False 用于 CLI 绑定等必须走固定工具的链路，避免转交抢工具。
     """
     full = "\n\n".join(p for p in (
         _MISSION_BACKSTORY,
@@ -392,6 +522,7 @@ def build_mission_agent(
         context=mission_context_config(),
         skill_dirs=mission_skill_dirs(),
         hooks=mission_hooks(),
+        handoffs=build_mission_handoffs() if enable_handoffs else None,
     )
 
 
@@ -652,7 +783,8 @@ def build_chat_task(agent: PraisonAgent, question: str) -> Task:
     """主聊天 Task：识别意图、必要派发、产出面向用户的回答。"""
     return build_task(
         question,
-        "简洁、可执行的回答；若已派发任务，明确说明已启动工作流及后续卡片入口。",
+        "简洁、可执行的回答；若已派发任务，明确说明已启动工作流及后续卡片入口；"
+        "若已转交专家 Agent，原样返回专家交付正文。",
         agent,
         name="mission_chat",
     )

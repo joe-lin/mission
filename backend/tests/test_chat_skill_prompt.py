@@ -462,6 +462,21 @@ def test_mission_instructions_forbid_restating_request():
     assert "我需要" in _MISSION_INSTRUCTIONS
 
 
+def test_mission_instructions_cover_five_questions():
+    """MissionAgent 与工作流技能说明均须回答「动手前 5 个问题」。"""
+    from pathlib import Path
+    from agent.agent_factory import _MISSION_INSTRUCTIONS
+
+    skill = (Path(__file__).resolve().parents[1] / "agent" / "skills" / "workflow" / "SKILL.md").read_text(encoding="utf-8")
+    for text in (_MISSION_INSTRUCTIONS, skill):
+        assert "动手前先回答 5 个问题" in text
+        assert "目标是什么" in text
+        assert "用户给什么输入" in text
+        assert "最终交付什么输出" in text
+        assert "哪些决策可自主做" in text
+        assert "做到什么程度算成功" in text
+
+
 def test_tool_hint_forbids_workflow_mechanism_talk():
     """工具提示不得诱导模型转述工作流调度机制（卡片回推/专家团等）。"""
     from agent.runtime.chat_agent import build_plain_chat_prompt
