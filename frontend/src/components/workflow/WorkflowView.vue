@@ -113,6 +113,27 @@
             </select>
           </label>
           <span>共 {{ runRecords.length }} 条运行记录</span>
+          <div class="wf-instance-tools">
+            <div class="refresh-mode" role="group" aria-label="刷新模式">
+              <button type="button" :class="{ active: refreshMode === 'manual' }" @click="setRefreshMode('manual')">手动</button>
+              <button type="button" :class="{ active: refreshMode === 'auto' }" @click="setRefreshMode('auto')">自动</button>
+            </div>
+            <label v-if="refreshMode === 'auto'" class="refresh-interval">
+              间隔
+              <select :value="refreshInterval" aria-label="自动刷新间隔" @change="setRefreshInterval($event.target.value)">
+                <option v-for="s in intervalOptions" :key="s" :value="s">{{ s }} 秒</option>
+              </select>
+            </label>
+            <button
+              type="button" class="wf-instance-btn" :disabled="!runId || refreshing || starting"
+              :title="runId ? '重新拉取当前运行的状态与历史' : '尚无运行可刷新'"
+              @click="refreshRun()"
+            >{{ refreshing ? '刷新中…' : '刷新' }}</button>
+            <button
+              v-if="runStatus === 'running' || runStatus === 'waiting'" type="button" class="wf-instance-btn is-danger"
+              :disabled="operating" @click="stopRun(runId)"
+            >停止</button>
+          </div>
         </div>
         <div class="wf-run-records">
           <div
@@ -129,16 +150,8 @@
               <span class="wf-record-ver">{{ r.workflow_version ? `v${r.workflow_version}` : '未绑定版本' }}</span>
               <button
                 type="button" class="wf-record-toggle"
-                @click.stop="expandedRun = expandedRun === r.run_id ? '' : r.run_id"
+                @click.stop="toggleRunExpand(r.run_id)"
               >{{ expandedRun === r.run_id ? '收起' : '展开' }}</button>
-              <button
-                v-if="r.status === 'running' || r.status === 'waiting'" type="button" class="wf-record-cancel"
-                :disabled="operating" @click.stop="stopRun(r.run_id)"
-              >停止</button>
-              <button
-                v-if="r.status === 'failed'" type="button" class="wf-record-rerun"
-                :disabled="operating" @click.stop="rerunRun(r.run_id)"
-              >重跑</button>
             </div>
             <div v-if="expandedRun === r.run_id" class="wf-record-body">
               <div class="wf-record-config">
@@ -174,134 +187,66 @@
                   </dl>
                 </details>
                 <template v-for="n in (r.node_states || [])" :key="n.node_id">
-                  <button
-                    type="button" class="wf-node-row"
-                    :title="hasInputs(n) || n.output || n.error ? '点击查看该节点入参 / 出参' : null"
-                    @click="openRunOutput(r, n.node_id)"
-                  >
-                    <span class="wf-dot" :class="`s-${n.status}`" />
-                    <span class="wf-node-label">{{ n.node_id }}</span>
-                    <span v-if="hasInputs(n)" class="wf-output-mark">入参</span>
-                    <span v-if="n.output" class="wf-output-mark">产出</span>
-                    <span class="wf-node-state">{{ n.status }}</span>
-                  </button>
+                  <div class="wf-node-line">
+                    <button
+                      type="button" class="wf-node-row"
+                      :title="hasInputs(n) || n.output || n.error ? '点击查看该节点入参 / 出参' : null"
+                      @click="openRunOutput(r, n.node_id)"
+                    >
+                      <span class="wf-dot" :class="`s-${n.status}`" />
+                      <span class="wf-node-label">{{ n.node_id }}</span>
+                      <span v-if="hasInputs(n)" class="wf-output-mark">入参</span>
+                      <span v-if="n.output" class="wf-output-mark">产出</span>
+                      <span class="wf-node-state">{{ n.status }}</span>
+                    </button>
+                    <template v-if="n.status === 'waiting'">
+                      <button
+                        type="button" class="wf-node-decide is-approve" :disabled="deciding"
+                        title="通过并继续" @click="decideNode({ nodeId: n.node_id, decision: 'approve' })"
+                      >通过</button>
+                      <button
+                        type="button" class="wf-node-decide is-reject" :disabled="deciding"
+                        title="驳回" @click="decideNode({ nodeId: n.node_id, decision: 'reject' })"
+                      >驳回</button>
+                    </template>
+                  </div>
                   <div v-if="n.status === 'failed' && n.error" class="wf-node-error">{{ n.error }}</div>
                 </template>
                 <div v-if="!(r.node_states || []).length" class="wf-empty">无节点记录</div>
+                <p v-if="r.status === 'waiting'" class="wf-wait-hint">在待审批节点上点「通过 / 驳回」完成人工审批，系统会自动推进。</p>
+                <div class="wf-record-actions">
+                  <button
+                    type="button" class="wf-record-action" :disabled="refreshing || starting"
+                    @click="refreshRun(false, r.run_id)"
+                  >刷新</button>
+                  <button
+                    v-if="r.status === 'running' || r.status === 'waiting'" type="button" class="wf-record-action is-danger"
+                    :disabled="operating" @click="stopRun(r.run_id)"
+                  >停止</button>
+                  <button
+                    v-if="r.status === 'failed'" type="button" class="wf-record-action is-primary"
+                    :disabled="operating" @click="rerunRun(r.run_id)"
+                  >重跑</button>
+                </div>
               </div>
             </div>
+            <details v-if="expandedRun === r.run_id && r.run_id === runId" class="wf-record-events" open>
+              <summary>事件流（SSE · 北京时间 · 最新在上）</summary>
+              <div class="wf-events">
+                <div v-for="(e, i) in sortedEvents" :key="i" class="wf-event">
+                  <span class="wf-event-time" :title="e.at || ''">{{ eventTime(e.at) }}</span>
+                  <span class="wf-event-body">
+                    <span>{{ e.event }}<template v-if="e.node_id"> · {{ e.node_id }}</template></span>
+                    <span v-if="eventDetail(e)" class="wf-event-detail">{{ eventDetail(e) }}</span>
+                  </span>
+                </div>
+                <div v-if="!store.workflowEvents.length" class="wf-empty">暂无事件</div>
+              </div>
+            </details>
           </div>
           <div v-if="!runRecords.length" class="wf-empty">暂无运行记录</div>
         </div>
       </div>
-      <aside v-show="page === 'instances'" class="wf-side">
-        <div class="refresh-controls">
-          <div class="refresh-mode" role="group" aria-label="刷新模式">
-            <button type="button" :class="{ active: refreshMode === 'manual' }" @click="setRefreshMode('manual')">手动</button>
-            <button type="button" :class="{ active: refreshMode === 'auto' }" @click="setRefreshMode('auto')">自动</button>
-          </div>
-          <label v-if="refreshMode === 'auto'" class="refresh-interval">
-            间隔
-            <select :value="refreshInterval" aria-label="自动刷新间隔" @change="setRefreshInterval($event.target.value)">
-              <option v-for="s in intervalOptions" :key="s" :value="s">{{ s }} 秒</option>
-            </select>
-          </label>
-        </div>
-        <div class="wf-side-heading">
-          <span class="wf-side-title">运行状态</span>
-          <span class="wf-side-actions">
-            <button
-              type="button" class="wf-refresh" :disabled="!runId || refreshing || starting"
-              :title="runId ? '重新拉取当前运行的状态与历史' : '尚无运行可刷新'"
-              @click="refreshRun()"
-            >{{ refreshing ? '刷新中…' : '刷新' }}</button>
-            <button
-              v-if="runStatus === 'running' || runStatus === 'waiting'" type="button" class="wf-refresh wf-refresh-danger"
-              :disabled="operating" @click="stopRun(runId)"
-            >停止</button>
-          </span>
-        </div>
-        <div v-if="!store.workflowRun" class="wf-empty">尚未运行</div>
-        <template v-else>
-          <div class="wf-run-id">{{ store.workflowRun.run_id }} <span class="wf-status" :class="`s-${runStatus}`">{{ runStatus }}</span></div>
-          <details v-if="paramEntries(store.workflowRun.inputs).length" class="wf-params-details">
-            <summary>运行入参（{{ paramEntries(store.workflowRun.inputs).length }} 项）</summary>
-            <dl class="wf-params-list">
-              <template v-for="[k, v] in paramEntries(store.workflowRun.inputs)" :key="k">
-                <dt>{{ k }}</dt>
-                <dd>{{ v }}</dd>
-              </template>
-            </dl>
-          </details>
-          <div class="wf-nodes">
-            <template v-for="n in store.workflowRun.node_states" :key="n.node_id">
-              <div class="wf-node-line">
-                <button
-                  type="button" class="wf-node-row" :class="{ 'is-open': expandedOutput === n.node_id }"
-                  :title="n.error || (hasInputs(n) || n.output ? '点击查看节点入参 / 出参' : null)"
-                  @click="toggleOutput(n.node_id)"
-                >
-                  <span class="wf-dot" :class="`s-${n.status}`" />
-                  <span class="wf-node-label">{{ n.node_id }}</span>
-                  <span v-if="hasInputs(n)" class="wf-output-mark">入参</span>
-                  <span v-if="n.output" class="wf-output-mark">产出</span>
-                  <span class="wf-node-state">{{ n.status }}</span>
-                </button>
-                <template v-if="n.status === 'waiting'">
-                  <button
-                    type="button" class="wf-node-decide is-approve" :disabled="deciding"
-                    title="通过并继续" @click="decideNode({ nodeId: n.node_id, decision: 'approve' })"
-                  >通过</button>
-                  <button
-                    type="button" class="wf-node-decide is-reject" :disabled="deciding"
-                    title="驳回" @click="decideNode({ nodeId: n.node_id, decision: 'reject' })"
-                  >驳回</button>
-                </template>
-              </div>
-              <div v-if="n.status === 'failed' && n.error" class="wf-node-error">{{ n.error }}</div>
-            </template>
-          </div>
-          <p v-if="runStatus === 'waiting'" class="wf-wait-hint">在待审批节点上点「通过 / 驳回」完成人工审批，系统会自动推进。</p>
-          <template v-else-if="runStatus === 'failed'">
-            <button type="button" class="wf-continue wf-continue-primary" :disabled="operating" @click="rerunRun(runId)">重跑 →</button>
-          </template>
-        </template>
-
-        <div class="wf-side-title wf-events-title">事件流（SSE · 北京时间 · 最新在上）</div>
-        <div class="wf-events">
-          <div v-for="(e, i) in sortedEvents" :key="i" class="wf-event">
-            <span class="wf-event-time" :title="e.at || ''">{{ eventTime(e.at) }}</span>
-            <span class="wf-event-body">
-              <span>{{ e.event }}<template v-if="e.node_id"> · {{ e.node_id }}</template></span>
-              <span v-if="eventDetail(e)" class="wf-event-detail">{{ eventDetail(e) }}</span>
-            </span>
-          </div>
-          <div v-if="!store.workflowEvents.length" class="wf-empty">暂无事件</div>
-        </div>
-
-        <div class="wf-side-title wf-history-title">
-          <span>历史运行</span>
-          <label class="wf-history-size">
-            每页
-            <select v-model.number="historyPageSize" aria-label="历史运行每页记录数">
-              <option v-for="size in HISTORY_PAGE_SIZES" :key="size" :value="size">{{ size }}</option>
-            </select>
-            条
-          </label>
-        </div>
-        <div class="wf-runs">
-          <button v-for="r in pagedHistoryRuns" :key="r.run_id" type="button" class="wf-run-item"
-                  :class="{ active: r.run_id === runId }" @click="selectRun(r.run_id)">
-            {{ r.run_id }} <span :class="`s-${r.status}`">{{ r.status }}</span>
-          </button>
-          <div v-if="!sortedRuns.length" class="wf-empty">暂无记录</div>
-        </div>
-        <div class="wf-history-pager" v-if="historyPageCount > 1">
-          <button type="button" :disabled="safeHistoryPage <= 1" @click="historyPage = safeHistoryPage - 1">上一页</button>
-          <span>{{ safeHistoryPage }} / {{ historyPageCount }}</span>
-          <button type="button" :disabled="safeHistoryPage >= historyPageCount" @click="historyPage = safeHistoryPage + 1">下一页</button>
-        </div>
-      </aside>
     </div>
 
     <div v-if="runParamsOpen" class="wf-confirm-backdrop" @click.self="runParamsOpen = false">
@@ -440,9 +385,6 @@ const wfSearch = ref('')
 const listOpen = ref(true)
 const listPage = ref(1)
 const LIST_PAGE_SIZE = 5
-const HISTORY_PAGE_SIZES = [10, 20, 50, 100]
-const historyPageSize = ref(20)
-const historyPage = ref(1)
 const runMode = ref('dry_run')
 const runParamsOpen = ref(false)
 const runParamNodes = ref([])
@@ -550,19 +492,13 @@ const sortedRuns = computed(() => {
     .sort((a, b) => (b.at - a.at) || (b.index - a.index))
     .map((x) => x.run)
 })
-// 实例列表与右侧「历史运行」一致：运行中 / 待审批也直接可见，不再只显示终态。
+// 运行实例列表：运行中 / 待审批也直接可见，详情、审批与事件流全部内嵌于展开卡片。
 const runRecords = computed(() => sortedRuns.value)
 const sortedEvents = computed(() => (store.workflowEvents || [])
   .map((e, index) => ({ e, index, at: eventAtMs(e) }))
   .sort((a, b) => (b.at - a.at) || (b.index - a.index))
   .map((x) => x.e)
 )
-const historyPageCount = computed(() => Math.max(1, Math.ceil(sortedRuns.value.length / historyPageSize.value)))
-const safeHistoryPage = computed(() => Math.min(Math.max(1, historyPage.value), historyPageCount.value))
-const pagedHistoryRuns = computed(() => {
-  const start = (safeHistoryPage.value - 1) * historyPageSize.value
-  return sortedRuns.value.slice(start, start + historyPageSize.value)
-})
 const latestRunId = computed(() => runRecords.value[0]?.run_id || '')
 const activeOutput = computed(() => {
   const node = (store.workflowRun?.node_states || []).find(
@@ -665,6 +601,8 @@ function formatUpdatedAt(at) {
 
 function resetRunSnapshot() {
   runId.value = ''
+  expandedRun.value = ''
+  expandedOutput.value = ''
   store.workflowRun = null
   store.workflowEvents = []
   closeStream()
@@ -812,31 +750,52 @@ async function copyInputs() {
     store.showToast('复制失败，请手动选择文本')
   }
 }
+function patchRunRecord(id, detail = null) {
+  const src = detail || store.workflowRun
+  if (!src || src.run_id !== id) return
+  const idx = (store.workflowRuns || []).findIndex((x) => x.run_id === id)
+  if (idx >= 0) store.workflowRuns[idx] = { ...store.workflowRuns[idx], ...src }
+}
 function selectRun(id) {
   runId.value = id
+  expandedRun.value = id
   expandedOutput.value = ''
   // 后台自动选中（页面加载/SSE 补拉）：失败不写页面级错误位。
   store.loadWorkflowRun(workflowId.value, id, { silent: true })
   subscribe()
 }
+function toggleRunExpand(id) {
+  if (expandedRun.value === id) {
+    expandedRun.value = ''
+    return
+  }
+  selectRun(id)
+}
 async function openRunOutput(r, nodeId) {
   if (runId.value !== r.run_id) {
     runId.value = r.run_id
+    expandedRun.value = r.run_id
     expandedOutput.value = ''
     await store.loadWorkflowRun(workflowId.value, r.run_id)
     subscribe()
   }
   toggleOutput(nodeId)
 }
-async function refreshRun(silent = false) {
-  if (!runId.value || refreshing.value) return
+async function refreshRun(silent = false, targetId = '') {
+  const id = targetId || runId.value
+  if (!id || refreshing.value) return
   refreshing.value = true
   try {
     // 不依赖 action 的返回值：HMR 下旧 action 实例可能没有 return，
     // 但它仍然会写入 workflowRun，直接校验刷新后的状态更可靠。
     store.workflowError = null
-    await store.loadWorkflowRun(workflowId.value, runId.value)
-    const refreshed = store.workflowRun?.run_id === runId.value && !store.workflowError
+    if (id !== runId.value) {
+      runId.value = id
+      expandedOutput.value = ''
+    }
+    await store.loadWorkflowRun(workflowId.value, id)
+    const refreshed = store.workflowRun?.run_id === id && !store.workflowError
+    if (refreshed) patchRunRecord(id)
     await store.loadWorkflowRuns(workflowId.value, selectedVersion.value)
     // 刷新后重接 SSE：运行中是补上断开的流，终态则由 subscribe() 主动关闭。
     subscribe()
@@ -1029,6 +988,7 @@ async function stopRun(id) {
     await focusRun(id)
     const out = await store.cancelWorkflowRun(workflowId.value, id)
     if (out) {
+      patchRunRecord(id, out)
       store.showToast(`已停止运行：${id}`)
       subscribe()
     } else {
@@ -1045,6 +1005,7 @@ async function rerunRun(id) {
     await focusRun(id)
     const out = await store.continueWorkflowRun(workflowId.value, id)
     if (out) {
+      patchRunRecord(id, out)
       store.showToast(`已重跑：${id}`)
       subscribe()
     } else {
@@ -1090,10 +1051,28 @@ async function decideNode({ nodeId, decision }) {
     }
     store.showToast(`${decision === 'approve' ? '已通过' : '已驳回'}节点「${nodeId}」`)
     await cont()
+    patchRunRecord(runId.value)
     subscribe()
   } finally {
     deciding.value = false
   }
+}
+let syncTimer = null
+// SSE 运行中把选中 run 的最新快照同步回实例列表，避免单栏详情与列表状态分叉。
+async function scheduleRunSync(immediate = false) {
+  const id = runId.value
+  if (!id) return
+  const doSync = async () => {
+    const detail = await store.loadWorkflowRun(workflowId.value, id, { silent: true })
+    if (detail?.run_id === id) patchRunRecord(id, detail)
+  }
+  if (immediate) {
+    if (syncTimer !== null) { clearTimeout(syncTimer); syncTimer = null }
+    await doSync()
+    return
+  }
+  if (syncTimer !== null) return
+  syncTimer = setTimeout(() => { syncTimer = null; doSync() }, 400)
 }
 function subscribe() {
   closeStream()
@@ -1110,14 +1089,15 @@ function subscribe() {
       }
       if (evt.event === 'run_end') {
         closeStream()
-        store.loadWorkflowRun(workflowId.value, runId.value, { silent: true })
-        // 同步刷新运行列表，避免手动刷新模式下终态变化迟迟不出现在左侧实例列表。
-        store.loadWorkflowRuns(workflowId.value, selectedVersion.value)
+        scheduleRunSync(true).then(() => store.loadWorkflowRuns(workflowId.value, selectedVersion.value))
+      } else {
+        scheduleRunSync()
       }
     } catch { /* 忽略非法事件 */ }
   }
 }
 function closeStream() {
+  if (syncTimer !== null) { clearTimeout(syncTimer); syncTimer = null }
   try { source?.close() } catch { /* noop */ }
   source = null
 }
@@ -1127,16 +1107,6 @@ watch(() => store.workflowList, (list) => {
 })
 watch(wfSearch, () => { listPage.value = 1 })
 watch(listPageCount, (n) => { if (listPage.value > n) listPage.value = n })
-watch(workflowId, () => { historyPage.value = 1 })
-watch(selectedVersion, () => { historyPage.value = 1 })
-watch(historyPageSize, () => { historyPage.value = 1 })
-watch(historyPageCount, (n) => { if (historyPage.value > n) historyPage.value = n })
-watch(runId, (id) => {
-  if (!id) return
-  const index = sortedRuns.value.findIndex((r) => r.run_id === id)
-  if (index >= 0) historyPage.value = Math.floor(index / historyPageSize.value) + 1
-})
-
 onMounted(() => {
   load()
   startAutoRefresh()
@@ -1199,9 +1169,13 @@ onUnmounted(() => {
 .wf-list-tools button.is-del:disabled { opacity: .45; cursor: not-allowed; }
 .wf-canvas-wrap, .wf-instance-wrap { flex: 1; min-width: 0; display: flex; }
 .wf-instance-wrap { flex-direction: column; }
-.wf-instance-bar { display: flex; align-items: center; gap: 12px; padding: 10px 12px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-md, 10px); font-size: var(--fs-11); color: var(--muted); }
+.wf-instance-bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 10px 12px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-md, 10px); font-size: var(--fs-11); color: var(--muted); }
 .wf-instance-bar label { display: inline-flex; align-items: center; gap: 6px; }
 .wf-instance-bar select { padding: 4px 8px; border: 1px solid var(--line); border-radius: 5px; background: #fff; color: var(--ink); font-size: var(--fs-11); font-family: var(--sans); }
+.wf-instance-tools { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; flex-wrap: wrap; }
+.wf-instance-btn { flex: 0 0 auto; padding: 3px 8px; border: 1px solid var(--chat-brand, #8DB89E); border-radius: 5px; background: transparent; color: var(--chat-brand-strong, #6F9C82); cursor: pointer; font-size: var(--fs-10); font-family: var(--sans); white-space: nowrap; }
+.wf-instance-btn:disabled { opacity: .5; cursor: not-allowed; }
+.wf-instance-btn.is-danger { border-color: var(--bad, #d9534f); color: var(--bad, #d9534f); }
 .wf-run-records { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
 .wf-run-record { border: 1px solid var(--line); border-radius: 8px; background: var(--surface); overflow: hidden; }
 .wf-run-record.active { border-color: var(--chat-brand, #8DB89E); }
@@ -1211,11 +1185,15 @@ onUnmounted(() => {
 .wf-record-time, .wf-record-ver { font-size: var(--fs-10); }
 .wf-record-head > button:first-of-type { margin-left: auto; }
 .wf-record-toggle, .wf-record-rerun { padding: 2px 7px; border: 1px solid var(--line); border-radius: 4px; background: transparent; color: var(--muted); cursor: pointer; font-size: 9px; font-family: var(--sans); white-space: nowrap; }
-.wf-record-rerun { border-color: var(--chat-brand, #8DB89E); color: var(--chat-brand-strong, #6F9C82); }
-.wf-record-rerun:disabled { opacity: .5; cursor: not-allowed; }
-.wf-record-cancel { padding: 2px 7px; border: 1px solid var(--bad); border-radius: 4px; background: transparent; color: var(--bad); cursor: pointer; font-size: 9px; font-family: var(--sans); white-space: nowrap; }
-.wf-record-cancel:disabled { opacity: .5; cursor: not-allowed; }
 .wf-record-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; padding: 10px; border-top: 1px solid var(--line); }
+.wf-record-actions { display: flex; align-items: center; gap: 6px; margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--line); }
+.wf-record-action { padding: 2px 9px; border: 1px solid var(--line); border-radius: 4px; background: transparent; color: var(--muted); cursor: pointer; font-size: 9px; font-family: var(--sans); white-space: nowrap; }
+.wf-record-action.is-primary { border-color: var(--chat-brand, #8DB89E); color: var(--chat-brand-strong, #6F9C82); }
+.wf-record-action.is-danger { border-color: var(--bad); color: var(--bad); }
+.wf-record-action:disabled { opacity: .5; cursor: not-allowed; }
+.wf-record-events { border-top: 1px solid var(--line); padding: 6px 10px 8px; }
+.wf-record-events summary { cursor: pointer; font-size: var(--fs-10); font-weight: 700; color: var(--chat-brand-strong, #6F9C82); }
+.wf-record-events .wf-events { margin-top: 6px; }
 .wf-record-subtitle { margin-bottom: 6px; font-size: var(--fs-11); font-weight: 700; color: var(--ink); }
 .wf-record-line { font-size: var(--fs-10); color: var(--muted); line-height: 1.6; }
 .wf-record-fallback { color: #D97706; }
@@ -1230,30 +1208,18 @@ onUnmounted(() => {
 .wf-log-title { margin: 0 0 8px; font-size: var(--fs-11); font-weight: 700; color: var(--chat-brand-strong, #6F9C82); border-bottom: 1px solid var(--line); padding-bottom: 4px; }
 .wf-log-error { margin: 0; padding: 8px 10px; border: 1px solid var(--bad); border-radius: 6px; color: var(--bad); font-size: var(--fs-10); line-height: 1.5; white-space: pre-wrap; word-break: break-word; font-family: ui-monospace, monospace; }
 .wf-output-actions { display: inline-flex; gap: 6px; }
-.wf-side { width: 240px; flex: 0 0 240px; align-self: stretch; display: flex; flex-direction: column; min-height: 0; padding: 12px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-md, 10px); overflow: hidden; }
-.wf-side-title { font-size: var(--fs-11); font-weight: 700; color: var(--ink); margin: 4px 0 8px; }
-.wf-side-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.wf-side-heading .wf-side-title { margin-bottom: 8px; }
-.wf-side-actions { display: inline-flex; gap: 5px; }
-.wf-refresh { flex: 0 0 auto; padding: 3px 8px; border: 1px solid var(--chat-brand, #8DB89E); border-radius: 5px; background: transparent; color: var(--chat-brand-strong, #6F9C82); cursor: pointer; font-size: var(--fs-10); font-family: var(--sans); white-space: nowrap; }
-.wf-refresh:disabled { opacity: .5; cursor: not-allowed; }
-.wf-refresh-danger { border-color: var(--bad, #d9534f); color: var(--bad, #d9534f); }
-.refresh-controls { display: flex; align-items: center; gap: var(--s2); margin-bottom: 8px; flex-wrap: wrap; }
 .refresh-mode { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
 .refresh-mode button { border: 0; background: transparent; color: var(--muted); padding: 3px 8px; font-size: var(--fs-10); cursor: pointer; }
 .refresh-mode button.active { background: var(--accent-soft); color: var(--accent-strong); font-weight: var(--fw-600); }
 .refresh-interval { display: inline-flex; align-items: center; gap: 3px; color: var(--muted); font-size: var(--fs-10); }
 .refresh-interval select { border: 1px solid var(--line); border-radius: 6px; background: var(--paper, #fff); color: var(--ink); padding: 2px 4px; font-size: var(--fs-10); }
-.wf-events-title { margin-top: 16px; }
 .wf-empty { font-size: var(--fs-10); color: var(--muted); padding: 6px 0; }
-.wf-run-id { font-size: var(--fs-10); color: var(--muted); display: flex; align-items: center; gap: 6px; }
 .wf-status, .wf-node-state { font-size: var(--fs-10); }
 .s-succeeded { color: var(--chat-brand-strong, #6F9C82); }
 .s-running { color: #D97706; }
 .s-waiting { color: #6366F1; }
 .s-failed, .s-rejected { color: var(--bad); }
 .s-pending { color: var(--muted); }
-.wf-nodes { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
 .wf-node-line { display: flex; align-items: center; gap: 4px; }
 .wf-node-row { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; font-size: var(--fs-10); border: 1px solid transparent; background: transparent; border-radius: 4px; padding: 2px 4px; cursor: pointer; color: var(--muted); font-family: var(--sans); text-align: left; }
 .wf-node-row:hover, .wf-node-row.is-open { border-color: var(--line); background: var(--surface); }
@@ -1306,30 +1272,11 @@ onUnmounted(() => {
 .wf-node-state { color: var(--muted); }
 .wf-node-error { margin: -2px 0 4px 13px; color: var(--bad); font-size: var(--fs-10); line-height: 1.45; word-break: break-word; }
 .wf-wait-hint { margin: 10px 0 0; font-size: var(--fs-10); line-height: 1.5; color: #6366F1; }
-.wf-continue { width: 100%; margin-top: 10px; padding: 6px; border: 1px solid var(--chat-brand, #8DB89E); background: transparent; color: var(--chat-brand-strong, #6F9C82); border-radius: 5px; cursor: pointer; font-size: var(--fs-11); }
-.wf-continue:disabled { opacity: .5; cursor: not-allowed; }
-.wf-continue-primary { margin-top: 6px; background: var(--chat-brand-strong, #6F9C82); color: #fff; font-weight: 700; }
-.wf-continue-primary:hover { background: var(--chat-brand, #8DB89E); }
 .wf-events { display: flex; flex-direction: column; gap: 3px; max-height: 160px; overflow: auto; }
 .wf-event { display: flex; gap: 6px; font-size: var(--fs-10); color: var(--muted); }
 .wf-event-time { color: var(--ink); opacity: .6; }
 .wf-event-body { min-width: 0; flex: 1; }
 .wf-event-detail { display: block; margin-top: 2px; color: var(--bad); line-height: 1.45; white-space: pre-wrap; word-break: break-word; }
-.wf-history-title { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
-.wf-history-size { display: inline-flex; align-items: center; gap: 4px; font-size: var(--fs-10); font-weight: 400; color: var(--muted); }
-.wf-history-size select { padding: 1px 4px; border: 1px solid var(--line); border-radius: 4px; background: #fff; color: var(--ink); font-size: var(--fs-10); font-family: var(--sans); }
-.wf-runs { flex: 1; min-height: 120px; display: flex; flex-direction: column; gap: 3px; overflow: auto; }
-.wf-history-pager { display: flex; align-items: center; justify-content: center; gap: 8px; padding-top: 6px; font-size: var(--fs-10); color: var(--muted); }
-.wf-history-pager button { padding: 2px 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--surface); color: var(--ink); cursor: pointer; font-size: var(--fs-10); font-family: var(--sans); }
-.wf-history-pager button:disabled { opacity: .5; cursor: not-allowed; }
-.wf-run-item { display: flex; align-items: center; justify-content: space-between; gap: 6px; border: 1px solid transparent; background: transparent; border-radius: 4px; padding: 4px 6px; cursor: pointer; font-size: var(--fs-10); color: var(--muted); font-family: var(--sans); }
-.wf-run-item.active { border-color: var(--chat-brand, #8DB89E); color: var(--ink); }
-.wf-run-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.wf-run-action { flex: 0 0 auto; padding: 1px 6px; border: 1px solid var(--line); border-radius: 4px; background: var(--surface); color: var(--ink); cursor: pointer; font-size: 9px; font-family: var(--sans); }
-.wf-run-action:hover { border-color: var(--chat-brand, #8DB89E); color: var(--chat-brand-strong, #6F9C82); }
-.wf-run-action:disabled { opacity: .5; cursor: not-allowed; }
-.wf-run-item.is-latest { color: var(--ink); }
-.wf-run-latest { font-size: 9px; color: var(--chat-brand-strong, #6F9C82); border: 1px solid currentColor; border-radius: 3px; padding: 0 3px; }
 @media (max-width: 1100px) { .wf-record-body { grid-template-columns: 1fr; } }
-@media (max-width: 900px) { .wf-body { flex-direction: column; } .wf-manage-wrap { flex-direction: column; } .wf-workflow-list { width: 100%; flex: none; max-height: 220px; } .wf-workflow-list.collapsed { width: 28px; flex: 0 0 28px; max-height: none; } .wf-side { width: 100%; flex: none; } }
+@media (max-width: 900px) { .wf-body { flex-direction: column; } .wf-manage-wrap { flex-direction: column; } .wf-workflow-list { width: 100%; flex: none; max-height: 220px; } .wf-workflow-list.collapsed { width: 28px; flex: 0 0 28px; max-height: none; } }
 </style>

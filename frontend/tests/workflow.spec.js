@@ -459,16 +459,16 @@ describe('工作流实例节点审批', () => {
     vi.stubGlobal('EventSource', class { close() {} })
     store.workflow = { definition: { version: 1, name: 'demo', nodes: [], edges: [] } }
     store.workflowList = [{ workflow_id: 'default-five-step', name: '默认' }]
-    store.workflowRuns = [{ run_id: 'run-1', status: 'waiting', events: [] }]
-    store.workflowRun = {
-      run_id: 'run-1', status: 'waiting', mode: 'dry_run',
-      node_states: [
-        { node_id: 'gate-1', status: 'waiting' },
-        { node_id: 's1', status: 'succeeded' },
-      ],
-    }
+    const nodeStates = [
+      { node_id: 'gate-1', status: 'waiting' },
+      { node_id: 's1', status: 'succeeded' },
+    ]
+    store.workflowRuns = [{ run_id: 'run-1', status: 'waiting', events: [], node_states: nodeStates }]
+    store.workflowRun = { run_id: 'run-1', status: 'waiting', mode: 'dry_run', node_states: nodeStates }
 
     const w = mount(WorkflowView)
+    await flushPromises()
+    await w.findAll('.wf-tab')[1].trigger('click')
     await flushPromises()
 
     expect(w.findAll('.wf-node-line')).toHaveLength(2)
@@ -503,7 +503,7 @@ describe('工作流实例节点审批', () => {
 
     const w = mount(WorkflowView)
     await flushPromises()
-    await w.find('.wf-refresh').trigger('click')
+    await w.find('.wf-instance-btn').trigger('click')
     await flushPromises()
 
     expect(toast).toHaveBeenCalledWith('工作流状态已刷新', 'info')
@@ -672,10 +672,10 @@ describe('工作流实例节点审批', () => {
   })
 })
 
-describe('工作流实例历史列表', () => {
+describe('工作流实例单栏合并列表', () => {
   beforeEach(() => setActivePinia(createPinia()))
 
-  it('历史运行按事件时间倒序展示，并支持按记录数分页', async () => {
+  it('运行记录按启动时间倒序展示，展开后内嵌事件流与刷新控制', async () => {
     const store = useMissionStore()
     vi.spyOn(store, 'loadWorkflows').mockResolvedValue()
     vi.spyOn(store, 'loadWorkflow').mockResolvedValue()
@@ -701,20 +701,49 @@ describe('工作流实例历史列表', () => {
     await w.findAll('.wf-tab')[1].trigger('click')
     await flushPromises()
 
-    expect(w.findAll('.wf-run-item')).toHaveLength(20)
-    expect(w.findAll('.wf-run-item')[0].text()).toContain('run-24')
-    expect(w.findAll('.wf-run-item')[1].text()).toContain('run-23')
+    expect(w.find('.wf-side').exists()).toBe(false)
+    expect(w.findAll('.wf-run-record')).toHaveLength(25)
+    expect(w.findAll('.wf-run-record')[0].text()).toContain('run-24')
+    expect(w.findAll('.wf-run-record')[1].text()).toContain('run-23')
+    expect(w.find('.wf-instance-bar').text()).toContain('手动')
+    expect(w.find('.wf-instance-bar').text()).toContain('自动')
+
+    // 进入实例页时默认展开最新一条运行记录
+    expect(w.find('.wf-record-events').text()).toContain('node_succeeded')
     expect(w.findAll('.wf-event')[0].text()).toContain('node_succeeded')
+    w.unmount()
+  })
 
-    await w.findAll('.wf-history-pager button')[1].trigger('click')
-    await flushPromises()
-    expect(w.findAll('.wf-run-item')).toHaveLength(5)
-    expect(w.findAll('.wf-run-item')[0].text()).toContain('run-4')
+  it('待审批节点的通过/驳回收敛到展开卡片内', async () => {
+    const store = useMissionStore()
+    vi.spyOn(store, 'loadWorkflows').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflow').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflowVersions').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflowRuns').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflowRun').mockResolvedValue()
+    vi.spyOn(store, 'loadCatalogs').mockResolvedValue()
+    vi.spyOn(store, 'showToast').mockImplementation(() => {})
+    vi.stubGlobal('EventSource', class { close() {} })
+    const run = {
+      run_id: 'run-wait', status: 'waiting',
+      events: [{ event: 'gate_waiting', at: '2026-12-24 17:25:00' }],
+      node_states: [{ node_id: 'confirm', status: 'waiting' }],
+    }
+    store.workflow = { definition: { version: 1, name: 'demo', nodes: [], edges: [] } }
+    store.workflowList = [{ workflow_id: 'stock-investment', name: '股票投资' }]
+    store.workflowRuns = [run]
+    store.workflowRun = run
 
-    await w.find('.wf-history-size select').setValue('10')
+    const w = mount(WorkflowView)
     await flushPromises()
-    expect(w.findAll('.wf-run-item')).toHaveLength(10)
-    expect(w.findAll('.wf-run-item')[0].text()).toContain('run-24')
+    await w.findAll('.wf-tab')[1].trigger('click')
+    await flushPromises()
+    const decided = w.findAll('.wf-record-output .wf-node-decide')
+    expect(decided).toHaveLength(2)
+    expect(decided[0].text()).toContain('通过')
+    expect(decided[1].text()).toContain('驳回')
+    expect(w.find('.wf-record-actions').text()).toContain('停止')
+    expect(w.find('.wf-wait-hint').exists()).toBe(true)
     w.unmount()
   })
 })
@@ -753,9 +782,6 @@ describe('工作流实例入参与出参', () => {
     await flushPromises()
     await w.findAll('.wf-tab')[1].trigger('click')
     await flushPromises()
-    await w.find('.wf-record-toggle').trigger('click')
-    await flushPromises()
-
     expect(w.find('.wf-params-details').text()).toContain('运行入参（2 项）')
     expect(w.find('.wf-params-list').text()).toContain('SNDK')
 
