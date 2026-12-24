@@ -446,9 +446,14 @@ def test_market_script_rejects_invalid_symbol_fast():
 
 
 def test_market_script_normalizes_mixed_symbol_string():
-    """A2：脚本入口把混合串归一化为规范代码列表，而非原样透传。"""
+    """A2：脚本入口把混合串归一化为规范代码列表，而非原样透传。
+
+    CI 装有 akshare 时会逐标的输出行情/降级结果，本地无 akshare 时输出未安装提示；
+    断言只校验规范化后的代码与噪声剔除，不依赖数据源是否可用。
+    """
     out = _run_script("stock_market.py", {"symbol": "闪迪 SNDK, NVDA"})
-    assert "【行情 SNDK, NVDA】" in out
+    assert "闪迪" not in out
+    assert "SNDK" in out and "NVDA" in out
     assert "无法识别" not in out
 
 
