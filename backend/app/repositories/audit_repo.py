@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import json
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.audit_log import AuditLog
@@ -74,7 +74,13 @@ async def list_group_chat_history(
         .where(AuditLog.target_id == group_id)
     )
     if group_id == "ungrouped" and actor_ref:
-        stmt = stmt.where(AuditLog.actor_ref == actor_ref)
+        # 与 chat_repo._scoped_stmt 口径一致：本人记录 + 历史全局记录（actor_ref 为空）。
+        # Worker/系统回推的卡片若未带 actor_ref，也应可见，避免出现「卡片丢失」。
+        stmt = stmt.where(or_(
+            AuditLog.actor_ref == actor_ref,
+            AuditLog.actor_ref == "",
+            AuditLog.actor_ref.is_(None),
+        ))
     stmt = stmt.order_by(AuditLog.id.desc()).limit(limit)
     rows = (await session.execute(stmt)).scalars().all()
     return list(reversed(rows))

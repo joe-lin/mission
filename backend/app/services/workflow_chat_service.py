@@ -314,6 +314,10 @@ async def advance(
     workflow_id = str(payload.get("workflow_id") or "")
     group_id = str(payload.get("group_id") or "")
     chat_session_id = str(payload.get("chat_session_id") or "")
+    # 后台 Worker 调用 dispatch 时不会带登录态 actor_ref；沿用 outbox 任务入队时
+    # 保存的发起者，保证运行状态投影与聊天卡片归属同一用户，避免长连接推进后
+    # 在按 actor_ref 隔离的列表/历史中出现「聊天有卡片、实例页看不到」的分叉。
+    effective_actor = str(actor_ref or task.get("actor_ref") or "")
     if not run_id or not workflow_id:
         return {"skipped": "missing run_id/workflow_id"}
     found = await get_run_state_with_id(session, run_id)
@@ -328,23 +332,23 @@ async def advance(
             if state.status in TERMINAL_STATUSES:
                 posted = await post_final_result(
                     session, state, group_id=group_id, chat_session_id=chat_session_id,
-                    actor_ref=actor_ref, request_id=request_id,
+                    actor_ref=effective_actor, request_id=request_id,
                 )
                 card_posted = posted or await _post_status_if_needed(
                     session, state, group_id=group_id, chat_session_id=chat_session_id,
-                    actor_ref=actor_ref, request_id=request_id,
+                    actor_ref=effective_actor, request_id=request_id,
                 )
             else:
                 await post_card(session, state, group_id=group_id,
                                 chat_session_id=chat_session_id,
-                                actor_ref=actor_ref, request_id=request_id)
+                                actor_ref=effective_actor, request_id=request_id)
                 card_posted = True
         return {"status": state.status, "advanced": False, "card_posted": bool(chat_source)}
     definition = await _resolve_definition(session, workflow_id, prefer_builtin=True)
     try:
         state = await engine.run(
             session, definition, state, workflow_id=workflow_id,
-            inputs=run_inputs or {}, actor_ref=actor_ref, request_id=request_id,
+            inputs=run_inputs or {}, actor_ref=effective_actor, request_id=request_id,
             expected_state_id=base_state_id,
         )
     except StaleWorkflowStateError:
@@ -355,16 +359,16 @@ async def advance(
         if state.status in TERMINAL_STATUSES:
             posted = await post_final_result(
                 session, state, group_id=group_id, chat_session_id=chat_session_id,
-                actor_ref=actor_ref, request_id=request_id, title=definition.name,
+                actor_ref=effective_actor, request_id=request_id, title=definition.name,
             )
             if not posted:
                 await _post_status_if_needed(
                     session, state, group_id=group_id, chat_session_id=chat_session_id,
-                    actor_ref=actor_ref, request_id=request_id,
+                    actor_ref=effective_actor, request_id=request_id,
                 )
         else:
             await post_card(
                 session, state, group_id=group_id, chat_session_id=chat_session_id,
-                actor_ref=actor_ref, request_id=request_id, title=definition.name,
+                actor_ref=effective_actor, request_id=request_id, title=definition.name,
             )
     return {"status": state.status, "advanced": True, "card_posted": bool(chat_source)}

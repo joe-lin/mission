@@ -337,6 +337,64 @@ async def test_advance_skips_card_when_state_is_stale(db_session, monkeypatch):
     assert not [r for r in rows if audit_repo.chat_message_payload(r).get("workflow_card")]
 
 
+@pytest.mark.asyncio
+async def test_advance_preserves_launch_actor_ref(db_session, monkeypatch):
+    """Worker 推进聊天工作流时沿用任务入队时的 actor_ref，运行状态与卡片归属一致。"""
+    from agent.runtime.workflow_engine import engine
+    from app.workflows import DEFAULT_ID
+
+    run_id = "run-actor-preserve"
+    state = WorkflowRunState(
+        run_id=run_id, workflow_id=DEFAULT_ID, status="running", session_id="g-actor",
+        inputs={workflow_chat_service.CHAT_SOURCE_KEY: workflow_chat_service.CHAT_SOURCE_VALUE},
+    )
+    await chat_repo.insert_workflow_run(
+        db_session, run_id, DEFAULT_ID, state.model_dump(),
+        actor_ref="user:alice", session_id="g-actor",
+    )
+    await db_session.commit()
+
+    captured = {}
+
+    async def fake_run(*args, **kwargs):
+        captured["actor_ref"] = kwargs.get("actor_ref")
+        return state
+
+    monkeypatch.setattr(engine, "run", fake_run)
+    out = await workflow_chat_service.advance(db_session, {
+        "actor_ref": "user:alice",
+        "payload": {
+            "run_id": run_id, "workflow_id": DEFAULT_ID, "group_id": "g-actor",
+            "input": {workflow_chat_service.CHAT_SOURCE_KEY: workflow_chat_service.CHAT_SOURCE_VALUE},
+        },
+    })
+    assert out["advanced"] is True
+    assert captured["actor_ref"] == "user:alice"
+    rows = await audit_repo.list_group_chat_history(db_session, "g-actor", actor_ref="user:alice")
+    cards = [r for r in rows if audit_repo.chat_message_payload(r).get("workflow_card")]
+    assert cards and cards[-1].actor_ref == "user:alice"
+
+
+@pytest.mark.asyncio
+async def test_ungrouped_history_includes_global_rows(db_session):
+    """主聊天历史与运行列表采用一致的作用域：本人 + 历史全局行。"""
+    import json
+    from app.repositories import audit_repo
+
+    for actor, text in (("user:alice", "本人消息"), ("", "全局旧消息"), ("user:bob", "他人消息")):
+        await audit_repo.insert_audit(db_session, {
+            "action": "group_chat_turn", "target_type": "group_chat",
+            "target_id": "ungrouped", "occurred_at": "2026-12-24 18:00:00",
+            "before_json": json.dumps({}, ensure_ascii=False),
+            "after_json": json.dumps({"role": "user", "text": text}, ensure_ascii=False),
+            "actor_ref": actor,
+        })
+    await db_session.commit()
+    rows = await audit_repo.list_group_chat_history(db_session, "ungrouped", actor_ref="user:alice")
+    texts = [audit_repo.chat_message_payload(r).get("text") for r in rows]
+    assert texts == ["本人消息", "全局旧消息"]
+
+
 def test_symbol_fallback_from_agent_reply():
     from app.services.agent_chat_service import _extract_symbol_fallback
     assert _extract_symbol_fallback("我把洋河股份 002304 交给分析流程") == "002304"

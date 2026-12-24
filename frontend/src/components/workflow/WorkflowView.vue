@@ -394,7 +394,7 @@ const runParamsOpen = ref(false)
 const runParamNodes = ref([])
 const runParams = ref({})
 const fileInput = ref(null)
-const selectedVersion = ref(null)  // null = 最新版本
+const selectedVersion = ref('')  // '' = 全部版本
 const runId = ref('')
 const definition = ref({ version: 1, name: '', nodes: [], edges: [] })
 const expandedOutput = ref('')
@@ -624,7 +624,7 @@ async function refreshList() {
 async function selectWorkflow(id) {
   if (!id || id === workflowId.value) return
   workflowId.value = id
-  selectedVersion.value = null
+  selectedVersion.value = ''
   wfSearch.value = ''
   resetRunSnapshot()
   await load()
@@ -678,7 +678,7 @@ async function removeWorkflow(id) {
     }
     if (id === workflowId.value) {
       workflowId.value = DEFAULT
-      selectedVersion.value = null
+      selectedVersion.value = ''
       page.value = 'manage'
       resetRunSnapshot()
       await load()
@@ -695,6 +695,7 @@ async function load(version = null) {
   const link = store.workflowDeepLink
   if (link?.workflow_id && link?.run_id) {
     workflowId.value = link.workflow_id
+    selectedVersion.value = ''  // 深链不受当前版本筛选影响
     store.workflowDeepLink = null
     page.value = 'instances'
   }
@@ -717,7 +718,7 @@ async function load(version = null) {
   ])
   if (seq !== loadSeq) return
   if (link?.run_id) {
-    selectRun(link.run_id)   // 定位到聊天卡片指定的 run
+    await selectDeepLinkRun(link.workflow_id || wfId, link.run_id)
   } else if (runRecords.value.length) {
     // 只从过滤后的实例中自动展开，避免残留的旧工作流 run 被误选中
     selectRun(runRecords.value[0].run_id)
@@ -726,7 +727,7 @@ async function load(version = null) {
   }
 }
 async function changeWorkflow() {
-  selectedVersion.value = null
+  selectedVersion.value = ''
   resetRunSnapshot()
   await load()
 }
@@ -768,14 +769,61 @@ function patchRunRecord(id, detail = null) {
   const idx = (store.workflowRuns || []).findIndex((x) => x.run_id === id)
   if (idx >= 0) store.workflowRuns[idx] = { ...store.workflowRuns[idx], ...src }
 }
-function selectRun(id) {
+function upsertRunRecord(detail) {
+  if (!detail?.run_id) return
+  const list = store.workflowRuns || []
+  const idx = list.findIndex((r) => r.run_id === detail.run_id)
+  if (idx >= 0) list[idx] = { ...list[idx], ...detail }
+  else list.unshift(detail)
+}
+function selectRun(id, detail = null) {
   if (!id || !runRecords.value.some((r) => r.run_id === id)) return
   runId.value = id
   expandedRun.value = id
   expandedOutput.value = ''
-  // 后台自动选中（页面加载/SSE 补拉）：失败不写页面级错误位。
-  store.loadWorkflowRun(workflowId.value, id, { silent: true })
+  if (detail?.run_id === id) {
+    store.workflowRun = detail
+    store.workflowEvents = detail.events || []
+  } else {
+    // 后台自动选中（页面加载/SSE 补拉）：失败不写页面级错误位。
+    store.loadWorkflowRun(workflowId.value, id, { silent: true })
+  }
   subscribe()
+}
+// 聊天卡片深链：目标 run 必须在列表里被准确定位，不能被防御性过滤静默跳过。
+// 列表未命中时按 run_id 直接读详情；有则补入列表并展开，无则明确报错，
+// 绝不静默展示另一条运行实例。
+async function selectDeepLinkRun(wfId, targetRunId) {
+  if (!targetRunId) return
+  if (runRecords.value.some((r) => r.run_id === targetRunId)) {
+    selectRun(targetRunId)
+    return
+  }
+  const detail = await store.loadWorkflowRun(wfId, targetRunId)
+  if (detail?.run_id === targetRunId) {
+    let targetWf = wfId
+    if (detail.workflow_id && detail.workflow_id !== wfId) {
+      targetWf = detail.workflow_id
+      workflowId.value = targetWf
+      selectedVersion.value = ''
+      await Promise.all([
+        store.loadWorkflowVersions(targetWf),
+        store.loadWorkflowRuns(targetWf, ''),
+      ])
+    }
+    upsertRunRecord(detail)
+    selectRun(targetRunId, detail)
+    return
+  }
+  expandedRun.value = ''
+  expandedOutput.value = ''
+  runId.value = ''
+  store.workflowRun = null
+  store.workflowEvents = []
+  closeStream()
+  if (!store.workflowError) {
+    store.workflowError = `未找到工作流实例 ${targetRunId}（可能已删除或无权访问）`
+  }
 }
 // 参考事件箱：整行点击切换展开/收起，详情内也提供「收起」按钮。
 function toggleRunExpand(id) {
@@ -842,7 +890,7 @@ async function save(def) {
     // 让用户能从「按钮变灰」看出保存已完成。
     const bumped = out.version !== def.version
     definition.value = JSON.parse(JSON.stringify(out.definition || def))
-    selectedVersion.value = null
+    selectedVersion.value = ''
     store.loadWorkflowVersions(workflowId.value)
     store.showToast(
       bumped
@@ -865,7 +913,7 @@ async function createNew() {
   await store.saveWorkflow(id, name.trim(), fresh)
   await store.loadWorkflows()
   workflowId.value = id
-  selectedVersion.value = null
+  selectedVersion.value = ''
   page.value = 'manage'
   definition.value = fresh
   resetRunSnapshot()

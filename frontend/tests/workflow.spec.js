@@ -925,3 +925,85 @@ describe('工作流实例列表包含运行中记录', () => {
     w.unmount()
   })
 })
+
+describe('聊天卡片跳转工作流实例', () => {
+  beforeEach(() => setActivePinia(createPinia()))
+
+  it('目标 run 不在列表中时按 run_id 直读详情并展开，不误展示其它实例', async () => {
+    const store = useMissionStore()
+    const staleRun = {
+      run_id: 'run-stale', workflow_id: 'stock-investment', status: 'running',
+      events: [{ event: 'run_started', at: '2026-12-22 23:12:49' }],
+    }
+    const targetRun = {
+      run_id: 'run-from-chat', workflow_id: 'stock-investment', status: 'succeeded',
+      events: [{ event: 'run_started', at: '2026-12-24 18:59:03' }],
+    }
+    vi.spyOn(store, 'loadWorkflows').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflow').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflowVersions').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflowRuns').mockImplementation(async () => {
+      store.workflowRuns = [staleRun]
+    })
+    const loadRun = vi.spyOn(store, 'loadWorkflowRun').mockImplementation(async (wfId, runId) => {
+      if (runId === targetRun.run_id) {
+        store.workflowRun = targetRun
+        store.workflowEvents = targetRun.events
+        return targetRun
+      }
+      return null
+    })
+    vi.spyOn(store, 'loadCatalogs').mockResolvedValue()
+    vi.spyOn(store, 'showToast').mockImplementation(() => {})
+    vi.stubGlobal('EventSource', class { close() {} })
+    store.workflow = { definition: { version: 1, name: 'demo', nodes: [], edges: [] } }
+    store.workflowList = [{ workflow_id: 'stock-investment', name: '股票投资' }]
+    store.workflowRuns = [staleRun]
+    store.workflowDeepLink = { workflow_id: 'stock-investment', run_id: targetRun.run_id }
+
+    const w = mount(WorkflowView)
+    await flushPromises()
+
+    expect(loadRun).toHaveBeenCalledWith('stock-investment', targetRun.run_id)
+    expect(w.find('.wf-instance-bar').text()).toContain('共 2 条运行记录')
+    expect(w.findAll('.wf-record-id').map((el) => el.text())).toEqual([
+      targetRun.run_id, staleRun.run_id,
+    ])
+    expect(w.find('.wf-record-detail').exists()).toBe(true)
+    expect(w.find('.wf-run-record.is-expanded .wf-record-id').text()).toBe(targetRun.run_id)
+    expect(store.workflowError).toBe(null)
+    w.unmount()
+  })
+
+  it('目标 run 不存在时明确报错且不展开其它实例', async () => {
+    const store = useMissionStore()
+    const staleRun = {
+      run_id: 'run-stale', workflow_id: 'stock-investment', status: 'running',
+      events: [{ event: 'run_started', at: '2026-12-22 23:12:49' }],
+    }
+    vi.spyOn(store, 'loadWorkflows').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflow').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflowVersions').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflowRuns').mockImplementation(async () => {
+      store.workflowRuns = [staleRun]
+    })
+    vi.spyOn(store, 'loadWorkflowRun').mockImplementation(async () => {
+      store.workflowError = '资源不存在'
+      return null
+    })
+    vi.spyOn(store, 'loadCatalogs').mockResolvedValue()
+    vi.stubGlobal('EventSource', class { close() {} })
+    store.workflow = { definition: { version: 1, name: 'demo', nodes: [], edges: [] } }
+    store.workflowList = [{ workflow_id: 'stock-investment', name: '股票投资' }]
+    store.workflowRuns = [staleRun]
+    store.workflowDeepLink = { workflow_id: 'stock-investment', run_id: 'run-missing' }
+
+    const w = mount(WorkflowView)
+    await flushPromises()
+
+    expect(store.workflowError).toContain('资源不存在')
+    expect(w.find('.wf-record-detail').exists()).toBe(false)
+    expect(w.find('.wf-error').text()).toContain('资源不存在')
+    w.unmount()
+  })
+})
