@@ -112,11 +112,11 @@
               <option v-for="v in store.workflowVersions" :key="v.version" :value="v.version">v{{ v.version }} · {{ v.name }}</option>
             </select>
           </label>
-          <span>共 {{ finishedRuns.length }} 条已完成记录</span>
+          <span>共 {{ runRecords.length }} 条运行记录</span>
         </div>
         <div class="wf-run-records">
           <div
-            v-for="r in finishedRuns" :key="r.run_id" class="wf-run-record"
+            v-for="r in runRecords" :key="r.run_id" class="wf-run-record"
             :class="{ active: r.run_id === runId }"
           >
             <div
@@ -191,7 +191,7 @@
               </div>
             </div>
           </div>
-          <div v-if="!finishedRuns.length" class="wf-empty">暂无已完成的运行记录</div>
+          <div v-if="!runRecords.length" class="wf-empty">暂无运行记录</div>
         </div>
       </div>
       <aside v-show="page === 'instances'" class="wf-side">
@@ -550,9 +550,8 @@ const sortedRuns = computed(() => {
     .sort((a, b) => (b.at - a.at) || (b.index - a.index))
     .map((x) => x.run)
 })
-const finishedRuns = computed(() => (
-  sortedRuns.value.filter((r) => ['succeeded', 'failed', 'cancelled', 'rejected'].includes(r.status))
-))
+// 实例列表与右侧「历史运行」一致：运行中 / 待审批也直接可见，不再只显示终态。
+const runRecords = computed(() => sortedRuns.value)
 const sortedEvents = computed(() => (store.workflowEvents || [])
   .map((e, index) => ({ e, index, at: eventAtMs(e) }))
   .sort((a, b) => (b.at - a.at) || (b.index - a.index))
@@ -564,7 +563,7 @@ const pagedHistoryRuns = computed(() => {
   const start = (safeHistoryPage.value - 1) * historyPageSize.value
   return sortedRuns.value.slice(start, start + historyPageSize.value)
 })
-const latestRunId = computed(() => finishedRuns.value[0]?.run_id || '')
+const latestRunId = computed(() => runRecords.value[0]?.run_id || '')
 const activeOutput = computed(() => {
   const node = (store.workflowRun?.node_states || []).find(
     (n) => n.node_id === expandedOutput.value
@@ -1112,6 +1111,8 @@ function subscribe() {
       if (evt.event === 'run_end') {
         closeStream()
         store.loadWorkflowRun(workflowId.value, runId.value, { silent: true })
+        // 同步刷新运行列表，避免手动刷新模式下终态变化迟迟不出现在左侧实例列表。
+        store.loadWorkflowRuns(workflowId.value, selectedVersion.value)
       }
     } catch { /* 忽略非法事件 */ }
   }

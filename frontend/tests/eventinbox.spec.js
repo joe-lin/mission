@@ -252,3 +252,39 @@ describe('事件收件箱（event-driven）', () => {
     }
   })
 })
+
+describe('事件收件箱响应异常兜底', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.spyOn(MissionRepository, 'getUsage').mockResolvedValue({ items: [], total: 0 })
+    vi.spyOn(MissionRepository, 'listCases').mockResolvedValue({
+      items: [], counts: { all: 0, goodcase: 0, badcase: 0 },
+    })
+  })
+
+  it('事件列表响应缺少 items 时显示可读错误而非 TypeError', async () => {
+    vi.spyOn(MissionRepository, 'listEvents').mockResolvedValue(undefined)
+    const store = useMissionStore()
+    await store.fetchEvents()
+    expect(store.eventsError).toContain('响应格式异常')
+    expect(store.eventsError).not.toContain('undefined')
+  })
+
+  it('审批记录加载失败时展示错误且不抛未捕获异常', async () => {
+    const store = useMissionStore()
+    store.events = [item('evt-9', 'done')]
+    vi.spyOn(store, 'fetchEvents').mockResolvedValue()
+    vi.spyOn(store, 'fetchTimeline').mockResolvedValue()
+    vi.spyOn(MissionRepository, 'listApprovals').mockRejectedValue(new Error('审批服务暂不可用'))
+
+    const w = mount(EventInboxView)
+    await w.find('.inbox-row').trigger('click')
+    const tabs = w.findAll('.detail-tabs button')
+    await tabs.find((b) => b.text() === '审批记录').trigger('click')
+    await flushPromises()
+
+    expect(store.approvalsError).toBe('审批服务暂不可用')
+    expect(w.text()).toContain('审批服务暂不可用')
+    w.unmount()
+  })
+})

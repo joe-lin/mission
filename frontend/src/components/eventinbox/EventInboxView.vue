@@ -348,6 +348,7 @@ onUnmounted(stopAutoRefresh)
 
             <template v-else>
               <p v-if="store.approvalsLoading" class="detail-empty">正在加载审批记录…</p>
+              <p v-else-if="store.approvalsError" class="detail-empty is-error" role="alert">{{ store.approvalsError }}</p>
               <p v-else-if="!store.approvals.length" class="detail-empty">暂无审批记录</p>
               <ul v-else class="approval-list">
                 <li v-for="a in store.approvals" :key="a.id" class="approval-item">

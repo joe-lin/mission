@@ -773,3 +773,35 @@ describe('工作流实例入参与出参', () => {
     w.unmount()
   })
 })
+
+describe('工作流实例列表包含运行中记录', () => {
+  beforeEach(() => setActivePinia(createPinia()))
+
+  it('左侧实例列表与右侧历史运行一致，running 记录也展示', async () => {
+    const store = useMissionStore()
+    vi.spyOn(store, 'loadWorkflows').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflow').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflowVersions').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflowRuns').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflowRun').mockResolvedValue()
+    vi.spyOn(store, 'loadCatalogs').mockResolvedValue()
+    vi.stubGlobal('EventSource', class { close() {} })
+    store.workflow = { definition: { version: 1, name: 'demo', nodes: [], edges: [] } }
+    store.workflowList = [{ workflow_id: 'stock-investment', name: '股票投资' }]
+    store.workflowRuns = [
+      { run_id: 'run-done', status: 'succeeded', events: [{ event: 'run_started', at: '2026-12-23 10:00:00' }] },
+      { run_id: 'run-running', status: 'running', events: [{ event: 'run_started', at: '2026-12-23 10:05:00' }] },
+    ]
+
+    const w = mount(WorkflowView)
+    await flushPromises()
+    await w.findAll('.wf-tab')[1].trigger('click')
+    await flushPromises()
+
+    expect(w.find('.wf-instance-bar').text()).toContain('共 2 条运行记录')
+    expect(w.findAll('.wf-run-record')).toHaveLength(2)
+    expect(w.findAll('.wf-run-record')[0].text()).toContain('run-running')
+    expect(w.findAll('.wf-run-record')[0].text()).toContain('running')
+    w.unmount()
+  })
+})

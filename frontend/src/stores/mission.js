@@ -15,7 +15,7 @@ export const useMissionStore = defineStore('mission', {
     events: [], eventsTotal: 0, eventsPage: 1, eventsPages: 1,
     eventsStatus: 'all', eventsSearch: '', eventsLoading: false, eventsError: null,
     timeline: [], timelineKey: '', timelineLoading: false, timelineError: null,
-    approvals: [], approvalsLoading: false,
+    approvals: [], approvalsLoading: false, approvalsError: null,
     runTimeline: [], runTimelineLoading: false, runTimelineError: null,
     usage: { total: { calls: 0, prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 }, by_agent: [], recent: [] }, usageLoading: false,
     // ===== 案例库（goodcase/badcase）=====
@@ -218,7 +218,10 @@ export const useMissionStore = defineStore('mission', {
             status: this.eventsStatus, search: this.eventsSearch,
             page: this.eventsPage, page_size: 20,
           })
-          this.events = Array.isArray(data.items) ? data.items : []
+          if (!data || typeof data !== 'object' || !Array.isArray(data.items)) {
+            throw new Error('事件列表响应格式异常（缺少 items），请点击刷新重试')
+          }
+          this.events = data.items
           this.eventsTotal = Number(data.total || 0)
           this.eventsPages = Number(data.pages || 1)
         } catch (e) {
@@ -258,8 +261,13 @@ export const useMissionStore = defineStore('mission', {
     },
     async fetchApprovals(key) {
       this.approvalsLoading = true
-      try { this.approvals = await MissionRepository.listApprovals(key) }
-      finally { this.approvalsLoading = false }
+      this.approvalsError = null
+      try {
+        const data = await MissionRepository.listApprovals(key)
+        this.approvals = Array.isArray(data) ? data : []
+      } catch (e) {
+        this.approvalsError = e.message || '加载审批记录失败'
+      } finally { this.approvalsLoading = false }
     },
     async fetchRunTimeline(key) {
       this.runTimelineLoading = true; this.runTimelineError = null; this.runTimeline = []
