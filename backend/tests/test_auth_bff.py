@@ -84,9 +84,11 @@ async def test_callback_reads_scopes_from_api_resource_access_token(monkeypatch)
 
 
 def test_client_requests_org_role_scopes(monkeypatch):
-    """LogtoConfig 必须申请组织 scope，否则 ID token 不含 organization_roles。"""
+    """LogtoConfig 必须申请组织 scope 与 permissions.yaml 声明的 API Resource scopes。"""
     import sys
     import types
+
+    from app.core.policy import load_permissions
 
     captured = {}
 
@@ -108,6 +110,9 @@ def test_client_requests_org_role_scopes(monkeypatch):
     scopes = captured.get("scopes") or []
     assert "urn:logto:scope:organizations" in scopes
     assert "urn:logto:scope:organization_roles" in scopes
+    declared = set(load_permissions()["scopes"])
+    assert declared <= set(scopes)
+    assert len(declared) == 11
 
 
 def test_claims_to_user_extracts_admin_role():

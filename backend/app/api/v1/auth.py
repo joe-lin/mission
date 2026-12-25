@@ -68,6 +68,24 @@ _ORG_SCOPES = [
 ]
 
 
+def _requested_scopes() -> list[str]:
+    """构造授权请求 scope：组织 URN scopes + permissions.yaml 声明的 API Resource scopes。
+
+    Logto 在授权码换取令牌时按请求 scope 与用户角色权限求交集，并固化进 refresh token；
+    后续 SDK 用 refresh_token 换取 API Resource access token 时，只会在 refreshToken.scopes
+    与用户组织角色资源 scopes 的交集中签发。若初始授权请求未声明 API Resource scopes，
+    即使 Logto 组织角色绑定正确，access token 的 scope claim 也恒为空（fail-closed）。
+    """
+    from app.core.policy import load_permissions
+
+    try:
+        declared = sorted(str(k) for k in (load_permissions().get("scopes") or {}))
+    except Exception:  # noqa: BLE001 - 策略文件不可读时不申请 API scopes，保持空集合
+        logger.exception("[auth] load_permissions scopes failed")
+        declared = []
+    return list(_ORG_SCOPES) + declared
+
+
 def _client(sid: str):
     # 延迟导入：AUTH_ENABLED=false 的环境无需安装 logto SDK。
     from logto import LogtoClient, LogtoConfig
@@ -77,7 +95,7 @@ def _client(sid: str):
         appId=LOGTO_APP_ID,
         appSecret=LOGTO_APP_SECRET,
         resources=[LOGTO_RESOURCE_INDICATOR] if LOGTO_RESOURCE_INDICATOR else [],
-        scopes=_ORG_SCOPES,
+        scopes=_requested_scopes(),
     )
     return LogtoClient(config, storage=_SessionStorage(sid))
 
