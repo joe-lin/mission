@@ -377,7 +377,9 @@ LOGTO_APP_ID = _get("LOGTO_APP_ID").strip()
 LOGTO_APP_SECRET = _get("LOGTO_APP_SECRET").strip()
 LOGTO_BASE_URL = _get("LOGTO_BASE_URL", "http://127.0.0.1:8000").strip().rstrip("/")
 LOGTO_POST_LOGOUT_REDIRECT_URI = _get("LOGTO_POST_LOGOUT_REDIRECT_URI", "http://127.0.0.1:5173/").strip()
-LOGTO_RESOURCE_INDICATOR = _get("LOGTO_RESOURCE_INDICATOR", "https://mission.api").strip()
+# 与 backend/policy/permissions.yaml:logto_resource_indicator 保持一致；
+# 环境变量可按实例覆盖，但 startup_validate 会校验两侧必须相同（fail-closed）。
+LOGTO_RESOURCE_INDICATOR = _get("LOGTO_RESOURCE_INDICATOR", "https://api.mission.datstory.chat/").strip()
 LOGTO_M2M_APP_ID = _get("LOGTO_M2M_APP_ID").strip()
 LOGTO_M2M_APP_SECRET = _get("LOGTO_M2M_APP_SECRET").strip()
 AUTH_SESSION_SECRET = _get("AUTH_SESSION_SECRET").strip()

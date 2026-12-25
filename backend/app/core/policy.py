@@ -411,6 +411,13 @@ def startup_validate(
     validate_scope_schema(permissions, remote_scopes)
     if settings_module is not None and bool(getattr(settings_module, "AUTH_ENABLED", False)):
         enabled = bool(getattr(settings_module, "mission_policy_startup_check", False))
+        env_indicator = str(getattr(settings_module, "LOGTO_RESOURCE_INDICATOR", "") or "").strip()
+        yaml_indicator = str(permissions.get("logto_resource_indicator") or "").strip()
+        if env_indicator != yaml_indicator:
+            raise PolicySchemaError(
+                "LOGTO_RESOURCE_INDICATOR 与 permissions.yaml:logto_resource_indicator 不一致"
+                f"（env: {env_indicator}；yaml: {yaml_indicator}）"
+            )
         if enabled and remote_scopes is None:
             remote_scopes = fetch_logto_scopes(settings_module)
             validate_scope_schema(permissions, remote_scopes)
