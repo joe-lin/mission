@@ -253,6 +253,7 @@ async def get_metrics():
 @router.get("/security-audit")
 async def get_security_audit(
     request: Request, action: str = "", actor_ref: str = "", limit: int = 200,
+    verify_chain: bool = False,
     session: AsyncSession = Depends(get_session),
 ):
     """管理员统一安全审计视图：401/403、审批拒绝/撤销、管理员操作、外发与删除。
@@ -277,7 +278,8 @@ async def get_security_audit(
         stmt = stmt.where(AuditLog.actor_ref == actor_ref)
     stmt = stmt.order_by(AuditLog.id.desc()).limit(max(1, min(int(limit or 200), 1000)))
     rows = list((await session.execute(stmt)).scalars().all())
-    chain_ok, chain_errors = await verify_audit_chain(session)
+    # 全量验链为 O(N)，默认不随管理视图请求执行；按需 ?verify_chain=true 触发。
+    chain_ok, chain_errors = await verify_audit_chain(session) if verify_chain else (None, [])
     return success({
         "actions": sorted(SECURITY_ACTIONS),
         "total": len(rows),

@@ -136,7 +136,23 @@ async def test_admin_security_audit_view_requires_config_global(app_client, db_s
     assert resp.status_code == 200, resp.text
     data = resp.json()["data"]
     assert "privacy_delete" in data["actions"] and "auth_denied" in data["actions"]
-    assert data["chain_ok"] is True
+    # 全量验链为 O(N)，默认不随管理视图执行（共享测试库存在夹具清理审计行）。
+    assert data["chain_ok"] is None and data["chain_errors"] == []
+
+    # 仅在显式 ?verify_chain=true 时触发全量验链；链完整性由 test_audit_integrity.py 独立覆盖。
+    import app.core.audit_hash as audit_hash
+
+    calls: list[bool] = []
+
+    async def _verify_chain(session):
+        calls.append(True)
+        return True, []
+
+    monkeypatch.setattr(audit_hash, "verify_audit_chain", _verify_chain)
+    checked = await app_client.get("/api/v1/runtime/security-audit?verify_chain=true")
+    assert checked.status_code == 200, checked.text
+    assert checked.json()["data"]["chain_ok"] is True
+    assert len(calls) == 1
 
     holder["current"] = Principal(kind="user", id="p3-normal", actor_ref="user:p3-normal",
                                   scopes=frozenset({"tool:call"}))
