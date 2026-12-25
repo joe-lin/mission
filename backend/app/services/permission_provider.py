@@ -44,6 +44,38 @@ class ToolPermissionProvider:
         }
         if "llm" not in scopes:
             return CapabilityVerdict(False, "live 运行未授予 llm 副作用权限")
+        claim_key = str(getattr(auth, "claim_key", "") or "")
+        if claim_key and hasattr(session, "execute"):
+            from sqlalchemy import select
+            from models.audit_log import AuditLog
+            from app.repositories import audit_repo
+
+            claimed = (await session.execute(
+                select(AuditLog.id).where(
+                    AuditLog.action == "agent_approval_claim",
+                    AuditLog.target_type == "agent_run",
+                    AuditLog.target_id == claim_key,
+                ).limit(1)
+            )).first()
+            if claimed is not None:
+                return CapabilityVerdict(False, "绑定审批票据的 claim_key 已被占用（防重放）")
+            import json
+            from datetime import datetime, timezone
+            await audit_repo.insert_audit(session, {
+                "event_id": str(getattr(spec, "event_id", "") or None),
+                "action": "agent_approval_claim",
+                "target_type": "agent_run",
+                "target_id": claim_key,
+                "occurred_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+                "before_json": "{}",
+                "after_json": json.dumps({
+                    "approval_ref": str(getattr(auth, "approval_ref", "") or ""),
+                    "actor_ref": str(getattr(auth, "actor_ref", "") or ""),
+                }, ensure_ascii=False),
+                "actor_ref": str(getattr(auth, "actor_ref", "") or ""),
+                "request_id": str(getattr(spec, "request_id", "") or ""),
+            })
+            await session.commit()
         return CapabilityVerdict(True, "")
 
     def check_capability(self, manifest, declared_names: list[str], *, mode: str = "live") -> CapabilityVerdict:

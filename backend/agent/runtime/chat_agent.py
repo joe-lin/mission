@@ -425,15 +425,14 @@ async def run(
 
         def _guard(tool_name: str, _arguments: dict) -> bool:
             name = str(tool_name)
-            manifest = tool_registry.get_manifest(name, "tool")
+            # 统一可审批实体 resolver（tool / skill 共用，别名以 permissions.yaml 为准）
+            manifest = tool_registry.resolve_approvable(name)
             if manifest is None and name in ("remember", "write_memory", "memory_write_tool"):
                 manifest = tool_registry.get_manifest("memory_write", "tool")
             if manifest is None and name in ("launch_workflow", "run_workflow"):
                 manifest = tool_registry.get_manifest("start_workflow", "tool")
             if manifest is None and name in ("create_automation", "create_timer"):
                 manifest = tool_registry.get_manifest("timer_create", "tool")
-            if manifest is None and name == "wechat-publisher":
-                manifest = tool_registry.get_manifest("wechat-publisher", "skill")
             return bool(get_permission_provider().check_capability(manifest, declared, mode=mode).allowed)
 
         tool_callables = [callable_by_name[n] for n in declared if n in callable_by_name]
@@ -443,11 +442,12 @@ async def run(
             from app.services import approval_service
 
             def _approver(tool_name: str, arguments: dict) -> bool:
-                manifest = tool_registry.get_manifest(str(tool_name), "tool")
+                # 不能只查 kind=tool：wechat-publisher 等技能同样声明 approval_required=True。
+                manifest = tool_registry.resolve_approvable(str(tool_name))
                 if manifest is None or not manifest.approval_required:
                     return True
                 result = approval_service.check_tool_approval_sync(
-                    tool_name=str(tool_name), args=dict(arguments),
+                    tool_name=manifest.name, args=dict(arguments),
                     risk_level=manifest.risk_level,
                     actor_ref=str(approval_context.get("actor_ref") or ""),
                     request_id=str(approval_context.get("request_id") or ""),

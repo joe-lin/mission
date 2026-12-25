@@ -165,12 +165,25 @@ async def test_dispatch_management_run_posts_no_card(db_session):
 
 @pytest.mark.asyncio
 async def test_live_agent_node_without_event_id_uses_run_id(db_session, monkeypatch):
+    """live 总闸开启 + 绑定审批票据时，agent 节点派生 run_id 事件并携带票据授权。"""
+    import settings
     from agent.runtime import workflow_engine
+    from app.services import approval_service
 
+    monkeypatch.setattr(settings, "agent_live_enabled", True)
+    req = await approval_service.check_or_request(
+        db_session, tool_name="wechat-publisher", args={"title": "t", "content": "c"},
+        risk_level="high", actor_ref="tester", request_id="req-1",
+    )
+    await approval_service.resolve(
+        db_session, approval_id=req["approval_id"], decision="approve",
+        scope="once", actor_ref="approver", request_id="req-1",
+    )
     captured = {}
 
     async def fake_run(self, session, spec):
         captured["event_id"] = spec.event_id
+        captured["authorization"] = spec.authorization
         from agent.runtime.contracts import RunOutcome, RunStatus
         return RunOutcome(
             run_id=spec.run_id, event_id=spec.event_id, mode=spec.mode.value,
@@ -185,11 +198,15 @@ async def test_live_agent_node_without_event_id_uses_run_id(db_session, monkeypa
         {"_ctx": {
             "session": db_session, "mode": "live", "run_id": "run-from-chat",
             "event_id": "", "actor_ref": "tester", "request_id": "req-1",
+            "approval_ref": req["approval_id"], "node_id": "agent-1",
         }},
     )
     assert error == ""
     assert out == "ok"
     assert captured["event_id"] == "wf-run-from-chat"
+    assert captured["authorization"] is not None
+    assert captured["authorization"].approval_ref == req["approval_id"]
+    assert captured["authorization"].claim_key == "run-from-chat:agent-1"
 
 
 @pytest.mark.asyncio

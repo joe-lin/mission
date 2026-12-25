@@ -235,13 +235,15 @@ class WorkflowEngine:
         self, session: AsyncSession, definition: WorkflowDefinition, workflow_id: str,
         *, event_id: str = "", inputs: dict | None = None, actor_ref: str = "",
         request_id: str = "", run_id: str = "", session_id: str = "",
-        mode: str = "dry_run",
+        mode: str = "dry_run", approval_ref: str = "", execution_approval_ref: str = "",
     ) -> WorkflowRunState:
         run_id = run_id or uuid.uuid4().hex[:16]
         state = WorkflowRunState(
             run_id=run_id, workflow_id=workflow_id, event_id=event_id,
             session_id=session_id, workflow_version=definition.version,
             mode=mode, trace_id=request_id, inputs=dict(inputs or {}),
+            approval_ref=str(approval_ref or ""),
+            execution_approval_ref=str(execution_approval_ref or ""),
             definition_snapshot=definition.model_dump(mode="json"),
             node_states=[{"node_id": n.id, "status": "pending"} for n in definition.nodes],
             events=[{"at": _now(), "event": "run_started", "run_id": run_id}],
@@ -425,6 +427,8 @@ class WorkflowEngine:
                                 "workflow_id": workflow_id, "event_id": state.event_id,
                                 "mode": state.mode, "actor_ref": actor_ref,
                                 "request_id": request_id,
+                                "approval_ref": state.approval_ref,
+                                "execution_approval_ref": state.execution_approval_ref,
                                 "emit": lambda evt: state.events.append({"at": _now(), **evt}),
                             },
                         }
@@ -709,7 +713,7 @@ async def _script_handler(inputs: dict, meta: dict) -> tuple[str, str]:
     env = _script_env(meta)
     ctx = meta.get("_ctx") or {}
 
-    if ctx.get("mode") != "live" or not settings.agent_live_enabled:
+    if not _effective_live(ctx):
         reason = "dry_run：未执行" if ctx.get("mode") != "live" else "服务端 live 总闸未开启：未执行"
         preview_source = script_path.read_text(encoding="utf-8", errors="replace") if script_path else rendered
         return f"[{reason} · {language} 脚本预览]\n{_render_script_template(preview_source, inputs)[:2000]}", ""
@@ -785,9 +789,31 @@ async def _agent_handler(inputs: dict, meta: dict) -> tuple[str, str]:
     return text or materials, ""
 
 
+def _effective_live(ctx: dict) -> bool:
+    """统一 live 总闸：agent / agent_flow / script 节点共用，禁止绕过总闸。"""
+    from app.core import policy
+    import settings
+
+    return policy.effective_mode(
+        str(ctx.get("mode") or "dry_run"),
+        live_enabled=bool(settings.agent_live_enabled),
+    ) == "live"
+
+
+async def _live_authorization(session, ctx: dict) -> object | None:
+    """从已验证审批票据派生 live Authorization，禁止 handler 自签。"""
+    from agent.runtime.contracts import SideEffect
+    from app.services import approval_service
+
+    return await approval_service.bound_authorization(
+        session, ctx=ctx,
+        scopes=frozenset({SideEffect.AGENT_CALL.value, SideEffect.LLM.value}),
+    )
+
+
 async def _real_agent_handler(inputs: dict, meta: dict) -> tuple[str, str]:
-    """真实 agent 节点（event 驱动）：live 需 event_id，dry_run 走 RunSpec(DRY_RUN)。"""
-    from agent.runtime.contracts import Authorization, RunMode, RunSpec, SideEffect
+    """真实 agent 节点（event 驱动）：live 需 event_id 与绑定审批票据，dry_run 走 RunSpec(DRY_RUN)。"""
+    from agent.runtime.contracts import RunMode, RunSpec
     from agent.runtime.runner import runner
     from app.services.agent_catalog_service import resolve_agent_prompt
 
@@ -795,9 +821,8 @@ async def _real_agent_handler(inputs: dict, meta: dict) -> tuple[str, str]:
     session = ctx.get("session")
     if session is None:
         return "", "真实 agent 节点缺少运行上下文"
-    mode = str(ctx.get("mode") or "dry_run")
     event_id = str(ctx.get("event_id") or "")
-    live = mode == "live"
+    live = _effective_live(ctx)
     if live and not event_id:
         # 聊天/CLI 启动的工作流没有事件来源；用 run_id 派生稳定 event_id，
         # 让 agent 节点能在 live 模式运行（runner 用它做幂等与审计关联）。
@@ -857,15 +882,15 @@ async def _real_agent_handler(inputs: dict, meta: dict) -> tuple[str, str]:
         prompt_parts.append(f"【人工审核驳回意见（请据此修正）】\n{feedback}")
     prompt = "\n\n".join(p for p in prompt_parts if p)
 
+    authorization = None
+    if live:
+        authorization = await _live_authorization(session, ctx)
+        if authorization is None:
+            return "", "live agent 节点缺少绑定审批票据（禁止 handler 自签 Authorization）"
     spec = RunSpec(
         event_id=event_id, prompt=prompt, agent_name=agent_name,
         mode=RunMode.LIVE if live else RunMode.DRY_RUN,
-        authorization=Authorization(
-            actor_ref=str(ctx.get("actor_ref") or ""),
-            approval_ref=str(ctx.get("request_id") or ""),
-            scopes=frozenset({SideEffect.AGENT_CALL.value, SideEffect.LLM.value}),
-            claim_key=str(ctx.get("run_id") or ""),
-        ) if live else None,
+        authorization=authorization,
         request_id=str(ctx.get("request_id") or ""),
         run_id=f"{ctx.get('run_id')}-{meta.get('id', 'agent')}"[:64],
         adapter_id=str(meta.get("adapter_id") or ctx.get("adapter_id") or ""),
@@ -887,14 +912,13 @@ async def _agent_flow_handler(inputs: dict, meta: dict) -> tuple[str, str]:
     import asyncio
 
     from agent.runtime import agentflow_executor
-    from agent.runtime.contracts import Authorization, RunMode, RunSpec, SideEffect
+    from agent.runtime.contracts import RunMode, RunSpec
 
     ctx = dict(meta.get("_ctx") or {})
     session = ctx.get("session")
     if session is None:
         return "", "AgentFlow 节点缺少运行上下文"
-    mode = str(ctx.get("mode") or "dry_run")
-    live = mode == "live"
+    live = _effective_live(ctx)
     event_id = str(ctx.get("event_id") or "")
     if live and not event_id:
         run_id = str(ctx.get("run_id") or "")
@@ -906,17 +930,17 @@ async def _agent_flow_handler(inputs: dict, meta: dict) -> tuple[str, str]:
     if not isinstance(steps, list) or not steps:
         return "", "AgentFlow 节点缺少 steps 配置"
 
+    authorization = None
+    if live:
+        authorization = await _live_authorization(session, ctx)
+        if authorization is None:
+            return "", "live AgentFlow 节点缺少绑定审批票据（禁止 handler 自签 Authorization）"
     spec = RunSpec(
         event_id=event_id,
         prompt=str(meta.get("prompt") or "AgentFlow pipeline"),
         agent_name=str(meta.get("agent_id") or meta.get("name") or "AgentFlowAgent"),
         mode=RunMode.LIVE if live else RunMode.DRY_RUN,
-        authorization=Authorization(
-            actor_ref=str(ctx.get("actor_ref") or ""),
-            approval_ref=str(ctx.get("request_id") or ""),
-            scopes=frozenset({SideEffect.AGENT_CALL.value, SideEffect.LLM.value}),
-            claim_key=str(ctx.get("run_id") or ""),
-        ) if live else None,
+        authorization=authorization,
         request_id=str(ctx.get("request_id") or ""),
         run_id=f"{ctx.get('run_id')}-{meta.get('id', 'agentflow')}"[:64],
         adapter_id="", adapter_config={},
@@ -966,7 +990,7 @@ async def _agent_flow_handler(inputs: dict, meta: dict) -> tuple[str, str]:
                 "run_id": ctx.get("run_id", ""), "agent_name": step_id,
                 "model": "agentflow", "status": "succeeded",
                 "answer_chars": len(str(output or "")),
-                "run_mode": mode,
+                "run_mode": "live" if live else "dry_run",
             }, request_id=str(ctx.get("request_id") or ""),
         )
         # 逐 step 落制品：让中间角色（如交易员提案）正文可追溯、可见，

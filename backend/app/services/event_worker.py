@@ -245,7 +245,13 @@ async def _prepare(session: AsyncSession, row, ext: dict, defaults: dict) -> dic
     agent_id = row.agent_id or ""
     route = ext.get("route") or {}
     rules_version = rule_extensions.config().get("version", 0)
-    mode = str(route.get("mode") or defaults.get("mode") or "live")
+    import settings
+    from app.core import policy
+    mode = policy.effective_mode(
+        str(route.get("mode") or defaults.get("mode") or "live"),
+        live_enabled=bool(settings.agent_live_enabled),
+        source="rules.json",
+    )
     cwd = str(route.get("cwd") or "")
     skills = list(route.get("skills") or [])
 

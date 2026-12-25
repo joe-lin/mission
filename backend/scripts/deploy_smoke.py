@@ -93,6 +93,34 @@ def _check_alembic() -> list[str]:
     return errors
 
 
+def _check_policy() -> list[str]:
+    """权限策略与启动交集校验（docs/permission-control-plan.md §7.0 / §9）。"""
+    import settings
+    from app.core import policy
+
+    errors: list[str] = []
+    prod = os.environ.get("MISSION_ENV", "").lower() in ("prod", "production")
+    for path in (policy.PERMISSIONS_FILE, policy.CANONICAL_FILE):
+        if not path.is_file():
+            errors.append(f"策略文件缺失: {path.relative_to(BACKEND)}")
+    if errors:
+        return errors
+    try:
+        perms = policy.startup_validate(settings_module=settings)
+    except policy.PolicySchemaError as exc:
+        return [f"策略校验失败: {exc}"]
+    if prod:
+        if not settings.mission_policy_startup_check:
+            errors.append("生产必须开启 MISSION_POLICY_STARTUP_CHECK=true（Logto scope 交集校验）")
+        if not settings.manifest_enforcement_enabled:
+            errors.append("生产必须开启 MANIFEST_ENFORCEMENT_ENABLED=true（manifest 声明 fail-closed）")
+        if not settings.agent_live_enabled:
+            errors.append("生产 rules.json 声明 mode=live，必须开启 AGENT_LIVE_ENABLED 或改为 dry_run")
+        if settings.legacy_empty_visibility == "admin_only" and not perms.get("approval"):
+            errors.append("permissions.yaml 缺少 approval 段")
+    return errors
+
+
 def _check_db_uri() -> str:
     import settings
     uri = str(getattr(settings, "DB_URI", "") or "")
@@ -127,12 +155,15 @@ def main() -> int:
         else:
             print(f"[smoke:WARN] {db_error}")
 
+    for item in _check_policy():
+        failures.append(f"[policy] {item}")
+
     if failures:
         for line in failures:
             print(f"[smoke:FAIL] {line}", file=sys.stderr)
         print(f"\nDEPLOY SMOKE FAILED — {len(failures)} 项未通过", file=sys.stderr)
         return 1
-    print("DEPLOY SMOKE PASSED — prompts / litellm / alembic / DB_URI 全部就绪")
+    print("DEPLOY SMOKE PASSED — prompts / litellm / alembic / DB_URI / policy 全部就绪")
     return 0
 
 

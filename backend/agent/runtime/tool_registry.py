@@ -194,6 +194,49 @@ def get_manifest(name: str, kind: str = "") -> CapabilityManifest | None:
     return m if not kind or m.kind == kind else None
 
 
+def resolve_approvable(name: str) -> CapabilityManifest | None:
+    """统一「可审批实体」resolver：tool / skill 共用，别名表来自 permissions.yaml。
+
+    修复 `_approver` 只查 `kind=tool` 导致 `wechat-publisher` skill 审批跳过的问题。
+    """
+    clean = str(name or "").strip()
+    if not clean:
+        return None
+    alias: dict = {}
+    try:
+        from app.core import policy
+        entities = (policy.load_permissions().get("resources") or {}).get("approvable_entities") or {}
+        alias = entities.get(clean) or {}
+        # 反向索引：PraisonAI function calling 传入的是 Python callable 名
+        # （如 publish_wechat_article），需映射回实体名 wechat-publisher。
+        if not alias:
+            for entity_name, spec in entities.items():
+                if not isinstance(spec, dict):
+                    continue
+                if clean in (str(spec.get("callable") or ""), str(spec.get("guard_alias") or "")):
+                    alias = spec
+                    candidates_entity = str(entity_name)
+                    break
+            else:
+                candidates_entity = ""
+        else:
+            candidates_entity = clean
+    except policy.PolicySchemaError:
+        candidates_entity = ""
+    candidates = [clean]
+    if candidates_entity and candidates_entity not in candidates:
+        candidates.append(candidates_entity)
+    for key in ("callable", "guard_alias"):
+        if alias.get(key) and str(alias[key]) not in candidates:
+            candidates.append(str(alias[key]))
+    for candidate in candidates:
+        for kind in ("tool", "skill"):
+            m = get_manifest(candidate, kind)
+            if m is not None:
+                return m
+    return None
+
+
 def validate_declared(tools: list[str], skills: list[str]) -> list[str]:
     """返回非法配置引用；未知或 disabled manifest 都视为错误。"""
     errors: list[str] = []

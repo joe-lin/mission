@@ -1,0 +1,79 @@
+# Mission 权限策略（唯一事实源：身份/角色/scope/org 在 Logto；语义在此文件）
+# 角色 → scope 映射以 Logto API Resource + Scope + RBAC 为准，此处不定义 roles:
+version: 1
+scope_schema_version: 1
+logto_resource_indicator: "https://mission.api"
+default_effect: deny
+startup_check:
+  scope_intersection_fail_closed: true
+  live_mode_requires_live_gate: true
+  canonical_rules_file: "backend/policy/approval_args_canonical.yaml"
+manifest_enforcement_enabled: false
+legacy_empty_visibility: shared
+
+principal_invalidation:
+  store: redis
+  key: "principal + session_ordinal"
+  check_on: [sensitive_action, approval_decision, outbound_send, config_write]
+  priority: [invalidate, bff_sid, token_exp]
+  unavailable: fail_closed
+
+live_gate:
+  server_enabled_key: AGENT_LIVE_ENABLED
+  applies_to: [chat, runner, workflow, event_worker, rules_autoloop]
+  require_bound_approval: true
+  reject_rules_with_mode_live_when_disabled: true
+
+# scope → risk / approval（Logto 表达不了运行时风险与审批语义）
+scopes:
+  "config:global": {risk: high, approval: once}
+  "approval:decide": {risk: high, approval: once}
+  "approval:grant_always": {risk: high, approval: always, ttl_s: 2592000}
+  "approval:revoke": {risk: high, approval: once}
+  "data:export": {risk: medium, approval: once}
+  "data:delete": {risk: high, approval: always, ttl_s: 2592000}
+  "outbound:send": {risk: high, approval: always, ttl_s: 2592000}
+  "workflow:live": {risk: medium, approval: none}
+  "workflow:dry_run": {risk: low, approval: none}
+  "tool:call": {risk: low, approval: none}
+  "script:net_whitelist": {risk: high, approval: once}
+
+resources:
+  approvable_entities:
+    wechat-publisher: {kind: skill, callable: publish_wechat_article, guard_alias: wechat_publisher}
+  tools:
+    web_search: {scopes: ["tool:call"], risk: low, approval: none}
+    stock_data_search: {scopes: ["tool:call"], risk: low, approval: none}
+    memory_write: {scopes: ["tool:call"], risk: low, approval: none}
+    start_workflow: {scopes: ["workflow:dry_run"], risk: medium, approval: none}
+    timer_create: {scopes: ["tool:call"], risk: low, approval: none}
+    wechat-publisher: {scopes: ["outbound:send"], risk: high, approval: always, ttl_s: 2592000}
+  script_network_whitelist:
+    - "app/workflows/stock_investment/scripts/market_data.py"
+    - "app/workflows/wechat_article/scripts/layout.py"
+    - "app/workflows/wechat_article/scripts/toutiao.py"
+    - "agent/skills/wechat-publisher/**"
+
+ownership:
+  scoped_stmt:
+    - "owner_ref == principal.actor_ref"
+    - "org_id == principal.org_id AND team_id == principal.team_id AND visibility == team-visible"
+    - "principal.scopes contains 'config:global' (admin full view)"
+  default_visibility: private
+  team_visible_write: owner_only_in_own_team
+  legacy_unowned_visibility: shared
+
+on_behalf_of:
+  default: deny
+  require_act_claim: true
+  allowed_tools: []
+  forbidden_scopes: [approval:grant_always, approval:revoke, config:global, script:net_whitelist]
+
+approval:
+  always_ttl_s: 2592000
+  allow_self_approve_always: false
+  session_binds_bff_sid: true
+  args_canonicalize: true
+  admin_can_revoke: true
+  revoke_logto_token: true
+  once_consumption: atomic

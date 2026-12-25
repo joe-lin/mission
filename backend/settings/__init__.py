@@ -199,6 +199,17 @@ agent_live_enabled = _bool("AGENT_LIVE_ENABLED", False)
 agent_script_sandbox_enabled = _bool("AGENT_SCRIPT_SANDBOX_ENABLED", False)
 agent_script_scratch_dir = _get("SCRATCH_SCRIPT_DIR", "")
 
+# ── 权限策略门禁（docs/permission-control-plan.md §7.0）──────────────────────
+# manifest_enforcement_enabled：过渡期默认 false（声明未接执行器不误伤存量）；
+# P0 三个 Bug 修完、P1 执行器全量接线后切 true，声明未接执行器即 fail-closed。
+manifest_enforcement_enabled = _bool("MANIFEST_ENFORCEMENT_ENABLED", False)
+# 启动时拉取 Logto API Resource scopes 与 permissions.yaml 做交集校验（fail-closed）。
+# 生产必须显式开启；本地 dev / CI 未接 Logto 时保持关闭，仅做本地策略文件一致性校验。
+mission_policy_startup_check = _bool("MISSION_POLICY_STARTUP_CHECK", False)
+# 存量空归属行灰度可见性：默认 shared（本人按 request_id/session_id 可捞回），
+# 归因覆盖率达标后切 admin_only。
+legacy_empty_visibility = _get("LEGACY_EMPTY_VISIBILITY", "shared").strip().lower()
+
 # ── 意图识别体系（docs/intent-redesign.md）──────────────────────────────
 # 阶段一默认 shadow：classify() 只写 intent_trace 审计，不参与实际路由。
 # 开启 router 后才把 IntentEnvelope 桥接到既有 workflow_starts 契约；

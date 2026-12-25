@@ -42,6 +42,19 @@ from app.core.responses import success
 
 logger = get_logger()
 
+# 启动期策略门禁（§2 三条 fail-closed 红线之一）：
+# permissions.yaml 与 approval_args_canonical.yaml 结构校验；生产开启
+# MISSION_POLICY_STARTUP_CHECK=true 时再做 Logto scopes ∩ yaml scopes 交集校验。
+# 任一缺项直接抛 PolicySchemaError 使进程非零退出，绝不 warn 后继续。
+try:
+    from app.core.policy import startup_validate as _startup_policy_validate
+    import settings as _settings
+
+    _startup_policy_validate(settings_module=_settings)
+except Exception as exc:  # noqa: BLE001 - fail-closed：策略校验失败必须阻断启动
+    logger.error("policy startup validation failed: %s: %s", type(exc).__name__, exc)
+    raise
+
 
 @asynccontextmanager
 async def lifespan(application: FastAPI):

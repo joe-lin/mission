@@ -90,6 +90,13 @@
                     <span v-if="m.approval_card.risk_level" class="wf-risk">风险：{{ m.approval_card.risk_level }}</span>
                   </div>
                   <div v-if="m.approval_card.arguments" class="wf-review-preview">{{ formatToolArgs(m.approval_card.arguments) }}</div>
+                  <div v-if="m.approval_card.covered_fields" class="wf-card-summary">
+                    核对字段：{{ m.approval_card.covered_fields.join('、') }}
+                    <span v-if="m.approval_card.ignored_fields && m.approval_card.ignored_fields.length">
+                      · 不核对易变字段：{{ m.approval_card.ignored_fields.join('、') }}
+                    </span>
+                    <span v-if="m.approval_card.canonical_version"> · 规范 v{{ m.approval_card.canonical_version }}</span>
+                  </div>
                   <div v-if="m.approval_card.status === 'waiting'" class="wf-card-actions">
                     <select v-model="toolScopes[i]" class="wf-scope-select" :disabled="toolBusy === i">
                       <option value="once">仅本次</option>

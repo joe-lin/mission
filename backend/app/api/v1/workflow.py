@@ -333,6 +333,7 @@ async def start_run(
         session, definition, workflow_id, event_id=body.event_id,
         inputs=body.input, actor_ref=actor_ref, request_id=request_id, run_id=run_id,
         session_id=body.session_id, mode=body.mode,
+        approval_ref=body.approval_ref, execution_approval_ref=body.execution_approval_ref,
     )
     # 阶段 3：先登记 outbox，再立即推进；中途崩溃可由 /runtime/outbox/drain 恢复。
     task_id = f"run-{run_id}"
