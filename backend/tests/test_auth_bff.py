@@ -58,6 +58,31 @@ async def test_callback_awaits_access_token(monkeypatch):
     assert resp.status_code == 302
 
 
+@pytest.mark.asyncio
+async def test_callback_reads_scopes_from_api_resource_access_token(monkeypatch):
+    """Logto 组织角色 scope 在 API Resource access token 中，不在 ID token 中。"""
+    class _AccessClaims:
+        scope = "config:global tool:call approval:revoke"
+
+    class _ScopedClient(_FakeClient):
+        async def getAccessTokenClaims(self, resource=""):
+            assert resource == auth_module.LOGTO_RESOURCE_INDICATOR
+            return _AccessClaims()
+
+    client = _ScopedClient()
+    session = {"user": None}
+    monkeypatch.setattr(auth_module, "_client", lambda sid: client)
+    monkeypatch.setattr(auth_module, "sid_from_request", lambda req: "sid-1")
+    monkeypatch.setattr(auth_module, "session_from_request", lambda req: session)
+    monkeypatch.setattr(auth_module, "set_cookie", lambda resp, sid: None)
+
+    class _Request:
+        url = "http://127.0.0.1:8000/api/v1/auth/callback?code=c&state=s"
+
+    await auth_module.callback(_Request())
+    assert set(session["user"]["scopes"]) == {"config:global", "tool:call", "approval:revoke"}
+
+
 def test_client_requests_org_role_scopes(monkeypatch):
     """LogtoConfig 必须申请组织 scope，否则 ID token 不含 organization_roles。"""
     import sys

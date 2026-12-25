@@ -88,11 +88,29 @@ def _role_names(claims: Any) -> list[str]:
     return extract_role_names(getattr(claims, "organization_roles", []) or [])
 
 
-def _claims_to_user(claims: Any, access_token: str | None = None) -> dict:
+async def _access_token_scope_text(client: Any, resource: str) -> str:
+    """从 Logto API Resource 的 access token claims 读取 scope。
+
+    Logto Python SDK 的 IdTokenClaims 不含 API Resource scope；组织角色权限
+    只下发在 `resource=LOGTO_RESOURCE_INDICATOR` 的 access token `scope` claim。
+    取不到时返回空串，由应用层权限门禁 fail-closed。
+    """
+    getter = getattr(client, "getAccessTokenClaims", None)
+    if getter is None:
+        return ""
+    try:
+        return str(getattr(await getter(resource), "scope", "") or "")
+    except Exception:  # noqa: BLE001 - 取不到 scope 不降级放行，保持空集合
+        return ""
+
+
+def _claims_to_user(
+    claims: Any, access_token: str | None = None, access_scope_text: str = "",
+) -> dict:
     sub = getattr(claims, "sub", "") or ""
     role_names = _role_names(claims)
     organizations = list(getattr(claims, "organizations", []) or [])
-    scope_text = str(getattr(claims, "scope", "") or "")
+    scope_text = str(access_scope_text or getattr(claims, "scope", "") or "")
     scopes = [s for s in scope_text.split() if s]
     return {
         "sub": sub,
@@ -142,9 +160,10 @@ async def callback(request: Request):
         await client.handleSignInCallback(str(request.url))
         claims = client.getIdTokenClaims()
         access_token = await client.getAccessToken(LOGTO_RESOURCE_INDICATOR)
+        access_scope_text = await _access_token_scope_text(client, LOGTO_RESOURCE_INDICATOR)
         from app.core import auth_session
         session = session_from_request(request) or {}
-        session["user"] = _claims_to_user(claims, access_token)
+        session["user"] = _claims_to_user(claims, access_token, access_scope_text)
         # BFF 在登录/刷新/角色变更时单调递增 session_ordinal，供即时撤销判定
         session["session_ordinal"] = int(session.get("session_ordinal") or 0) + 1
         auth_session.save(sid, session)  # 回写共享会话，确保多 worker 都能读到登录态
@@ -194,7 +213,8 @@ async def refresh(request: Request):
     from app.core import auth_session
     session = session_from_request(request) or {}
     ordinal = int(session.get("session_ordinal") or 0) + 1
-    session["user"] = _claims_to_user(claims, access_token)
+    access_scope_text = await _access_token_scope_text(client, LOGTO_RESOURCE_INDICATOR)
+    session["user"] = _claims_to_user(claims, access_token, access_scope_text)
     session["session_ordinal"] = ordinal
     session["exp"] = time.time() + AUTH_SESSION_TTL
     auth_session.save(sid, session)
