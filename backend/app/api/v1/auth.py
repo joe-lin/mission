@@ -99,8 +99,11 @@ async def _access_token_scope_text(client: Any, resource: str) -> str:
     if getter is None:
         return ""
     try:
-        return str(getattr(await getter(resource), "scope", "") or "")
-    except Exception:  # noqa: BLE001 - 取不到 scope 不降级放行，保持空集合
+        scope_text = str(getattr(await getter(resource), "scope", "") or "")
+        logger.info("[auth] access_token_scope resource=%s scope=%s", resource, scope_text)
+        return scope_text
+    except Exception as exc:  # noqa: BLE001 - 取不到 scope 不降级放行，保持空集合
+        logger.warning("[auth] access_token_scope failed resource=%s error=%s", resource, type(exc).__name__)
         return ""
 
 
@@ -163,6 +166,11 @@ async def callback(request: Request):
         access_scope_text = await _access_token_scope_text(client, LOGTO_RESOURCE_INDICATOR)
         from app.core import auth_session
         session = session_from_request(request) or {}
+        # SDK 的 _SessionStorage 持有最新 logto（含 accessTokenMap）；合并回会话，
+        # 避免用登录前旧字典覆盖掉刚刷新的 token 缓存。
+        storage = getattr(client, "_storage", None)
+        if storage is not None:
+            session["logto"] = getattr(storage, "_data", None) or session.get("logto") or {}
         session["user"] = _claims_to_user(claims, access_token, access_scope_text)
         # BFF 在登录/刷新/角色变更时单调递增 session_ordinal，供即时撤销判定
         session["session_ordinal"] = int(session.get("session_ordinal") or 0) + 1
@@ -212,6 +220,9 @@ async def refresh(request: Request):
 
     from app.core import auth_session
     session = session_from_request(request) or {}
+    storage = getattr(client, "_storage", None)
+    if storage is not None:
+        session["logto"] = getattr(storage, "_data", None) or session.get("logto") or {}
     ordinal = int(session.get("session_ordinal") or 0) + 1
     access_scope_text = await _access_token_scope_text(client, LOGTO_RESOURCE_INDICATOR)
     session["user"] = _claims_to_user(claims, access_token, access_scope_text)
