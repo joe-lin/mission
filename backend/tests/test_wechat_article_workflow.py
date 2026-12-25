@@ -14,27 +14,30 @@ def test_definition_has_four_stages_in_order():
     definition = wechat_article_workflow()
     assert definition.version == 2
     assert [n.id for n in definition.nodes] == [
-        "topic_article", "cover", "layout", "toutiao"
+        "topic_article", "cover", "publish-gate", "layout", "toutiao"
     ]
     assert [n.name for n in definition.nodes] == [
-        "选题文案（AgentFlow）", "出封面", "加字排版", "发布头条"
+        "选题文案（AgentFlow）", "出封面", "人工确认发布", "加字排版", "发布头条"
     ]
     assert definition.nodes[0].depends_on == []
     assert definition.nodes[1].depends_on == ["topic_article"]
-    assert definition.nodes[2].depends_on == ["topic_article", "cover"]
-    assert definition.nodes[3].depends_on == ["topic_article", "cover"]
+    assert definition.nodes[2].depends_on == ["cover"]
+    assert definition.nodes[3].depends_on == ["publish-gate"]
+    assert definition.nodes[4].depends_on == ["publish-gate"]
+    assert definition.nodes[2].kind == "human_gate"
     # 公众号发布失败不应阻断头条（两者是并行投递渠道）
-    assert definition.nodes[2].meta["on_failure"] == "skip"
+    assert definition.nodes[3].meta["on_failure"] == "skip"
     assert {(e.source, e.target) for e in definition.edges} == {
         ("topic_article", "cover"),
-        ("topic_article", "layout"), ("cover", "layout"),
-        ("topic_article", "toutiao"), ("cover", "toutiao"),
+        ("cover", "publish-gate"),
+        ("publish-gate", "layout"),
+        ("publish-gate", "toutiao"),
     }
 
 
 def test_agentflow_and_script_kinds_and_params():
     definition = wechat_article_workflow()
-    topic_article, cover, layout, toutiao = definition.nodes
+    topic_article, cover, publish_gate, layout, toutiao = definition.nodes
     assert topic_article.kind == "agent_flow"
     assert topic_article.meta["engine"] == "agentflow"
     steps = topic_article.meta["steps"]
@@ -80,7 +83,7 @@ async def test_api_lists_wechat_article_builtin(app_client):
     match = [w for w in items if w["workflow_id"] == WECHAT_ARTICLE_ID]
     assert match, [w["workflow_id"] for w in items]
     assert [n["name"] for n in match[0]["definition"]["nodes"]] == [
-        "选题文案（AgentFlow）", "出封面", "加字排版", "发布头条"
+        "选题文案（AgentFlow）", "出封面", "人工确认发布", "加字排版", "发布头条"
     ]
 
 
@@ -90,7 +93,7 @@ async def test_wechat_article_detail_endpoint(app_client):
     assert r.status_code == 200, r.text
     data = r.json()["data"]
     assert data["workflow_id"] == WECHAT_ARTICLE_ID
-    assert len(data["definition"]["edges"]) == 5
+    assert len(data["definition"]["edges"]) == 4
 
 
 @pytest.mark.asyncio

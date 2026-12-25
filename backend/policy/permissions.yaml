@@ -48,10 +48,18 @@ resources:
     start_workflow: {scopes: ["workflow:dry_run"], risk: medium, approval: none}
     timer_create: {scopes: ["tool:call"], risk: low, approval: none}
     wechat-publisher: {scopes: ["outbound:send"], risk: high, approval: always, ttl_s: 2592000}
+  # 仅预置脚本路径可放行网络；用户 inline 脚本默认禁网（fail-closed）
   script_network_whitelist:
-    - "app/workflows/stock_investment/scripts/market_data.py"
-    - "app/workflows/wechat_article/scripts/layout.py"
-    - "app/workflows/wechat_article/scripts/toutiao.py"
+    - "scripts/stock_market.py"
+    - "scripts/stock_fundamentals.py"
+    - "scripts/stock_news.py"
+    - "scripts/stock_social.py"
+    - "scripts/stock_market_data.py"
+    - "app/workflows/wechat_article/scripts/build_cover.py"
+    - "app/workflows/wechat_article/scripts/publish_article.py"
+    - "app/workflows/wechat_article/scripts/publish_toutiao.py"
+    - "app/workflows/picture_book/scripts/generate_images.py"
+    - "app/workflows/picture_book/scripts/generate_story.py"
     - "agent/skills/wechat-publisher/**"
 
 ownership:

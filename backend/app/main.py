@@ -167,20 +167,34 @@ app.add_middleware(RequestIDMiddleware)
 
 @app.middleware("http")
 async def actor_scope_middleware(request: Request, call_next):
-    """把登录用户 actor_ref 注入请求上下文，供仓储层做资源隔离。"""
+    """绑定请求级 Principal 与 actor_ref；拿不到已验证 Principal 时 fail-closed。
+
+    Principal 是只读快照，在 middleware reset 前挂到 request.state.principal，
+    供 SSE 等跨 middleware 生命周期的生成器使用（§3.3 / §2 红线 1）。
+    """
+    from app.core.principal import PrincipalScopeError, principal_from_session, principal_scope
+
     actor_ref = ""
+    principal = None
     if AUTH_ENABLED:
         try:
-            from app.core.auth_session import session_from_request
+            from app.core.auth_session import session_from_request, sid_from_request
             session = session_from_request(request)
-            actor_ref = str(((session or {}).get("user") or {}).get("actor_ref") or "")
+            principal = principal_from_session(session, sid=sid_from_request(request))
+            actor_ref = principal.actor_ref if principal else ""
+        except PrincipalScopeError as exc:
+            return JSONResponse(status_code=403, content={"code": 40300, "message": str(exc)})
         except Exception:  # noqa: BLE001 - 鉴权依赖异常时按未登录处理，路由仍会正常鉴权
+            principal = None
             actor_ref = ""
+    request.state.principal = principal
+    p_token = principal_scope.bind(principal)
     token = actor_scope.set_actor_ref(actor_ref)
     try:
         return await call_next(request)
     finally:
         actor_scope.reset_actor_ref(token)
+        principal_scope.reset(p_token)
 
 
 # auth 路由本身公开（登录/回调/登出/me）；业务路由在认证开启时统一要求登录。

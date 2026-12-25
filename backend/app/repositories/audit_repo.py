@@ -20,6 +20,15 @@ def _payload(row: AuditLog) -> dict:
 
 
 async def insert_audit(session: AsyncSession, data: dict) -> AuditLog:
+    from app.core.ownership import LEGACY_UNOWNED, owner_ref_for
+    from app.core.principal import principal_scope
+
+    actor_ref = str(data.get("actor_ref") or "").strip()
+    principal = principal_scope.current()
+    owner_ref = str(data.get("owner_ref") or "").strip() or owner_ref_for(principal, actor_ref)
+    visibility = str(data.get("visibility") or "private").strip().lower()
+    org_id = str(data.get("org_id") or (principal.org_id if principal else "") or "").strip()
+    team_id = str(data.get("team_id") or (principal.team_id if principal else "") or "").strip()
     row = AuditLog(
         event_id=data.get("event_id"),
         action=data["action"],
@@ -30,6 +39,10 @@ async def insert_audit(session: AsyncSession, data: dict) -> AuditLog:
         after_json=data.get("after_json"),
         actor_ref=data.get("actor_ref"),
         request_id=data.get("request_id"),
+        owner_ref=owner_ref or LEGACY_UNOWNED,
+        org_id=org_id or None,
+        team_id=team_id or None,
+        visibility=visibility or "private",
     )
     session.add(row)
     await session.flush()

@@ -12,6 +12,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from agent.runtime import metrics
 from app.core.actor_ref import server_actor_ref
+from app.core.errors import AppError, NotFoundError
+from app.core.principal import principal_scope
 from app.core.responses import success
 from app.repositories import chat_repo
 from app.services import event_worker, outbox_service
@@ -21,14 +23,56 @@ router = APIRouter(prefix="/runtime", tags=["runtime-ops"])
 
 
 def _ctx(request: Request) -> tuple[str, str]:
-    return server_actor_ref(request), request.headers.get("x-request-id", "")
+    # 身份只由服务端会话派生，绝不采信 x-actor-ref 自报值
+    principal = getattr(request.state, "principal", None) or principal_scope.current()
+    actor = principal.actor_ref if principal else server_actor_ref(request)
+    return actor, str(request.headers.get("x-request-id") or "")
+
+
+def _current_principal(request: Request):
+    return getattr(request.state, "principal", None) or principal_scope.current()
+
+
+def _require_owner(request: Request, owner_ref: str, *, actor_ref: str = "") -> None:
+    """资源归属校验：不一致返回 404（不泄露他人资源存在性）；config:global 放行。
+
+    仅认证态或显式 Principal 上下文启用，本地 AUTH_ENABLED=false 保持兼容。
+    """
+    import settings
+    principal = _current_principal(request)
+    if principal is not None and "config:global" in principal.scopes:
+        return
+    if principal is None and not settings.AUTH_ENABLED:
+        return
+    expected = principal.owner_ref if principal else actor_ref
+    owner = str(owner_ref or "")
+    if expected and owner and owner != expected:
+        raise NotFoundError()
+
+
+def _require_config_scope(request: Request) -> None:
+    """全局配置/队列写入需要 config:global（§3.3 映射表）。"""
+    import settings
+    if not settings.AUTH_ENABLED:
+        return
+    principal = _current_principal(request)
+    if principal is None or "config:global" not in principal.scopes:
+        raise AppError(code=40300, message="需要 config:global 权限", http_status=403)
 
 
 @router.get("/outbox/tasks")
 async def list_outbox_tasks(
-    status: str = "", session: AsyncSession = Depends(get_session)
+    request: Request, status: str = "", session: AsyncSession = Depends(get_session)
 ):
-    return success({"tasks": await outbox_service.list_tasks(session, status)})
+    actor_ref, _ = _ctx(request)
+    tasks = await outbox_service.list_tasks(session, status)
+    import settings
+    if _current_principal(request) is not None or settings.AUTH_ENABLED:
+        principal = _current_principal(request)
+        if principal is None or "config:global" not in principal.scopes:
+            expected = principal.owner_ref if principal else actor_ref
+            tasks = [t for t in tasks if not str(t.get("actor_ref") or "") or t.get("actor_ref") == expected]
+    return success({"tasks": tasks})
 
 
 @router.post("/outbox/tasks/{task_id}/cancel")
@@ -36,6 +80,9 @@ async def cancel_outbox_task(
     task_id: str, request: Request, session: AsyncSession = Depends(get_session)
 ):
     actor_ref, request_id = _ctx(request)
+    tasks = await outbox_service.list_tasks(session)
+    task = next((t for t in tasks if str(t.get("task_id") or "") == task_id), None)
+    _require_owner(request, str((task or {}).get("actor_ref") or ""), actor_ref=actor_ref)
     await outbox_service.cancel(session, task_id, reason=f"user_cancel:{request_id or actor_ref}")
     return success({"task_id": task_id, "cancelled": True})
 
@@ -45,6 +92,7 @@ async def drain_outbox(
     request: Request, limit: int = 4, session: AsyncSession = Depends(get_session)
 ):
     """恢复 pending/过期 leased 任务；topic 语义与后台 Worker 完全一致。"""
+    _require_config_scope(request)
     actor_ref, request_id = _ctx(request)
     claimed = await outbox_service.claim(session, worker_id=f"api-drain:{request_id or 'local'}", limit=limit)
     results = []
@@ -76,13 +124,34 @@ async def scan_inbox(
     return success(await event_worker.scan_pending_events_once(session, limit=limit))
 
 
+async def _owner_of_audit_resource(
+    session: AsyncSession, *, target_id: str,
+    target_type: str | None = None, action: str | None = None,
+) -> str:
+    from sqlalchemy import select
+    from models.audit_log import AuditLog
+
+    stmt = select(AuditLog.owner_ref).where(AuditLog.target_id == target_id)
+    if target_type:
+        stmt = stmt.where(AuditLog.target_type == target_type)
+    if action:
+        stmt = stmt.where(AuditLog.action == action)
+    row = (await session.execute(stmt.order_by(AuditLog.id.desc()).limit(1))).first()
+    return str(row[0] or "") if row else ""
+
+
 @router.get("/sessions/{session_id}/timeline")
-async def session_timeline(session_id: str, limit: int = 500, session: AsyncSession = Depends(get_session)):
+async def session_timeline(
+    session_id: str, request: Request, limit: int = 500,
+    session: AsyncSession = Depends(get_session),
+):
     """会话时间线：消息 / 工具调用 / run 状态迁移的 append-only 完整记录。
 
     session 保存消息和工具调用完整记录，可跨多次 run 延续。
     """
     from app.repositories import session_repo
+    owner = await _owner_of_audit_resource(session, target_id=session_id)
+    _require_owner(request, owner)
     return success({"session_id": session_id, "events": await session_repo.timeline(session, session_id, limit=limit)})
 
 
@@ -120,6 +189,7 @@ async def put_dingtalk_allowlist(
 ):
     """覆盖钉钉 allowlist（append-only 配置行，留痕可审计）。"""
     import settings as app_settings
+    _require_config_scope(request)
     actor_ref, request_id = _ctx(request)
     cfg = await chat_repo.save_dingtalk_allowlist(
         session, user_ids=body.user_ids, chat_ids=body.chat_ids,
@@ -129,16 +199,28 @@ async def put_dingtalk_allowlist(
 
 
 @router.get("/artifacts/{artifact_id}")
-async def get_artifact(artifact_id: str, session: AsyncSession = Depends(get_session)):
+async def get_artifact(
+    artifact_id: str, request: Request, session: AsyncSession = Depends(get_session),
+):
     out = await chat_repo.get_artifact(session, artifact_id)
     if out is None:
         raise NotFoundError()
+    _require_owner(request, str(out.get("owner_ref") or ""))
     return success(out)
 
 
 @router.get("/artifacts")
-async def list_artifacts(run_id: str = "", session: AsyncSession = Depends(get_session)):
-    return success({"artifacts": await chat_repo.list_artifacts(session, run_id)})
+async def list_artifacts(
+    request: Request, run_id: str = "", session: AsyncSession = Depends(get_session),
+):
+    actor_ref, _ = _ctx(request)
+    owner = ""
+    principal = _current_principal(request)
+    import settings
+    if principal is not None or settings.AUTH_ENABLED:
+        if principal is None or "config:global" not in principal.scopes:
+            owner = principal.owner_ref if principal else actor_ref
+    return success({"artifacts": await chat_repo.list_artifacts(session, run_id, owner_ref=owner)})
 
 
 @router.get("/metrics")
@@ -148,9 +230,12 @@ async def get_metrics():
 
 @router.get("/runs/{run_key}/timeline")
 async def get_run_timeline(
-    run_key: str, limit: int = 500, session: AsyncSession = Depends(get_session),
+    run_key: str, request: Request, limit: int = 500,
+    session: AsyncSession = Depends(get_session),
 ):
     """运行级回放：按 event_id / 工作流 run_id / session_id 聚合全部步骤。"""
+    owner = await _owner_of_audit_resource(session, target_id=run_key)
+    _require_owner(request, owner)
     from app.services import run_timeline_service
     return success(await run_timeline_service.build_timeline(session, run_key=run_key, limit=limit))
 

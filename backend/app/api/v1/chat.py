@@ -13,8 +13,13 @@ router = APIRouter(prefix="/events", tags=["event-chat"])
 
 
 def _ctx(request: Request) -> tuple[str, str]:
+    # 身份只由服务端会话派生，绝不采信 x-actor-ref / body.actor_ref 自报值
+    from app.core.actor_ref import server_actor_ref
+    from app.core.principal import principal_scope
+    principal = getattr(request.state, "principal", None) or principal_scope.current()
+    actor = principal.actor_ref if principal else server_actor_ref(request)
     return (
-        str(request.headers.get("x-actor-ref") or "user"),
+        actor or "user",
         str(request.headers.get("x-request-id") or ""),
     )
 
@@ -32,7 +37,7 @@ async def post_chat(
     session: AsyncSession = Depends(get_session),
 ):
     actor, req_id = _ctx(request)
-    body.actor_ref = body.actor_ref or actor
+    body.actor_ref = actor
     body.request_id = body.request_id or req_id
     body.event_id = event_id
     out = await chat_service.chat(session, event_id, body)

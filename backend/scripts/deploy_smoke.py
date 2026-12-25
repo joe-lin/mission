@@ -116,6 +116,10 @@ def _check_policy() -> list[str]:
             errors.append("生产必须开启 MANIFEST_ENFORCEMENT_ENABLED=true（manifest 声明 fail-closed）")
         if not settings.agent_live_enabled:
             errors.append("生产 rules.json 声明 mode=live，必须开启 AGENT_LIVE_ENABLED 或改为 dry_run")
+        if settings.AUTH_ENABLED and not settings.principal_invalidation_enabled:
+            errors.append("生产开启 AUTH_ENABLED 时必须开启 PRINCIPAL_INVALIDATION_ENABLED=true（即时撤销）")
+        if not settings.agent_script_sandbox_enabled:
+            errors.append("生产必须开启 AGENT_SCRIPT_SANDBOX_ENABLED=true（Landlock 脚本沙箱）")
         if settings.legacy_empty_visibility == "admin_only" and not perms.get("approval"):
             errors.append("permissions.yaml 缺少 approval 段")
     return errors

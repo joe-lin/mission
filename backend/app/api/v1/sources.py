@@ -27,8 +27,9 @@ def is_lifecycle_marker(source: str, ev_type: str) -> bool:
     return source == "github" and str(ev_type) in _LIFECYCLE_MARKERS
 
 
-def _ctx_actor(request: Request) -> str:
-    return str(request.headers.get("x-actor-ref") or "webhook")
+def _ctx_actor(request: Request, source: str = "") -> str:
+    # 事件源身份由服务端按入站路径派生，不采信 x-actor-ref 自报值
+    return f"svc:{str(source or 'webhook').strip() or 'webhook'}"
 
 
 @router.post("/{source}/ingest")
@@ -101,7 +102,7 @@ async def ingest(
             original = peers[0]
             await event_action_repo.record(
                 session, event_id=original.event_id, action="state_change",
-                actor_type="webhook", actor_ref=_ctx_actor(request), status="succeeded",
+                actor_type="webhook", actor_ref=_ctx_actor(request, source), status="succeeded",
                 detail={
                     "from_event": event_id, "type": ev.type, "subject": ev.subject,
                     "action": payload.get("action", ""),
@@ -134,13 +135,13 @@ async def ingest(
             subject=ev.subject, link=ev.link or "",
             tx=getattr(ev, "summary", "") or ev.subject,
             payload=payload,
-            actor_ref=_ctx_actor(request), request_id=event_id,
+            actor_ref=_ctx_actor(request, source), request_id=event_id,
             dedupe_key=dedupe_key, graph_hops=graph_hops,
             parent_event_id=parent_event_id,
         )
         await event_action_repo.record(
             session, event_id=event_id, action="ingest",
-            actor_type="webhook", actor_ref=_ctx_actor(request),
+            actor_type="webhook", actor_ref=_ctx_actor(request, source),
             status="succeeded",
             detail={"source": source, "type": ev.type, "subject": ev.subject},
             request_id=event_id,
@@ -148,7 +149,7 @@ async def ingest(
         if parent_event_id:
             await event_action_repo.record(
                 session, event_id=event_id, action="linked",
-                actor_type="webhook", actor_ref=_ctx_actor(request),
+                actor_type="webhook", actor_ref=_ctx_actor(request, source),
                 status="succeeded",
                 detail={"closes_issue": closes_issue, "parent_event_id": parent_event_id},
                 request_id=event_id,
@@ -171,7 +172,7 @@ async def ingest(
             )
         else:
             dispatched = await _dispatch_to_agent(
-                session, source, ev, event_id, actor_ref=_ctx_actor(request),
+                session, source, ev, event_id, actor_ref=_ctx_actor(request, source),
             )
         out.append({
             "event_id": event_id, "status": stored.status,

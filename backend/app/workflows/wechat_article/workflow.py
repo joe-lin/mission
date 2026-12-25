@@ -105,8 +105,17 @@ def wechat_article_workflow() -> WorkflowDefinition:
         "调用 wechat-publisher 技能根据文案标题生成封面图；live 模式执行，dry_run 仅预览。",
         timeout_s=120,
     )
+    # 外发高风险写操作前必须人工确认（§7.1 P0 ⑥），避免 live 总闸开启后直接群发。
+    publish_gate = WorkflowNode(
+        id="publish-gate", name="人工确认发布", kind="human_gate", ref="publish-gate",
+        position={"x": 840.0, "y": 0.0}, depends_on=["cover"],
+        meta={
+            "prompt": "请人工确认文案与封面后再发布到公众号 / 头条（外部写操作不可逆）。",
+            "auth_scope": "outbound:send", "source": "builtin",
+        },
+    )
     layout = script_node(
-        "layout", "加字排版", "publish_article.py", 3, ["topic_article", "cover"],
+        "layout", "加字排版", "publish_article.py", 4, ["publish-gate"],
         "[加字排版] 基于文案：{{article}}；封面：{{cover}}",
         "调用 WeDraft render 排版、Mermaid 渲染、图片上传、微信兼容化，并存入草稿箱；"
         "dry_run 仅预览脚本内容。",
@@ -115,14 +124,14 @@ def wechat_article_workflow() -> WorkflowDefinition:
     # 公众号发布失败不应阻断头条发布（两者是并行的投递渠道）。
     layout.meta["on_failure"] = "skip"
     toutiao = script_node(
-        "toutiao", "发布头条", "publish_toutiao.py", 4, ["topic_article", "cover"],
+        "toutiao", "发布头条", "publish_toutiao.py", 4, ["publish-gate"],
         "[发布头条] 基于文案：{{article}}；封面：{{cover}}",
         "调用项目内 toutiao-publisher-maxpro 技能，复用文案与封面发布到今日头条；"
         "登录态外置复用，失败以 ❌ 返回并由引擎判为节点失败；dry_run 仅预览。",
         timeout_s=300,
     )
 
-    nodes = [topic_article, cover, layout, toutiao]
+    nodes = [topic_article, cover, publish_gate, layout, toutiao]
     edges = [
         WorkflowEdge(id=f"{dep}->{node.id}", source=dep, target=node.id)
         for node in nodes for dep in node.depends_on

@@ -1,7 +1,7 @@
 """事件收件箱 / 时间线 / 审批 / 分流规则（event-centric）。"""
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.responses import success
@@ -114,13 +114,25 @@ async def list_approvals(
     } for r in rows])
 
 
+def _server_actor(request: Request) -> str:
+    """审批人身份只由服务端会话派生；绝不采信 body.approver_ref 自报值。"""
+    from app.core.actor_ref import server_actor_ref
+    from app.core.principal import principal_scope
+    principal = getattr(request.state, "principal", None) or principal_scope.current()
+    return principal.actor_ref if principal else server_actor_ref(request)
+
+
 @router.post("/{event_key}/approvals")
 async def decide_approval(
-    event_key: str, body: ApprovalIn, session: AsyncSession = Depends(get_session),
+    event_key: str, body: ApprovalIn, request: Request,
+    session: AsyncSession = Depends(get_session),
 ):
+    from app.core.principal_invalidation import enforce_principal_freshness
+    await enforce_principal_freshness(request)
+    approver = _server_actor(request)
     row = await event_approval_repo.decide(
         session, event_id=event_key, action_type=body.action_type,
-        decision=body.decision, approver_ref=body.approver_ref,
+        decision=body.decision, approver_ref=approver,
         reason=body.reason,
     )
     from app.repositories import event_action_repo, event_repo
@@ -150,7 +162,7 @@ async def decide_approval(
     await event_action_repo.record(
         session, event_id=event_key,
         action="approval_decision", actor_type="human",
-        actor_ref=body.approver_ref or "user", status="succeeded",
+        actor_ref=approver, status="succeeded",
         detail={
             "action_type": body.action_type, "decision": body.decision,
             "reason": body.reason,
@@ -162,12 +174,16 @@ async def decide_approval(
 
 @router.post("/{event_key}/diff-review")
 async def review_diff(
-    event_key: str, body: DiffReviewIn,
+    event_key: str, body: DiffReviewIn, request: Request,
     session: AsyncSession = Depends(get_session),
 ):
     """审查 worktree diff：采纳应用到源仓库，或丢弃；结果写入时间线。"""
+    from app.core.principal_invalidation import enforce_principal_freshness
     from app.repositories import event_action_repo
     from app.services import diff_review_service
+
+    await enforce_principal_freshness(request)
+    approver = _server_actor(request)
 
     patch, source_cwd = body.patch, ""
     steps = await event_action_repo.timeline(session, event_key, limit=500)
@@ -180,7 +196,7 @@ async def review_diff(
         source_cwd = str(detail.get("source_cwd") or "")
     out = await diff_review_service.review(
         session, event_id=event_key, decision=body.decision, patch=patch,
-        source_cwd=source_cwd, actor_ref=body.approver_ref or "user",
+        source_cwd=source_cwd, actor_ref=approver,
         reason=body.reason,
     )
     return success(out)

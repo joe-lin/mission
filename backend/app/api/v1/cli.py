@@ -56,7 +56,7 @@ async def cli_approve(
             event_worker.notify()
         await event_action_repo.record(
             session, event_id=event_key, action="approval_decide",
-            actor_type="human", actor_ref=body.approver_ref or "cli",
+            actor_type="svc", actor_ref="svc:cli",
             status="succeeded", detail={
                 "action_type": body.action_type or "deploy",
                 "decision": decision, "reason": body.reason,
@@ -74,7 +74,7 @@ async def cli_workflow_start(
         out = await workflow_chat_service.launch(
             session, workflow_id=workflow_id, request=body.request,
             symbol=body.symbol, group_id=body.group_id, mode=body.mode,
-            actor_ref="cli",
+            actor_ref="svc:cli",
         )
     except ValueError as exc:
         return success({"ok": False, "error": str(exc)})

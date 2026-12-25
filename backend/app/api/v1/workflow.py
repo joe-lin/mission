@@ -670,6 +670,14 @@ async def stream_run(
     其数据库连接会被独占到流结束（最多 150s），多标签页/反复重连将耗尽连接池，
     拖慢普通刷新请求。每轮轮询用独立短会话，查询完立即归还连接。
     """
+    import settings
+    from app.core.errors import AppError
+
+    # §2 fail-closed 红线 1：认证态下 SSE 必须持有在 middleware reset 前捕获的 Principal
+    if settings.AUTH_ENABLED and settings.mission_policy_startup_check:
+        if getattr(request.state, "principal", None) is None:
+            raise AppError(code=40100, message="SSE 缺少已验证 Principal，拒绝建立流", http_status=401)
+
     from models import AsyncSessionFactory
 
     async def events():

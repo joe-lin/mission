@@ -250,6 +250,27 @@ def effective_mode(
     return "live" if live_enabled else "dry_run"
 
 
+def script_network_whitelisted(script_path: str, *, permissions: dict[str, Any] | None = None) -> bool:
+    """按 permissions.yaml:resources.script_network_whitelist 判定脚本联网白名单。
+
+    默认禁网（fail-closed）：只有精确命中白名单的预置脚本路径才允许 Landlock 放行 TCP；
+    用户 inline 脚本（script_path 为空）与未登记脚本一律禁网。
+    """
+    clean = str(script_path or "").strip().replace("\\", "/")
+    if not clean:
+        return False
+    perms = permissions or load_permissions()
+    patterns = ((perms.get("resources") or {}).get("script_network_whitelist") or [])
+    from fnmatch import fnmatchcase
+    for raw in patterns:
+        pat = str(raw).strip().replace("\\", "/")
+        if fnmatchcase(clean, pat):
+            return True
+        if pat.endswith("/**") and clean.startswith(pat[:-2]):
+            return True
+    return False
+
+
 def validate_live_gate(
     permissions: dict[str, Any], rules: dict[str, Any], *, live_enabled: bool, enforce: bool = False,
 ) -> str:

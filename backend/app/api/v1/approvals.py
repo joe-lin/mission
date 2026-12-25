@@ -4,6 +4,7 @@ from __future__ import annotations
 import uuid
 
 from fastapi import APIRouter, Depends, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -49,6 +50,11 @@ async def decide_tool_approval(
     session: AsyncSession = Depends(get_session),
 ):
     actor_ref, request_id = _ctx(request)
+    from app.core.principal_invalidation import enforce_principal_freshness
+    try:
+        await enforce_principal_freshness(request)
+    except PermissionError as exc:
+        return JSONResponse(status_code=403, content={"code": 40300, "message": str(exc)})
     try:
         result = await approval_service.resolve(
             session, approval_id=approval_id, decision=body.decision,

@@ -89,6 +89,9 @@ def _role_names(claims: Any) -> list[str]:
 def _claims_to_user(claims: Any, access_token: str | None = None) -> dict:
     sub = getattr(claims, "sub", "") or ""
     role_names = _role_names(claims)
+    organizations = list(getattr(claims, "organizations", []) or [])
+    scope_text = str(getattr(claims, "scope", "") or "")
+    scopes = [s for s in scope_text.split() if s]
     return {
         "sub": sub,
         "actor_ref": f"user:{sub}" if sub else "",
@@ -96,9 +99,14 @@ def _claims_to_user(claims: Any, access_token: str | None = None) -> dict:
         "username": getattr(claims, "username", "") or "",
         "email": getattr(claims, "email", "") or "",
         "picture": getattr(claims, "picture", "") or "",
-        "organizations": list(getattr(claims, "organizations", []) or []),
+        "organizations": organizations,
         "organization_roles": list(getattr(claims, "organization_roles", []) or []),
         "roles": role_names,
+        "scopes": scopes,
+        "org_id": str(organizations[0]) if organizations else "",
+        "team_id": str(getattr(claims, "team_id", "") or ""),
+        "token_exp": int(getattr(claims, "exp", 0) or 0),
+        "act": getattr(claims, "act", None),
         "is_admin": "admin" in role_names,
         "has_api_token": bool(access_token),
     }
@@ -135,6 +143,8 @@ async def callback(request: Request):
         from app.core import auth_session
         session = session_from_request(request) or {}
         session["user"] = _claims_to_user(claims, access_token)
+        # BFF 在登录/刷新/角色变更时单调递增 session_ordinal，供即时撤销判定
+        session["session_ordinal"] = int(session.get("session_ordinal") or 0) + 1
         auth_session.save(sid, session)  # 回写共享会话，确保多 worker 都能读到登录态
         response = RedirectResponse(LOGTO_POST_LOGOUT_REDIRECT_URI, status_code=302)
         set_cookie(response, sid)
@@ -155,6 +165,16 @@ async def sign_out(request: Request):
     except Exception:
         logger.exception("[auth] sign_out failed")
         url = LOGTO_POST_LOGOUT_REDIRECT_URI
+    # 显式撤销当前 Principal（共享存储，多副本立即生效）
+    principal = getattr(request.state, "principal", None)
+    if principal is not None:
+        try:
+            from models import AsyncSessionFactory
+            from app.core.principal_invalidation import invalidate
+            async with AsyncSessionFactory() as s:
+                await invalidate(s, principal=principal, reason="sign_out", actor_ref=principal.actor_ref)
+        except Exception:
+            logger.exception("[auth] sign_out invalidate failed")
     clear_session(request)
     response = RedirectResponse(url, status_code=302)
     delete_cookie(response)

@@ -7,7 +7,7 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 
-from sqlalchemy import or_, select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import scope as actor_scope
@@ -40,15 +40,52 @@ def _scope(actor_ref: str | None = None) -> str:
     return actor_scope.resolve_actor_ref(actor_ref)
 
 
-def _scoped_stmt(stmt, actor_ref: str):
-    """用户隔离：只看本人记录 + 历史全局记录（actor_ref 为空）。"""
+def _scoped_stmt(
+    stmt, actor_ref: str, *, principal=None, request_id: str = "", session_id: str = "",
+):
+    """三段式归属隔离 + legacy:unowned 灰度派生分支（§3.3 / Blocker 4、7）。
+
+    1. 本人资源：owner_ref == actor_ref（兼容 owner_ref 尚未回填的旧行）；
+    2. 同团队可见：visibility == team-visible AND org_id/team_id 与 Principal 一致；
+    3. admin 全量：config:global 直接放行；
+    4. 灰度派生分支：LEGACY_EMPTY_VISIBILITY=shared 时，legacy:unowned 行
+       若 request_id / (group_id, session_id) 命中当前会话链路则本人可捞回；
+       收口 admin_only 后关闭该分支。
+    """
     if not actor_ref:
         return stmt
-    return stmt.where(or_(
-        AuditLog.actor_ref == actor_ref,
-        AuditLog.actor_ref == "",
-        AuditLog.actor_ref.is_(None),
-    ))
+    from app.core.ownership import LEGACY_UNOWNED, legacy_empty_visibility
+    from app.core.principal import principal_scope
+
+    p = principal or principal_scope.current()
+    if p is not None and "config:global" in p.scopes:
+        return stmt
+    clauses = [
+        AuditLog.owner_ref == actor_ref,
+        and_(AuditLog.owner_ref.is_(None), AuditLog.actor_ref == actor_ref),
+    ]
+    if p is not None and p.org_id and p.team_id:
+        clauses.append(and_(
+            AuditLog.visibility == "team-visible",
+            AuditLog.org_id == p.org_id,
+            AuditLog.team_id == p.team_id,
+        ))
+    if legacy_empty_visibility() == "shared" and (request_id or session_id):
+        link = []
+        if request_id:
+            link.append(AuditLog.request_id == request_id)
+        if session_id:
+            link.append(AuditLog.target_id == session_id)
+        clauses.append(and_(
+            or_(
+                AuditLog.owner_ref == LEGACY_UNOWNED,
+                AuditLog.owner_ref.is_(None),
+                AuditLog.owner_ref == "",
+            ),
+            AuditLog.visibility == "private",
+            or_(*link),
+        ))
+    return stmt.where(or_(*clauses))
 
 
 def _owned(row: AuditLog, actor_ref: str) -> bool:
@@ -542,18 +579,24 @@ async def get_artifact(session: AsyncSession, artifact_id: str) -> dict | None:
             AuditLog.action == "workflow_artifact",
         ).order_by(AuditLog.id.desc()).limit(1)
     )).scalars().first()
-    return payload(row) if row else None
+    return ({**payload(row), "owner_ref": row.owner_ref or ""} if row else None)
 
 
-async def list_artifacts(session: AsyncSession, run_id: str = "") -> list[dict]:
+async def list_artifacts(
+    session: AsyncSession, run_id: str = "", *, owner_ref: str = "",
+) -> list[dict]:
     rows = (await session.execute(
         select(AuditLog).where(
             AuditLog.target_type == "workflow_artifact",
             AuditLog.action == "workflow_artifact",
         ).order_by(AuditLog.id)
     )).scalars().all()
-    items = [payload(r) for r in rows]
-    return [i for i in items if not run_id or i.get("run_id") == run_id]
+    items = [{**payload(r), "owner_ref": r.owner_ref or ""} for r in rows]
+    return [
+        i for i in items
+        if (not run_id or i.get("run_id") == run_id)
+        and (not owner_ref or i.get("owner_ref") == owner_ref)
+    ]
 
 
 async def insert_tool_call_audit(

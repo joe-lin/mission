@@ -719,16 +719,19 @@ async def _script_handler(inputs: dict, meta: dict) -> tuple[str, str]:
         return f"[{reason} · {language} 脚本预览]\n{_render_script_template(preview_source, inputs)[:2000]}", ""
 
     # Landlock 脚本沙箱：开关开启时必须能建沙箱，否则 fail-closed。
-    # 预置脚本文件（管理员维护、常需联网）默认放行网络；用户内联脚本默认禁网。
+    # 默认禁网：仅 permissions.yaml:script_network_whitelist 登记的预置脚本放行网络，
+    # meta.script_allow_net 只能进一步收紧，不能为未登记脚本放宽。
     sandbox = None
+    allow_net = False
     if settings.agent_script_sandbox_enabled:
         from agent.runtime import landlock_guard
+        from app.core import policy
         if not landlock_guard.available():
             raise RuntimeError(
                 "脚本沙箱已开启但内核 Landlock ABI < 4，拒绝执行脚本（fail-closed）"
             )
         scratch = _script_scratch_dir()
-        allow_net = bool(meta.get("script_allow_net", bool(script_path)))
+        allow_net = policy.script_network_whitelisted(path_value) and bool(meta.get("script_allow_net", True))
         sandbox = {"writable_dir": str(scratch), "allow_net": allow_net}
 
     emit = ctx.get("emit")
@@ -736,7 +739,7 @@ async def _script_handler(inputs: dict, meta: dict) -> tuple[str, str]:
         emit({
             "event": "script_exec", "language": language,
             "timeout_s": timeout_s, "script_path": path_value,
-            "sandboxed": bool(sandbox),
+            "sandboxed": bool(sandbox), "allow_net": allow_net,
         })
     output, error = await asyncio.to_thread(
         _execute_script_sync, language=language, script=rendered,

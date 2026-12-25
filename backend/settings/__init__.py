@@ -206,6 +206,8 @@ manifest_enforcement_enabled = _bool("MANIFEST_ENFORCEMENT_ENABLED", False)
 # 启动时拉取 Logto API Resource scopes 与 permissions.yaml 做交集校验（fail-closed）。
 # 生产必须显式开启；本地 dev / CI 未接 Logto 时保持关闭，仅做本地策略文件一致性校验。
 mission_policy_startup_check = _bool("MISSION_POLICY_STARTUP_CHECK", False)
+# 即时撤销共享存储（principal_invalidation）前置校验；生产 AUTH_ENABLED=true 时必须开启。
+principal_invalidation_enabled = _bool("PRINCIPAL_INVALIDATION_ENABLED", False)
 # 存量空归属行灰度可见性：默认 shared（本人按 request_id/session_id 可捞回），
 # 归因覆盖率达标后切 admin_only。
 legacy_empty_visibility = _get("LEGACY_EMPTY_VISIBILITY", "shared").strip().lower()

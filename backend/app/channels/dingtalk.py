@@ -93,14 +93,21 @@ class DingtalkChannel:
         # Stream 入站时保存的 sessionWebhook 比 .env 静态地址更新（后者会过期报 300001）。
         # 有会话上下文时优先用它；显式 options.webhook 仅作无会话时的兜底。
         if session is not None:
+            sid = str(message.session_id or "")
             try:
                 from app.repositories import chat_repo
                 saved = await chat_repo.get_dingtalk_session_webhooks(session)
-                if saved:
-                    chosen = saved.get(str(message.session_id or "")) if message.session_id else ""
-                    chosen = chosen or list(saved.values())[-1]
+                if sid:
+                    # 有会话上下文时只使用本会话的 sessionWebhook，绝不回落到其它会话
+                    # （否则会把回复投递到无关群/个人，造成跨会话串扰）。
+                    chosen = saved.get(sid)
                     if chosen:
                         webhook = str(chosen)
+                    else:
+                        return DeliveryResult(self.name, False, error="no_session_webhook")
+                elif saved:
+                    # 无会话上下文时也不猜测任意会话，只用显式静态兜底 webhook。
+                    pass
             except Exception as exc:  # noqa: BLE001 - 读取失败退回静态配置
                 logger.warning("read saved dingtalk webhook failed: %s", exc)
         if not webhook:

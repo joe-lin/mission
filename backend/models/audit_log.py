@@ -21,6 +21,9 @@ class AuditLog(Base):
         # 链路复盘 / 案例库：按 action + target_type 过滤、id 倒序；id 紧随前导列，
         # 避免 ORDER BY id DESC 触发临时排序（案例分析页加载慢的根因）。
         Index("ix_audit_log_action_type_id", "action", "target_type", "id"),
+        # 归属隔离与团队可见（§3.3 / §7.0 Blocker 7）
+        Index("ix_audit_log_owner_team_visibility", "owner_ref", "team_id", "visibility"),
+        Index("ix_audit_log_team_visibility_occurred", "team_id", "visibility", "occurred_at"),
         CheckConstraint("version >= 1", name="ck_audit_log_version"),
     )
 
@@ -35,3 +38,7 @@ class AuditLog(Base):
     after_json: Mapped[Optional[str]] = mapped_column(JSONText, nullable=True)
     actor_ref: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     request_id: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    owner_ref: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    org_id: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    team_id: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    visibility: Mapped[str] = mapped_column(Text, nullable=False, default="private", server_default="private")
