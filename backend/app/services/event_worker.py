@@ -93,6 +93,26 @@ async def _merge_same_event(session: AsyncSession, row, ext: dict, defaults: dic
     return others
 
 
+async def _event_owner_ref(session: AsyncSession, row) -> str:
+    """从事件载荷或审计行推导归属（§9 test_worker_claim_ownership）。"""
+    payload = _load_payload(row)
+    direct = str(payload.get("owner_ref") or "")
+    if direct:
+        return direct
+    from sqlalchemy import select
+    from models.audit_log import AuditLog
+
+    found = (await session.execute(
+        select(AuditLog.owner_ref).where(
+            AuditLog.event_id == row.event_id,
+            AuditLog.owner_ref.is_not(None),
+            AuditLog.owner_ref != "",
+            AuditLog.owner_ref != "legacy:unowned",
+        ).order_by(AuditLog.id).limit(1)
+    )).scalar_one_or_none()
+    return str(found or "")
+
+
 async def run_once(session: AsyncSession, *, limit: int = 5) -> int:
     """每条事件拆成三段短事务：准备→提交释放锁→无事务调 agent→新会话写结果。
 
@@ -104,7 +124,20 @@ async def run_once(session: AsyncSession, *, limit: int = 5) -> int:
     processed = 0
     for row in rows:
         event_id = row.event_id
+        p_token = None
         try:
+            from app.core.principal import Principal, principal_scope
+
+            # 用独立短会话读归属，避免在外层 session 上开启读事务而持有旧快照
+            async with AsyncSessionFactory() as owner_session:
+                owner_ref = await _event_owner_ref(owner_session, row)
+            worker_principal = Principal(
+                kind="sys", id="worker", actor_ref="sys:worker",
+                scopes=frozenset(), on_behalf_of=owner_ref,
+            )
+            # 只绑定 Principal 以传递 owner_ref；不设 actor_scope，避免事件仓库
+            # 按 actor_ref 过滤掉 svc:* 入站事件（Worker 全局领取语义）。
+            p_token = principal_scope.bind(worker_principal)
             ext = rule_extensions.match(row.source, row.type)
             defaults = rule_extensions.defaults()
             blocked = await _gate(session, row, ext, defaults)
@@ -150,6 +183,10 @@ async def run_once(session: AsyncSession, *, limit: int = 5) -> int:
                     status="failed", detail={"error": str(exc)[:500]},
                 )
                 await error_session.commit()
+        finally:
+            if p_token is not None:
+                from app.core.principal import principal_scope
+                principal_scope.reset(p_token)
     return processed
 
 
@@ -259,7 +296,7 @@ async def _prepare(session: AsyncSession, row, ext: dict, defaults: dict) -> dic
         session, event_id=row.event_id, action="dispatch", status="succeeded",
         detail={
             "kernel": "autoloop", "rules_version": rules_version, "ext_id": ext.get("id", ""),
-            "agent_id": agent_id, "cwd": cwd, "skills": skills, "mode": mode,
+            "principal": "sys:worker", "agent_id": agent_id, "cwd": cwd, "skills": skills, "mode": mode,
         },
     )
 

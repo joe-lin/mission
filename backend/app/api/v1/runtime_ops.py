@@ -60,6 +60,18 @@ def _require_config_scope(request: Request) -> None:
         raise AppError(code=40300, message="需要 config:global 权限", http_status=403)
 
 
+async def _audit_admin_action(request: Request, action: str, detail: dict | None = None) -> None:
+    """管理员操作留痕（与 401/403、审批拒绝共用统一 timeline）。"""
+    from app.core.security_audit import record_security_audit
+
+    actor_ref, request_id = _ctx(request)
+    await record_security_audit(
+        action="admin_action", target_type="admin",
+        target_id=action, detail={"action": action, **(detail or {})},
+        actor_ref=actor_ref, request_id=request_id,
+    )
+
+
 @router.get("/outbox/tasks")
 async def list_outbox_tasks(
     request: Request, status: str = "", session: AsyncSession = Depends(get_session)
@@ -92,6 +104,9 @@ async def drain_outbox(
     request: Request, limit: int = 4, session: AsyncSession = Depends(get_session)
 ):
     """恢复 pending/过期 leased 任务；topic 语义与后台 Worker 完全一致。"""
+    from app.core.principal_invalidation import enforce_principal_freshness
+
+    await enforce_principal_freshness(request)
     _require_config_scope(request)
     actor_ref, request_id = _ctx(request)
     claimed = await outbox_service.claim(session, worker_id=f"api-drain:{request_id or 'local'}", limit=limit)
@@ -113,6 +128,7 @@ async def drain_outbox(
             error = f"{type(exc).__name__}: {exc}"
             updated = await outbox_service.fail(session, task_id, error)
             results.append({"task_id": task_id, "status": updated["status"], "error": error})
+    await _audit_admin_action(request, "outbox_drain", {"claimed": len(claimed)})
     return success({"claimed": len(claimed), "results": results})
 
 
@@ -189,12 +205,18 @@ async def put_dingtalk_allowlist(
 ):
     """覆盖钉钉 allowlist（append-only 配置行，留痕可审计）。"""
     import settings as app_settings
+    from app.core.principal_invalidation import enforce_principal_freshness
+
+    await enforce_principal_freshness(request)
     _require_config_scope(request)
     actor_ref, request_id = _ctx(request)
     cfg = await chat_repo.save_dingtalk_allowlist(
         session, user_ids=body.user_ids, chat_ids=body.chat_ids,
         allow_all=body.allow_all, actor_ref=actor_ref, request_id=request_id,
     )
+    await _audit_admin_action(request, "dingtalk_allowlist_update", {
+        "user_ids": body.user_ids, "chat_ids": body.chat_ids, "allow_all": body.allow_all,
+    })
     return success({**cfg, "env_allow_all": app_settings.dingtalk_allow_all_users})
 
 
@@ -226,6 +248,51 @@ async def list_artifacts(
 @router.get("/metrics")
 async def get_metrics():
     return success(metrics.snapshot())
+
+
+@router.get("/security-audit")
+async def get_security_audit(
+    request: Request, action: str = "", actor_ref: str = "", limit: int = 200,
+    session: AsyncSession = Depends(get_session),
+):
+    """管理员统一安全审计视图：401/403、审批拒绝/撤销、管理员操作、外发与删除。
+
+    仅 config:global 可见（P3 ②）；返回统一 timeline 投影的安全类事件与链完整性。
+    """
+    from sqlalchemy import select
+    from app.core.audit_hash import verify_audit_chain
+    from app.core.principal_invalidation import enforce_principal_freshness
+    from app.core.timeline_projection import SECURITY_ACTIONS
+    from app.repositories import audit_repo
+    from models.audit_log import AuditLog
+
+    await enforce_principal_freshness(request)
+    _require_config_scope(request)
+    stmt = select(AuditLog).where(
+        AuditLog.action.in_(
+            [action] if action in SECURITY_ACTIONS else sorted(SECURITY_ACTIONS)
+        )
+    )
+    if actor_ref:
+        stmt = stmt.where(AuditLog.actor_ref == actor_ref)
+    stmt = stmt.order_by(AuditLog.id.desc()).limit(max(1, min(int(limit or 200), 1000)))
+    rows = list((await session.execute(stmt)).scalars().all())
+    chain_ok, chain_errors = await verify_audit_chain(session)
+    return success({
+        "actions": sorted(SECURITY_ACTIONS),
+        "total": len(rows),
+        "chain_ok": chain_ok,
+        "chain_errors": chain_errors[:10],
+        "items": [
+            {
+                "id": int(r.id), "action": r.action, "occurred_at": r.occurred_at,
+                "actor_ref": r.actor_ref, "owner_ref": r.owner_ref,
+                "target_type": r.target_type, "target_id": r.target_id,
+                "request_id": r.request_id, "payload": audit_repo.payload_of(r),
+            }
+            for r in rows
+        ],
+    })
 
 
 @router.get("/runs/{run_key}/timeline")

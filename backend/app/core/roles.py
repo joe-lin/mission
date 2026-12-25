@@ -77,3 +77,29 @@ def is_admin(request: Request) -> bool:
     # 兼容老会话/未刷新 is_admin：直接从 organization_roles claim 判定。
     # 这样即使会话是旧代码写入的（roles=[]、is_admin=false），只要 claim 含 admin 仍生效。
     return "admin" in extract_role_names(user.get("organization_roles"))
+
+
+def require_config_scope(request: Request) -> None:
+    """P1 统一管理员判定：认证态只认 Principal.scopes 中的 config:global。
+
+    缺项或缺少 Principal 均 fail-closed（403）；AUTH_ENABLED=false /
+    MISSION_POLICY_STARTUP_CHECK=false 时回退旧组织角色判定以支持本地开发。
+    """
+    import settings
+    from app.core.errors import AppError
+    from app.core.principal import PrincipalScopeError, principal_scope, require_scopes
+
+    principal = getattr(request.state, "principal", None) or principal_scope.current()
+    if settings.AUTH_ENABLED and settings.mission_policy_startup_check:
+        if principal is None:
+            raise AppError(
+                code=40300, message="缺少已验证 Principal，拒绝 config:global 操作",
+                http_status=403,
+            )
+        try:
+            require_scopes(principal, "config:global")
+        except PrincipalScopeError as exc:
+            raise AppError(code=40300, message=str(exc), http_status=403) from exc
+        return
+    if not is_admin(request):
+        raise AppError(code=40300, message="需要 config:global 权限", http_status=403)

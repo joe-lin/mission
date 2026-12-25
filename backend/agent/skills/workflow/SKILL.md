@@ -1,6 +1,9 @@
 ---
 name: workflow
 description: 把入参已明确的任务交给 Mission 后台工作流执行；入参缺失时先在对话里追问，不得直接启动工作流。
+permissions: []
+risk_level: low
+approval_required: false
 ---
 
 # 工作流技能

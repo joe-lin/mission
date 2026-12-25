@@ -30,12 +30,13 @@ from sqlalchemy import text
 
 from app.api.v1 import (
     approvals, auth, memory, agents, workflow, runtime_ops, timers, sources,
-    agent_adapters, connectors, event_inbox, chat, cli, trace,
+    agent_adapters, connectors, event_inbox, chat, cli, trace, privacy,
 )
 from agent.runtime.contracts import AgentRateLimitError, AgentRunError
 from dependencies import get_current_user, require_agent_token
 from settings import AUTH_ENABLED
 from app.core.errors import AppError
+from app.core.principal import PrincipalScopeError
 from app.core.logging import RequestIDMiddleware, build_log_config, get_logger
 from app.core import scope as actor_scope
 from app.core.responses import success
@@ -176,6 +177,7 @@ async def actor_scope_middleware(request: Request, call_next):
 
     actor_ref = ""
     principal = None
+    rid = getattr(request.state, "request_id", "")
     if AUTH_ENABLED:
         try:
             from app.core.auth_session import session_from_request, sid_from_request
@@ -183,6 +185,10 @@ async def actor_scope_middleware(request: Request, call_next):
             principal = principal_from_session(session, sid=sid_from_request(request))
             actor_ref = principal.actor_ref if principal else ""
         except PrincipalScopeError as exc:
+            await _audit_denied(
+                request, actor_ref="", request_id=rid, status=403,
+                reason=str(exc),
+            )
             return JSONResponse(status_code=403, content={"code": 40300, "message": str(exc)})
         except Exception:  # noqa: BLE001 - 鉴权依赖异常时按未登录处理，路由仍会正常鉴权
             principal = None
@@ -191,10 +197,31 @@ async def actor_scope_middleware(request: Request, call_next):
     p_token = principal_scope.bind(principal)
     token = actor_scope.set_actor_ref(actor_ref)
     try:
-        return await call_next(request)
+        response = await call_next(request)
+        if response.status_code in (401, 403) and not getattr(request.state, "auth_denied_logged", False):
+            await _audit_denied(
+                request, actor_ref=actor_ref, request_id=rid,
+                status=response.status_code, reason="",
+            )
+        return response
     finally:
         actor_scope.reset_actor_ref(token)
         principal_scope.reset(p_token)
+
+
+async def _audit_denied(
+    request: Request, *, actor_ref: str, request_id: str, status: int, reason: str,
+) -> None:
+    from app.core.security_audit import record_security_audit
+    await record_security_audit(
+        action="auth_denied", target_type="http_request",
+        target_id=f"{request.method} {request.url.path}",
+        detail={
+            "method": request.method, "path": request.url.path,
+            "status": status, "reason": reason[:500],
+        },
+        actor_ref=actor_ref, request_id=request_id,
+    )
 
 
 # auth 路由本身公开（登录/回调/登出/me）；业务路由在认证开启时统一要求登录。
@@ -207,6 +234,7 @@ app.include_router(agents.router, prefix="/api/v1", dependencies=_auth_deps)
 app.include_router(workflow.router, prefix="/api/v1", dependencies=_auth_deps)
 app.include_router(runtime_ops.router, prefix="/api/v1", dependencies=_auth_deps)
 app.include_router(trace.router, prefix="/api/v1", dependencies=_auth_deps)
+app.include_router(privacy.router, prefix="/api/v1", dependencies=_auth_deps)
 app.include_router(timers.router, prefix="/api/v1", dependencies=_auth_deps)
 app.include_router(sources.router, prefix="/api/v1")
 app.include_router(agent_adapters.router, prefix="/api/v1", dependencies=_auth_deps)
@@ -241,6 +269,25 @@ async def ready():
             status_code=503,
             content={"code": 50300, "message": "数据库不可用", "data": None},
         )
+
+
+@app.exception_handler(PrincipalScopeError)
+async def handle_principal_scope_error(request: Request, exc: PrincipalScopeError):
+    """身份/Principal 校验失败统一 403，不回落成 500（fail-closed）。"""
+    from app.core.security_audit import record_security_audit
+    request.state.auth_denied_logged = True
+    await record_security_audit(
+        action="auth_denied", target_type="http_request",
+        target_id=f"{request.method} {request.url.path}",
+        detail={"method": request.method, "path": request.url.path,
+                "status": 403, "reason": str(exc)[:500]},
+        actor_ref=str(getattr(getattr(request.state, "principal", None), "actor_ref", "") or ""),
+        request_id=getattr(request.state, "request_id", ""),
+    )
+    return JSONResponse(
+        status_code=403,
+        content={"code": 40300, "message": str(exc), "data": None},
+    )
 
 
 @app.exception_handler(AppError)

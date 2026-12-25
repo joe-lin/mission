@@ -6,6 +6,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.core.errors import ValidationError
+from app.repositories import audit_repo
 from app.services import connector_service
 
 
@@ -17,6 +18,7 @@ async def db_session(migrated_engine):
             "DELETE FROM audit_log WHERE target_type='app_config' "
             "AND target_id IN ('custom_mcp', 'dingtalk_stream_status')"
         ))
+        await s.execute(text("DELETE FROM service_heartbeat"))
         await s.commit()
         yield s
 
@@ -83,9 +85,9 @@ async def test_api_lists_and_saves_connectors(app_client):
 
 @pytest.mark.asyncio
 async def test_worker_publishes_dingtalk_status_to_shared_store(db_session, monkeypatch):
-    """worker 把状态快照写入共享 app_config，API 进程可读到。"""
+    """worker 把状态快照写入 service_heartbeat，不再污染 audit_log。"""
     import settings
-    from app.repositories import chat_repo
+    from app.repositories import heartbeat_repo
     from app.services import dingtalk_stream
 
     monkeypatch.setattr(settings, "dingtalk_client_id", "cid-shared-test")
@@ -94,14 +96,13 @@ async def test_worker_publishes_dingtalk_status_to_shared_store(db_session, monk
     client._task = asyncio.create_task(asyncio.sleep(60))  # running=True
     try:
         await client.publish_status()
-        row = await chat_repo.latest_app_config(
-            db_session, dingtalk_stream.STATUS_TARGET_ID
-        )
-        assert row is not None
-        data = chat_repo.payload(row)
+        data = await heartbeat_repo.latest_heartbeat(db_session, dingtalk_stream.STATUS_TARGET_ID)
+        assert data is not None
         assert data["state"] == "connected"
         assert data["running"] is True
         assert data["published_at"] > 0
+        status_rows = await audit_repo.list_by_action(db_session, "status")
+        assert not [r for r in status_rows if r.target_id == dingtalk_stream.STATUS_TARGET_ID]
     finally:
         client._task.cancel()
         try:
@@ -116,13 +117,13 @@ async def test_dingtalk_live_reads_shared_status_and_expires(db_session, monkeyp
     import time
 
     import settings
-    from app.repositories import chat_repo
+    from app.repositories import heartbeat_repo
 
     monkeypatch.setattr(settings, "dingtalk_stream_enabled", True)
     monkeypatch.setattr(settings, "dingtalk_client_id", "cid-live-test")
     monkeypatch.setattr(settings, "dingtalk_client_secret", "secret-live-test")
 
-    await chat_repo.insert_app_config(db_session, "dingtalk_stream_status", {
+    await heartbeat_repo.upsert_heartbeat(db_session, "dingtalk_stream_status", {
         "action": "status", "state": "connected", "running": True,
         "published_at": time.time(), "last_error": None,
     })
@@ -134,7 +135,7 @@ async def test_dingtalk_live_reads_shared_status_and_expires(db_session, monkeyp
     assert dt["live"] is True
     assert dt["status"] == "online"
 
-    await chat_repo.insert_app_config(db_session, "dingtalk_stream_status", {
+    await heartbeat_repo.upsert_heartbeat(db_session, "dingtalk_stream_status", {
         "action": "status", "state": "connected", "running": True,
         "published_at": time.time() - 200,  # 超过 STATUS_STALE_S
     })

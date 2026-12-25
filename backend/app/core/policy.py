@@ -214,6 +214,20 @@ def validate_scope_schema(permissions: dict[str, Any], remote_scopes: set[str] |
         for scope in (spec or {}).get("scopes") or []:
             if str(scope) not in declared:
                 raise PolicySchemaError(f"resources.tools.{tool} 引用未登记 scope: {scope}")
+    for i, spec in enumerate((permissions.get("resources") or {}).get("mcp_risk") or []):
+        for scope in (spec or {}).get("scopes") or []:
+            if str(scope) not in declared:
+                raise PolicySchemaError(f"resources.mcp_risk[{i}] 引用未登记 scope: {scope}")
+    outbound = permissions.get("outbound") or {}
+    if outbound.get("default_effect") != "deny" or outbound.get("body_binding") is not True:
+        raise PolicySchemaError("outbound 必须 default_effect: deny 且 body_binding: true")
+    channels = outbound.get("channels")
+    if not isinstance(channels, dict) or not channels:
+        raise PolicySchemaError("permissions.yaml 缺少 outbound.channels 外发通道登记")
+    for channel, spec in channels.items():
+        for scope in (spec or {}).get("scopes") or []:
+            if str(scope) not in declared:
+                raise PolicySchemaError(f"outbound.channels.{channel} 引用未登记 scope: {scope}")
     obo = permissions.get("on_behalf_of") or {}
     if obo.get("default") != "deny" or obo.get("require_act_claim") is not True:
         raise PolicySchemaError("on_behalf_of 必须 default: deny 且 require_act_claim: true")
@@ -229,6 +243,20 @@ def validate_scope_schema(permissions: dict[str, Any], remote_scopes: set[str] |
         raise PolicySchemaError("approval_args_canonical.yaml 缺少合法 canonical_version")
     if not isinstance(canonical.get("semantic_field_allowlist"), dict):
         raise PolicySchemaError("approval_args_canonical.yaml 缺少 semantic_field_allowlist")
+    retention = permissions.get("audit_retention") or {}
+    if retention.get("partition_by") != "occurred_at" or int(retention.get("archive_after_days") or 0) <= 0:
+        raise PolicySchemaError("audit_retention 必须 partition_by: occurred_at 且 archive_after_days > 0")
+    alert_rel = str(retention.get("alert_rules_file") or "")
+    if not alert_rel or not (BACKEND_ROOT / alert_rel).is_file():
+        raise PolicySchemaError(f"审计告警规则文件缺失: {alert_rel}")
+    privacy = permissions.get("privacy") or {}
+    if int(privacy.get("backup_retention_days") or 0) <= 0:
+        raise PolicySchemaError("privacy.backup_retention_days 必须大于 0（备份 TTL）")
+    legacy = str(permissions.get("legacy_empty_visibility") or "").strip().lower()
+    if legacy not in ("shared", "admin_only"):
+        raise PolicySchemaError("legacy_empty_visibility 仅允许 shared / admin_only")
+    if os.getenv("MISSION_ENV", "").lower() in ("prod", "production") and legacy != "admin_only":
+        raise PolicySchemaError("生产环境 legacy_empty_visibility 必须收口为 admin_only（P3 ②）")
 
 
 def effective_mode(
@@ -248,6 +276,43 @@ def effective_mode(
             )
         return "dry_run"
     return "live" if live_enabled else "dry_run"
+
+
+def manifest_enforcement_enabled(permissions: dict[str, Any] | None = None) -> bool:
+    """manifest 声明是否进入 fail-closed 真执行（settings 与 yaml 任一开启即开启）。"""
+    import settings
+
+    perms = permissions or load_permissions()
+    startup = perms.get("startup_check") or {}
+    yaml_flag = bool(startup.get("manifest_enforcement_enabled", perms.get("manifest_enforcement_enabled", False)))
+    return bool(getattr(settings, "manifest_enforcement_enabled", False)) or yaml_flag
+
+
+def resource_spec(name: str, *, permissions: dict[str, Any] | None = None) -> dict[str, Any]:
+    """取 permissions.yaml:resources.tools 中该实体的策略声明（缺失返回空映射）。"""
+    perms = permissions or load_permissions()
+    tools = ((perms.get("resources") or {}).get("tools") or {})
+    clean = str(name or "")
+    if clean.startswith("mcp__"):
+        return mcp_tool_spec(clean, permissions=perms)
+    spec = tools.get(clean)
+    return spec if isinstance(spec, dict) else {}
+
+
+def mcp_tool_spec(tool_name: str, *, permissions: dict[str, Any] | None = None) -> dict[str, Any]:
+    """MCP 逐工具风险分级：首个匹配的 mcp_risk 规则生效，未命中回落 mcp:*。"""
+    from fnmatch import fnmatchcase
+
+    perms = permissions or load_permissions()
+    clean = str(tool_name or "")
+    for spec in ((perms.get("resources") or {}).get("mcp_risk") or []):
+        if not isinstance(spec, dict):
+            continue
+        pat = str(spec.get("pattern") or "")
+        if pat and fnmatchcase(clean, pat):
+            return spec
+    fallback = ((perms.get("resources") or {}).get("tools") or {}).get("mcp:*") or {}
+    return fallback if isinstance(fallback, dict) else {}
 
 
 def script_network_whitelisted(script_path: str, *, permissions: dict[str, Any] | None = None) -> bool:

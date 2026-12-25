@@ -15,6 +15,9 @@ metadata:
 agent_created: true
 compatibility: Python 3.10+, playwright, 本机安装 Google Chrome（或 Playwright 自带 Chromium）
 allowed-tools: execute_shell, create_file, read_file
+permissions: [network_write]
+risk_level: high
+approval_required: true
 ---
 
 # 今日头条文章发布技能 (Toutiao Publisher)

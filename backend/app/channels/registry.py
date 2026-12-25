@@ -61,6 +61,58 @@ def configured() -> list[tuple[str, dict[str, Any]]]:
     return [("local_event", {})]
 
 
+async def _audit_delivery(
+    *, name: str, message: ChannelMessage, result: DeliveryResult,
+    session: AsyncSession | None, actor_ref: str, request_id: str,
+    context_id: str = "", approval_id: str = "",
+) -> None:
+    """每次外发落 outbound_delivery 审计：通道、目标、正文 hash、审批票据、结果。"""
+    import hashlib
+    import json
+    from datetime import datetime, timezone
+
+    from app.core.security_audit import record_security_audit
+
+    body = str(getattr(message, "text", "") or "")
+    body_hash = hashlib.sha256(body.encode("utf-8")).hexdigest()
+    detail = {
+        "channel": name,
+        "target": str(getattr(message, "session_id", "") or getattr(message, "event_id", "") or ""),
+        "title": str(getattr(message, "title", "") or ""),
+        "body_sha256": body_hash,
+        "context_id": context_id,
+        "approval_id": approval_id,
+        "delivered": bool(result.delivered),
+        "error": result.error or "",
+        "signed_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    }
+    target_id = f"{name}:{body_hash[:12]}"
+    if session is not None:
+        try:
+            from app.repositories import audit_repo
+            await audit_repo.insert_audit(session, {
+                "event_id": getattr(message, "event_id", None) or None,
+                "action": "outbound_delivery",
+                "target_type": "outbound",
+                "target_id": target_id,
+                "occurred_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3],
+                "before_json": "{}",
+                "after_json": json.dumps(detail, ensure_ascii=False),
+                "actor_ref": actor_ref or "",
+                "request_id": request_id or "",
+            })
+            await session.flush()
+            return
+        except Exception:  # noqa: BLE001 - 审计失败回落独立会话或忽略
+            pass
+    await record_security_audit(
+        action="outbound_delivery", target_type="outbound",
+        target_id=target_id, detail=detail,
+        actor_ref=actor_ref, request_id=request_id,
+        event_id=getattr(message, "event_id", None) or None,
+    )
+
+
 async def deliver(
     message: ChannelMessage,
     *,
@@ -81,12 +133,47 @@ async def deliver(
         if adapter is None:
             results.append(DeliveryResult(name, False, error="unknown_channel"))
             continue
+        # P2 ①：外发通道必须先过 OutboundPolicy（正文绑定审批 + scope 校验）
+        context_id = ""
+        approval_id = ""
+        if name != "local_event":
+            from app.core.outbound_policy import authorize as authorize_outbound, check as check_outbound
+            from app.core.principal import principal_scope
+
+            principal = principal_scope.current()
+            if session is None:
+                verdict = check_outbound(name, message, principal=principal, approval_granted=False)
+            else:
+                verdict = await authorize_outbound(
+                    session, name, message, actor_ref=actor_ref,
+                    request_id=request_id, principal=principal,
+                )
+            context_id, approval_id = verdict.context_id, verdict.approval_id
+            if not verdict.allowed:
+                denied = DeliveryResult(
+                    name, False,
+                    detail={"reason": verdict.reason, "risk": verdict.risk, "context_id": verdict.context_id},
+                    error="outbound_policy_denied",
+                )
+                results.append(denied)
+                await _audit_delivery(
+                    name=name, message=message, result=denied, session=session,
+                    actor_ref=actor_ref, request_id=request_id,
+                    context_id=context_id, approval_id=approval_id,
+                )
+                continue
         try:
-            results.append(await adapter.send(
+            result = await adapter.send(
                 message, options=opts, session=session,
                 actor_ref=actor_ref, request_id=request_id,
-            ))
+            )
         except Exception as exc:  # noqa: BLE001 - 单通道失败不影响其他通道
             logger.warning("channel %s failed: %s", name, exc)
-            results.append(DeliveryResult(name, False, error=f"{type(exc).__name__}: {exc}"))
+            result = DeliveryResult(name, False, error=f"{type(exc).__name__}: {exc}")
+        results.append(result)
+        await _audit_delivery(
+            name=name, message=message, result=result, session=session,
+            actor_ref=actor_ref, request_id=request_id,
+            context_id=context_id, approval_id=approval_id,
+        )
     return results

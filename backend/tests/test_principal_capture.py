@@ -150,3 +150,32 @@ async def test_enforce_principal_freshness_invalidated(db_session, monkeypatch):
     await invalidate(db_session, principal=p, reason="revoke")
     with pytest.raises(PrincipalScopeError, match="已被撤销"):
         await enforce_principal_freshness(request)
+
+
+def test_require_config_scope_replaces_is_admin_in_auth_mode(monkeypatch):
+    import settings
+    from types import SimpleNamespace
+    from app.core.errors import AppError
+    from app.core.roles import require_config_scope
+
+    monkeypatch.setattr(settings, "AUTH_ENABLED", True)
+    monkeypatch.setattr(settings, "mission_policy_startup_check", True)
+    no_principal = SimpleNamespace(state=SimpleNamespace(principal=None))
+    with pytest.raises(AppError) as exc:
+        require_config_scope(no_principal)
+    assert exc.value.http_status == 403
+
+    normal = SimpleNamespace(state=SimpleNamespace(principal=_p_user()))
+    with pytest.raises(AppError, match="config:global"):
+        require_config_scope(normal)
+
+    admin = SimpleNamespace(state=SimpleNamespace(principal=_p_admin()))
+    require_config_scope(admin)
+
+
+def _p_user():
+    return Principal(kind="user", id="u1", actor_ref="user:u1", scopes=frozenset())
+
+
+def _p_admin():
+    return Principal(kind="user", id="a1", actor_ref="user:a1", scopes=frozenset({"config:global"}))

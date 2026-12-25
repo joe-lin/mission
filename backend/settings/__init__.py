@@ -210,7 +210,11 @@ mission_policy_startup_check = _bool("MISSION_POLICY_STARTUP_CHECK", False)
 principal_invalidation_enabled = _bool("PRINCIPAL_INVALIDATION_ENABLED", False)
 # 存量空归属行灰度可见性：默认 shared（本人按 request_id/session_id 可捞回），
 # 归因覆盖率达标后切 admin_only。
-legacy_empty_visibility = _get("LEGACY_EMPTY_VISIBILITY", "shared").strip().lower()
+# P3 ② 口径收口：灰度期可临时设 shared；目标态默认 admin_only
+legacy_empty_visibility = _get("LEGACY_EMPTY_VISIBILITY", "admin_only").strip().lower()
+# 数据库级 WORM 触发器（禁 UPDATE/DELETE audit_log），仅生产开启；
+# 与 prev_hash/row_hash 哈希链配合构成 append-only 审计存储。
+audit_worm_enabled = _bool("AUDIT_WORM_ENABLED", False)
 
 # ── 意图识别体系（docs/intent-redesign.md）──────────────────────────────
 # 阶段一默认 shadow：classify() 只写 intent_trace 审计，不参与实际路由。
@@ -377,7 +381,10 @@ LOGTO_RESOURCE_INDICATOR = _get("LOGTO_RESOURCE_INDICATOR", "https://mission.api
 LOGTO_M2M_APP_ID = _get("LOGTO_M2M_APP_ID").strip()
 LOGTO_M2M_APP_SECRET = _get("LOGTO_M2M_APP_SECRET").strip()
 AUTH_SESSION_SECRET = _get("AUTH_SESSION_SECRET").strip()
-AUTH_SESSION_TTL = int(_get("AUTH_SESSION_TTL", str(14 * 86400)))
+# 短 TTL + refresh rotation：BFF 会话默认 2 小时，刷新时单调递增 session_ordinal
+# 并写共享撤销票据（principal_invalidation），旧 Principal 立即作废。
+AUTH_SESSION_TTL = int(_get("AUTH_SESSION_TTL", str(2 * 3600)))
+AUTH_REFRESH_ROTATION_ENABLED = _bool("AUTH_REFRESH_ROTATION_ENABLED", True)
 AUTH_COOKIE_NAME = "mission_session"
 
 # Logto 托管页面：登录后改密码（Account Center）与忘记密码（Sign-in Experience）。

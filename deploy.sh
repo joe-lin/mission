@@ -6,6 +6,11 @@ echo "${GHCR_TOKEN:?GHCR_TOKEN 未传入}" | docker login ghcr.io -u "${GHCR_USE
 
 cd /home/ubuntu/mission
 
+echo "==> 收紧 .env 凭据权限"
+if [[ -f .env ]]; then
+  chmod 600 .env
+fi
+
 echo "==> 确认 TAG 配置"
 docker compose --env-file .env config | grep -E "image:"
 

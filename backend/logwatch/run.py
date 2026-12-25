@@ -107,6 +107,7 @@ def run(args) -> None:
     last_offset = int(saved.get("offset") or 0)
 
     pattern = re.compile(args.pattern, re.IGNORECASE) if args.pattern else None
+    security_rules = collector.load_alert_rules() if args.security_rules else None
     source = _journal_lines(args.unit or "", last_cursor) if args.source == "journal" \
         else _file_lines(args.path or "", last_offset)
 
@@ -123,12 +124,16 @@ def run(args) -> None:
     for line, position, priority in source:
         if not _RUNNING:
             break
-        if not collector.is_error_line(line, priority=priority, pattern=pattern):
+        security_hits = collector.security_matches(line, rules=security_rules) if security_rules else []
+        is_error = bool(security_hits) or collector.is_error_line(line, priority=priority, pattern=pattern)
+        if not is_error:
             if args.source == "file":
                 persist(offset=int(position))
             elif position:
                 persist(cursor=str(position))
             continue
+        if security_hits:
+            line = f"[security:{','.join(h['id'] for h in security_hits)}] {line}"
 
         fp = collector.fingerprint(args.service, line)
         agg.add(fp)
@@ -172,6 +177,7 @@ def main() -> None:
     parser.add_argument("--state-file", required=True)
     parser.add_argument("--window-s", type=int, default=60)
     parser.add_argument("--pattern", default="", help="覆盖默认错误正则")
+    parser.add_argument("--security-rules", action="store_true", help="启用 alert_rules.yaml 安全告警识别")
     parser.add_argument("--line", default="", help="覆盖推送到 Mission 的样例行（脱敏前）")
     parser.add_argument("--host", default="")
     parser.add_argument("--retries", type=int, default=3)

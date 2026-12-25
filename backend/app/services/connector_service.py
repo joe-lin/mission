@@ -98,19 +98,21 @@ def _assert_no_plaintext_secret(value: Any, path: str = "") -> None:
 
 
 async def _dingtalk_shared_state(session) -> dict:
-    """读取 worker 写入共享 app_config 的钉钉状态。
+    """读取 worker 写入 service_heartbeat 的钉钉状态（兼容旧 audit_log.app_config 行）。
 
     心跳超过 STATUS_STALE_S 未更新即视为失效（worker 崩溃/退出），
     避免 API 一直显示旧 connected 快照。读取异常时返回空 dict 让调用方回退本地状态。
     """
     try:
-        from app.repositories import chat_repo
+        from app.repositories import chat_repo, heartbeat_repo
         from app.services.dingtalk_stream import STATUS_STALE_S, STATUS_TARGET_ID
 
-        row = await chat_repo.latest_app_config(session, STATUS_TARGET_ID)
-        if row is None:
+        data = await heartbeat_repo.latest_heartbeat(session, STATUS_TARGET_ID)
+        if data is None:
+            row = await chat_repo.latest_app_config(session, STATUS_TARGET_ID)
+            data = chat_repo.payload(row) if row is not None else {}
+        if not data:
             return {}
-        data = chat_repo.payload(row)
         published_at = float(data.get("published_at") or 0)
         if time.time() - published_at > STATUS_STALE_S:
             return {"state": "stale", "running": False, "last_error": "状态心跳已过期"}

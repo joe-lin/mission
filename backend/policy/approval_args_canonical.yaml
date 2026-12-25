@@ -8,7 +8,7 @@ semantic_field_allowlist:
   "tool:call/memory_write": [scope, key, content_hash]
   "tool:call/start_workflow": [workflow_id, version, inputs_hash]
   "tool:call/timer_create": [cron, timezone, action_hash]
-  "outbound:send/*": [channel, target, session_id, content_hash]
+  "outbound:send/*": [channel, title, text, event_id, run_id, session_id, extra]
   "workflow:gate/*": [workflow_id, run_id, node_id, payload_hash]
   "script:net/*": [script_path, host_allowlist]
   "tool:call/run_shell": [command, cwd, timeout_s, network_allow]

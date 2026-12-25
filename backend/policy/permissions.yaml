@@ -2,14 +2,14 @@
 # 角色 → scope 映射以 Logto API Resource + Scope + RBAC 为准，此处不定义 roles:
 version: 1
 scope_schema_version: 1
-logto_resource_indicator: "https://mission.api"
+logto_resource_indicator: "https://api.mission.datstory.chat/"
 default_effect: deny
 startup_check:
   scope_intersection_fail_closed: true
   live_mode_requires_live_gate: true
   canonical_rules_file: "backend/policy/approval_args_canonical.yaml"
 manifest_enforcement_enabled: false
-legacy_empty_visibility: shared
+legacy_empty_visibility: admin_only
 
 principal_invalidation:
   store: redis
@@ -48,6 +48,15 @@ resources:
     start_workflow: {scopes: ["workflow:dry_run"], risk: medium, approval: none}
     timer_create: {scopes: ["tool:call"], risk: low, approval: none}
     wechat-publisher: {scopes: ["outbound:send"], risk: high, approval: always, ttl_s: 2592000}
+    toutiao-publisher-maxpro: {scopes: ["outbound:send"], risk: high, approval: always, ttl_s: 2592000}
+    cli_dispatch: {scopes: ["tool:call"], risk: high, approval: always, ttl_s: 2592000}
+    "mcp:*": {scopes: ["tool:call"], risk: medium, approval: none}
+  # MCP 逐工具风险分级（fnmatch 首个命中生效；未命中回落 mcp:*）
+  mcp_risk:
+    - {pattern: "mcp__*__publish*", scopes: ["outbound:send"], risk: high, approval: always, ttl_s: 2592000}
+    - {pattern: "mcp__*__delete*", scopes: ["data:delete"], risk: high, approval: once}
+    - {pattern: "mcp__*__send*", scopes: ["outbound:send"], risk: high, approval: always, ttl_s: 2592000}
+    - {pattern: "mcp__*__exec*", scopes: ["tool:call"], risk: high, approval: once}
   # 仅预置脚本路径可放行网络；用户 inline 脚本默认禁网（fail-closed）
   script_network_whitelist:
     - "scripts/stock_market.py"
@@ -85,3 +94,28 @@ approval:
   admin_can_revoke: true
   revoke_logto_token: true
   once_consumption: atomic
+
+# 用户隐私导出/删除与备份 TTL（§5.3 / §7.1 P3 ①）
+privacy:
+  export_max_rows: 5000
+  backup_retention_days: 30
+  deletion_replay_interval_s: 3600
+  worm_tables: [audit_log, event_action_log]
+
+# 审计留存与分区归档（§6.3 / §7.1 P2 ⑤）
+audit_retention:
+  partition_by: occurred_at
+  archive_after_days: 90
+  max_rows_per_archive: 100000
+  heartbeat_retention_days: 7
+  alert_rules_file: "logwatch/alert_rules.yaml"
+
+# 外发通道策略（default_effect: deny；正文/标题参与审批 hash）
+outbound:
+  default_effect: deny
+  body_binding: true
+  max_body_chars: 4000
+  channels:
+    local_event: {scopes: ["workflow:dry_run"], risk: low, approval: none}
+    webhook: {scopes: ["outbound:send"], risk: high, approval: always, ttl_s: 2592000}
+    dingtalk: {scopes: ["outbound:send"], risk: high, approval: always, ttl_s: 2592000}

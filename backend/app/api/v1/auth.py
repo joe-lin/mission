@@ -5,17 +5,19 @@
 from __future__ import annotations
 
 import logging
+import time
 from typing import Any
 
 from fastapi import APIRouter, Request
-from fastapi.responses import RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 
 from app.core.auth_session import (
     clear_session, delete_cookie, session_from_request, set_cookie, sid_from_request,
 )
 from app.core.responses import success
 from settings import (
-    AUTH_ENABLED, LOGTO_ACCOUNT_PASSWORD_URL, LOGTO_APP_ID, LOGTO_APP_SECRET,
+    AUTH_ENABLED, AUTH_REFRESH_ROTATION_ENABLED, AUTH_SESSION_TTL,
+    LOGTO_ACCOUNT_PASSWORD_URL, LOGTO_APP_ID, LOGTO_APP_SECRET,
     LOGTO_BASE_URL, LOGTO_ENDPOINT, LOGTO_FORGOT_PASSWORD_URL,
     LOGTO_POST_LOGOUT_REDIRECT_URI, LOGTO_RESOURCE_INDICATOR,
 )
@@ -155,6 +157,53 @@ async def callback(request: Request):
         response = RedirectResponse(LOGTO_POST_LOGOUT_REDIRECT_URI, status_code=302)
         delete_cookie(response)
         return response
+
+
+@router.post("/refresh")
+async def refresh(request: Request):
+    """短 TTL + refresh rotation：刷新令牌并单调递增 session_ordinal，旧 Principal 即时撤销。"""
+    sid = sid_from_request(request)
+    if not sid:
+        return JSONResponse(status_code=401, content={"code": 40100, "message": "会话不存在或已过期"})
+    try:
+        client = _client(sid)
+        access_token = await client.getAccessToken(LOGTO_RESOURCE_INDICATOR)
+        claims = client.getIdTokenClaims()
+    except Exception:
+        logger.exception("[auth] refresh failed")
+        clear_session(request)
+        response = JSONResponse(status_code=401, content={"code": 40100, "message": "刷新失败，请重新登录"})
+        delete_cookie(response)
+        return response
+
+    old_principal = getattr(request.state, "principal", None)
+    if AUTH_REFRESH_ROTATION_ENABLED:
+        try:
+            from models import AsyncSessionFactory
+            from app.core.principal_invalidation import invalidate
+
+            async with AsyncSessionFactory() as s:
+                await invalidate(
+                    s, principal=old_principal or sid, reason="refresh_rotation",
+                    actor_ref=getattr(old_principal, "actor_ref", "") or "",
+                )
+        except Exception:
+            # 撤销存储不可用时不放行旧 Principal（后续敏感操作 principal_invalidation 会 fail-closed）。
+            logger.exception("[auth] refresh rotate invalidation failed")
+
+    from app.core import auth_session
+    session = session_from_request(request) or {}
+    ordinal = int(session.get("session_ordinal") or 0) + 1
+    session["user"] = _claims_to_user(claims, access_token)
+    session["session_ordinal"] = ordinal
+    session["exp"] = time.time() + AUTH_SESSION_TTL
+    auth_session.save(sid, session)
+    # 清理请求级会话缓存，使当前请求后续读取使用轮换后的快照
+    if hasattr(request.state, "_auth_session_cache"):
+        setattr(request.state, "_auth_session_cache", session)
+    response = JSONResponse(success({"authenticated": True, "session_ordinal": ordinal}))
+    set_cookie(response, sid)
+    return response
 
 
 @router.get("/sign-out")

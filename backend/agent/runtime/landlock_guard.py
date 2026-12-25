@@ -29,6 +29,7 @@ from __future__ import annotations
 import ctypes
 import os
 import platform
+import resource
 
 # ---- 通用 syscall 常量 ----
 # prctl 的 syscall 号随架构不同；Landlock 三兄弟一致，故单独区分。
@@ -225,3 +226,38 @@ def restrict_self(writable_dir, *, allow_net: bool = False) -> None:
     """一步完成：准备 ruleset 并在当前进程施加限制（供测试/单进程场景使用）。"""
     fd = prepare_ruleset(writable_dir, allow_net=allow_net)
     apply_ruleset(fd)
+
+
+# ---- 资源上限（§5.3 / §7.1 P2 ④）----
+# 限制脚本子进程可消耗的内存/进程数/句柄/CPU，避免 fork 炸弹与 OOM 拖垮宿主机。
+DEFAULT_AS_MB = 512
+DEFAULT_NPROC = 64
+DEFAULT_NOFILE = 256
+
+
+def apply_rlimits(
+    *, as_mb: int = DEFAULT_AS_MB, nproc: int = DEFAULT_NPROC,
+    nofile: int = DEFAULT_NOFILE, cpu_s: int | None = None,
+) -> None:
+    """在 fork 后的子进程 preexec_fn 中施加资源上限；仅收紧不放大。"""
+    limits: list[tuple[int, int, int]] = [
+        (resource.RLIMIT_AS, int(as_mb) * 1024 * 1024, int(as_mb) * 1024 * 1024),
+        (resource.RLIMIT_NPROC, int(nproc), int(nproc)),
+        (resource.RLIMIT_NOFILE, int(nofile), int(nofile)),
+    ]
+    if cpu_s is not None:
+        sec = max(1, int(cpu_s))
+        limits.append((resource.RLIMIT_CPU, sec, sec + 5))
+    for name, soft, hard in limits:
+        cur_soft, cur_hard = resource.getrlimit(name)
+        # 不放大父进程已设的更严格上限（cur_hard != RLIM_INFINITY 时取较小值）
+        new_soft = min(soft, cur_soft) if cur_hard != resource.RLIM_INFINITY else soft
+        new_hard = min(hard, cur_hard) if cur_hard != resource.RLIM_INFINITY else hard
+        try:
+            resource.setrlimit(name, (new_soft, new_hard))
+        except (ValueError, OSError):
+            # 某些平台不允许提高 hard limit 或不支持 NPROC，退而求其次按当前值收紧软限
+            try:
+                resource.setrlimit(name, (min(new_soft, cur_hard), cur_hard))
+            except (ValueError, OSError):
+                pass

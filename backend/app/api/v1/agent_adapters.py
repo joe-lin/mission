@@ -27,9 +27,12 @@ def _ctx(request: Request) -> tuple[str, str]:
 
 def _require_admin(request: Request) -> None:
     """智能体配置（含运行后端绑定）仅管理员可操作。"""
-    from app.core.roles import is_admin
-    if not is_admin(request):
-        raise ValidationError("智能体运行后端配置仅管理员可操作（需重新登录刷新角色）")
+    from app.core.errors import AppError
+    from app.core.roles import require_config_scope
+    try:
+        require_config_scope(request)
+    except AppError as exc:
+        raise ValidationError("智能体运行后端配置仅管理员可操作（需重新登录刷新角色）") from exc
 
 
 @router.get("")

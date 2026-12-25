@@ -38,9 +38,11 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import sqlite3
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -65,6 +67,46 @@ def _resolve_out_dir(raw: str | None) -> Path:
         p = Path(raw).expanduser()
         return p if p.is_absolute() else settings.backend_dir / p
     return settings.backend_dir / settings.data_path / "backups"
+
+
+_BACKUP_FILE_RE = re.compile(r"^(mission_\d{8}_\d{6}\.db|key_rotation_ledger_\d{8}_\d{6}\.jsonl)$")
+
+
+def default_retention_days() -> int:
+    """备份 TTL 真源在 permissions.yaml:privacy.backup_retention_days。"""
+    try:
+        from app.core import policy
+        return int((policy.load_permissions().get("privacy") or {}).get("backup_retention_days") or 30)
+    except Exception:  # noqa: BLE001 - 策略文件不可读时保守默认 30 天
+        return 30
+
+
+def prune_expired(
+    out_dir: Path, *, retention_days: int | None = None,
+    now: float | None = None, apply: bool = False,
+) -> dict:
+    """按 TTL 清理过期备份快照与 key 台账副本；登记 append-only 不删行。"""
+    days = int(retention_days or default_retention_days())
+    cutoff = (time.time() if now is None else now) - days * 86400
+    expired: list[dict] = []
+    if out_dir.is_dir():
+        for path in sorted(out_dir.iterdir()):
+            if not path.is_file() or not _BACKUP_FILE_RE.match(path.name):
+                continue
+            mtime = path.stat().st_mtime
+            if mtime < cutoff:
+                expired.append({"name": path.name, "mtime": mtime, "size_bytes": path.stat().st_size})
+    record = {
+        "occurred_at": _utc_now(), "action": "backup_prune",
+        "retention_days": days, "expired": len(expired),
+        "deleted": [e["name"] for e in expired] if apply else [],
+        "status": "pruned" if apply else "dry_run",
+    }
+    if apply and expired:
+        for item in expired:
+            (out_dir / item["name"]).unlink(missing_ok=True)
+        _append_register(out_dir, record)
+    return record
 
 
 def _append_register(out_dir: Path, record: dict) -> Path:
@@ -200,6 +242,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--request-id", default="", help="请求/工单号（登记用）")
     parser.add_argument("--dry-run", action="store_true", help="只打印将执行的动作，不落盘")
     parser.add_argument("--no-ledger", action="store_true", help="不把 key 台账纳入本次快照（默认纳入）")
+    parser.add_argument("--prune", action="store_true", help="按 permissions.yaml:privacy.backup_retention_days 清理过期备份（默认只输出待删清单）")
+    parser.add_argument("--apply", action="store_true", help="配合 --prune 实际删除过期备份")
+    parser.add_argument("--retention-days", type=int, default=0, help="覆盖备份 TTL 天数（默认读策略文件）")
     args = parser.parse_args(argv)
 
     if settings.DB_DIALECT != "sqlite":
@@ -210,6 +255,14 @@ def main(argv: list[str] | None = None) -> int:
     if not source.is_absolute():
         source = settings.backend_dir / source
     out_dir = _resolve_out_dir(args.out_dir)
+
+    if args.prune:
+        rec = prune_expired(
+            out_dir, retention_days=args.retention_days or None,
+            apply=args.apply,
+        )
+        print(json.dumps(rec, ensure_ascii=False, indent=2))
+        return 0
 
     rec = backup(
         source=source,

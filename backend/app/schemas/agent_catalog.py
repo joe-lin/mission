@@ -69,6 +69,10 @@ class CapabilityManifest(BaseModel):
     sha256: str = Field(default="", max_length=128)
     risk_level: str = "low"
     approval_required: bool = False
+    # 声明是否来自 frontmatter/代码显式声明；缺失时 enforce 阶段 fail-closed。
+    permissions_declared: bool = True
+    # 受控源码/技能目录，用于运行期 sha256 比对（防落盘篡改）。
+    source_path: str = ""
 
     @field_validator("risk_level")
     @classmethod

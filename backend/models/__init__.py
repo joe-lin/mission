@@ -59,3 +59,4 @@ from . import event_approval    # noqa: E402,F401
 from . import event_route_rule  # noqa: E402,F401
 from . import registry_item     # noqa: E402,F401
 from . import audit_log         # noqa: E402,F401
+from . import service_heartbeat # noqa: E402,F401

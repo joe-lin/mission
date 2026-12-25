@@ -18,6 +18,18 @@ def is_error_line(line: str, *, priority: str = "", pattern: re.Pattern | None =
     return bool((pattern or DEFAULT_ERROR_RE).search(line or ""))
 
 
+def load_alert_rules() -> list[dict]:
+    from app.core.audit_archive import load_alert_rules as _load
+    return _load()
+
+
+def security_matches(line: str, *, rules: list[dict] | None = None) -> list[dict]:
+    """按 backend/logwatch/alert_rules.yaml 识别安全告警（即使日志无 ERROR 关键字）。"""
+    from app.core.audit_archive import match_alert_rules
+
+    return match_alert_rules(line, rules=rules)
+
+
 def fingerprint(service: str, line: str, error_code: str = "") -> str:
     """同服务 + 归一化错误首行 + 错误码 作为聚合键。
 

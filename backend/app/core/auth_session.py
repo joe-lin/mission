@@ -62,19 +62,35 @@ def _load(sid: str) -> dict[str, Any] | None:
 
 
 def _save(sid: str, session: dict[str, Any]) -> None:
-    """写入一条会话快照（append-only，后行覆盖前行）。"""
+    """写入一条会话快照（append-only，后行覆盖前行）。
+
+    注意：SDK Storage 需从本快照读回 Logto token，故此处不做脱敏；
+    token 明文落 audit_log 属 P2「部署层凭据隔离」待办，不可误脱敏导致登录失效。
+    """
     try:
+        from app.core.audit_hash import compute_row_hash, latest_row_hash_sync
+
         with _SyncSession() as s:
+            at = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime())
+            after = json.dumps(session, ensure_ascii=False, default=str)
+            prev = latest_row_hash_sync(s.connection())
+            fields = {
+                "version": 1, "event_id": None, "action": _ACTION, "target_type": _TARGET_TYPE,
+                "occurred_at": at, "target_id": sid, "before_json": None, "after_json": after,
+                "actor_ref": None, "request_id": None, "owner_ref": None,
+                "org_id": None, "team_id": None, "visibility": "private",
+            }
             s.execute(
                 text(
                     "INSERT INTO audit_log "
-                    "(version, event_id, action, target_type, occurred_at, target_id, after_json, actor_ref, request_id) "
-                    "VALUES (1, NULL, :action, :tt, :at, :tid, :after, NULL, NULL)"
+                    "(version, event_id, action, target_type, occurred_at, target_id, after_json, "
+                    "actor_ref, request_id, prev_hash, row_hash) "
+                    "VALUES (1, NULL, :action, :tt, :at, :tid, :after, NULL, NULL, :prev, :hash)"
                 ),
                 {
                     "action": _ACTION, "tt": _TARGET_TYPE, "tid": sid,
-                    "at": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime()),
-                    "after": json.dumps(session, ensure_ascii=False, default=str),
+                    "at": at, "after": after,
+                    "prev": prev, "hash": compute_row_hash(fields, prev),
                 },
             )
             s.commit()
@@ -126,7 +142,7 @@ def session_from_request(request) -> dict[str, Any] | None:
         return getattr(state, cache_key)
 
     result: dict[str, Any] | None = None
-    raw = request.cookies.get(AUTH_COOKIE_NAME, "")
+    raw = (getattr(request, "cookies", None) or {}).get(AUTH_COOKIE_NAME, "")
     sid, _, sig = raw.partition(".")
     if sid and hmac.compare_digest(sig, _sign(sid)):
         session = _load(sid)
@@ -141,7 +157,7 @@ def session_from_request(request) -> dict[str, Any] | None:
 
 
 def sid_from_request(request) -> str:
-    raw = request.cookies.get(AUTH_COOKIE_NAME, "")
+    raw = (getattr(request, "cookies", None) or {}).get(AUTH_COOKIE_NAME, "")
     sid, _, sig = raw.partition(".")
     if not sid or not hmac.compare_digest(sig, _sign(sid)):
         return ""

@@ -1,0 +1,11 @@
+# 安全审计告警规则（§6.3 / §7.1 P2 ②⑤）：logwatch 与归档演练共用
+# 使用 flow map 形式，兼容无 PyYAML 时的受控 YAML 子集解析器
+rules:
+  - {id: "unauthorized_access", severity: "high", patterns: ["越权", "伪造身份", "spoof", "forbidden", "权限不足", "Principal.*invalid", "HTTP 403"]}
+  - {id: "approval_timeout", severity: "medium", patterns: ["审批超时", "approval.*timeout", "approvals.*expired"]}
+  - {id: "dead_letter", severity: "high", patterns: ["dead-letter", "dead_letter", "outbox.*dead"]}
+  - {id: "outbound_delivery_failed", severity: "high", patterns: ["outbound_delivery", "outbound_policy_denied", "投递失败"]}
+  - {id: "audit_write_failed", severity: "critical", patterns: ["audit.*write.*fail", "审计写入失败", "append-only.*WORM"]}
+  - {id: "audit_chain_broken", severity: "critical", patterns: ["prev_hash 断链", "row_hash 不匹配", "version 未递增", "WORM 触发器缺失"]}
+  - {id: "sandbox_fail_closed", severity: "high", patterns: ["landlock", "脚本.*禁网", "script.*fail-closed"]}
+  - {id: "abnormal_failure_rate", severity: "medium", patterns: ["失败率突增", "failure_rate"]}

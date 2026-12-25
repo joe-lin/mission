@@ -28,7 +28,10 @@ class MemoryProvider(Protocol):
 class PermissionProvider(Protocol):
     async def check(self, session: AsyncSession, spec: Any) -> Any: ...
 
-    def check_capability(self, manifest: Any, declared_names: list[str], *, mode: str = "live") -> Any: ...
+    def check_capability(
+        self, manifest: Any, declared_names: list[str], *, mode: str = "live",
+        principal: Any = None, policy: Any = None, approval_granted: bool | None = None,
+    ) -> Any: ...
 
 
 _memory_provider: MemoryProvider | None = None

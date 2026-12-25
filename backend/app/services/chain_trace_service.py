@@ -133,6 +133,50 @@ async def write_skill_invocations(
         })
 
 
+# 成本估算（USD / 1K tokens）；未知模型返回 0.0，仅供成本归集口径统一
+MODEL_COST_PER_1K: dict[str, tuple[float, float]] = {
+    "gpt-4o-mini": (0.00015, 0.0006),
+    "gpt-4o": (0.0025, 0.01),
+    "gpt-4.1-mini": (0.0004, 0.0016),
+    "gpt-4.1": (0.002, 0.008),
+    "claude-3-5-sonnet": (0.003, 0.015),
+    "deepseek-chat": (0.00027, 0.0011),
+}
+
+
+def estimate_cost(token_usage: dict | None, model: str = "") -> float:
+    """按模型归集单次调用估算成本；未知模型或缺失用量返回 0.0。"""
+    usage = token_usage or {}
+    rate = MODEL_COST_PER_1K.get(str(model or "").lower())
+    if not rate:
+        return 0.0
+    prompt = int(usage.get("prompt_tokens") or 0)
+    completion = int(usage.get("completion_tokens") or 0)
+    return round(prompt / 1000 * rate[0] + completion / 1000 * rate[1], 6)
+
+
+def collect_tool_results(usage: dict | None, *, limit: int = 50) -> list[dict]:
+    """从 usage.tool_calls 提取脱敏工具结果摘要（写库前还会经 redact_payload）。"""
+    out: list[dict] = []
+    for raw in ((usage or {}).get("tool_calls") or [])[:limit]:
+        if isinstance(raw, dict):
+            name = str(raw.get("name") or raw.get("tool_name") or "")
+            result = raw.get("result") or raw.get("result_summary") or raw.get("output") or ""
+            status = str(raw.get("status") or "")
+        else:
+            name = str(getattr(raw, "name", "") or getattr(raw, "tool_name", "") or "")
+            result = getattr(raw, "result", "") or getattr(raw, "result_summary", "")
+            status = str(getattr(raw, "status", "") or "")
+        if not name:
+            continue
+        out.append({
+            "name": name,
+            "status": status,
+            "result_summary": str(result)[:1000],
+        })
+    return out
+
+
 def collect_prompt_refs(usage: dict | None) -> list[str]:
     """取本次回答实际加载的 prompt_ref@version；无 trace 透传时回退进程已加载清单。"""
     refs = (usage or {}).get("prompt_refs")
@@ -149,9 +193,13 @@ async def write_chain_summary(
     reply: str = "", elapsed_ms: int = 0, prompt_refs: list[str] | None = None,
     group_id: str = "", session_id: str = "", agent_id: str = "", agent_name: str = "",
     actor_ref: str = "", request_id: str = "", trace_id: str = "",
+    token_usage: dict | None = None, model: str = "", status: str = "succeeded",
+    error: str = "", cost: float | None = None, full_prompt: str = "",
+    tool_results: list[dict] | None = None, outbound: list[dict] | None = None,
 ) -> None:
-    """写一条请求级链路汇总审计。"""
+    """写一条请求级链路汇总审计（含 token/cost/status/error/完整 prompt/工具结果与外发正文）。"""
     at = _now()
+    usage = token_usage or {}
     payload = {
         "trace_id": trace_id,
         "message": message,
@@ -170,6 +218,19 @@ async def write_chain_summary(
         "elapsed_ms": int(elapsed_ms or 0),
         "group_id": group_id, "session_id": session_id,
         "agent_id": agent_id, "agent_name": agent_name,
+        # §6.2 / P2 ③ 全链路可观测补全
+        "token_usage": {
+            "prompt_tokens": int(usage.get("prompt_tokens") or 0),
+            "completion_tokens": int(usage.get("completion_tokens") or 0),
+            "total_tokens": int(usage.get("total_tokens") or 0),
+        },
+        "model": str(model or ""),
+        "cost": float(cost) if cost is not None else estimate_cost(usage, model),
+        "status": str(status or "succeeded"),
+        "error": str(error or "")[:1000],
+        "full_prompt": str(full_prompt or "")[:12000],
+        "tool_results": tool_results or [],
+        "outbound": outbound or [],
         "at": at,
     }
     await audit_repo.insert_audit(session, {

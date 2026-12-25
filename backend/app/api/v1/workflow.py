@@ -67,9 +67,14 @@ def _ctx(request: Request) -> tuple[str, str]:
 
 
 def _is_admin(request: Request) -> bool:
-    """保留别名，判定逻辑见 app.core.roles.is_admin。"""
-    from app.core.roles import is_admin
-    return is_admin(request)
+    """P1 兼容别名：判定统一收敛到 roles.require_config_scope（config:global）。"""
+    from app.core.errors import AppError
+    from app.core.roles import require_config_scope
+    try:
+        require_config_scope(request)
+        return True
+    except AppError:
+        return False
 
 
 def _now() -> str:
@@ -315,6 +320,9 @@ async def start_run(
     workflow_id: str, body: WorkflowRunIn, request: Request,
     session: AsyncSession = Depends(get_session),
 ):
+    from app.core.principal_invalidation import enforce_principal_freshness
+
+    await enforce_principal_freshness(request)
     actor_ref, request_id = _ctx(request)
     idem_key = _idem_key(request, body)
     idem_scope = f"workflow_start:{workflow_id}"
@@ -327,6 +335,24 @@ async def start_run(
         topological_waves(definition)
     except ValueError as exc:
         raise ValidationError(str(exc))
+
+    # P1 ③：live 含 agent/agent_flow 节点的工作流必须绑定已批准票据（fail-closed）
+    import settings
+    if body.mode == "live" and settings.agent_require_bound_approval:
+        needs_ticket = any(
+            n.kind in ("agent", "agent_flow") or bool((n.meta or {}).get("use_llm"))
+            for n in definition.nodes
+        )
+        if needs_ticket:
+            from app.services import approval_service
+            ref = body.execution_approval_ref or body.approval_ref
+            authz = await approval_service.verify_bound_ticket(
+                session, approval_ref=ref, actor_ref=actor_ref, request_id=request_id,
+            ) if ref else None
+            if authz is None:
+                raise ValidationError(
+                    "live 工作流含 agent 节点，需绑定已批准审批票据（POST /api/v1/approvals/tickets）"
+                )
 
     run_id = uuid.uuid4().hex[:16]
     state = await engine.start(
@@ -573,6 +599,9 @@ async def decide_gate(
     workflow_id: str, run_id: str, body: WorkflowApproveIn, request: Request,
     session: AsyncSession = Depends(get_session),
 ):
+    from app.core.principal_invalidation import enforce_principal_freshness
+
+    await enforce_principal_freshness(request)
     actor_ref, request_id = _ctx(request)
     idem_key = _idem_key(request, body)
     idem_scope = f"workflow_decision:{run_id}:{body.node_id}:{body.decision}"

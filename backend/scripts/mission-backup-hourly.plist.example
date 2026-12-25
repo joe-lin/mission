@@ -31,6 +31,9 @@
         <string>launchd-hourly</string>
         <string>--request-id</string>
         <string>B13-A8-hourly</string>
+        <!-- P3 ①：按 permissions.yaml:privacy.backup_retention_days 同步清理过期备份 -->
+        <string>--prune</string>
+        <string>--apply</string>
     </array>
     <key>StartInterval</key>
     <integer>3600</integer>

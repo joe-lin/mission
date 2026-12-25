@@ -1,6 +1,9 @@
 ---
 name: skill-creator
 icon: ◇
+permissions: []
+risk_level: low
+approval_required: false
 description: Guide for creating effective skills. This skill should be used when users want to create a new skill (or update an existing skill) that extends Claude's capabilities with specialized knowledge, workflows, or tool integrations.
 ---
 

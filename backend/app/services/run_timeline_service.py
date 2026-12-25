@@ -49,21 +49,13 @@ async def build_timeline(
             "request_id": row.request_id or "",
         })
 
-    # ② audit_log：工具调用 / 工作流状态 / 对话轮次（按 event_id 或 target_id）
-    audit_rows = (await session.execute(
-        select(AuditLog).where(
-            (AuditLog.event_id == run_key) | (AuditLog.target_id == run_key)
-        ).where(
-            AuditLog.action.in_((
-                "agent_tool_call", "workflow_run_state", "chat_turn",
-                "group_chat_turn", "agent_diff",
-            ))
-        ).order_by(AuditLog.id).limit(limit)
-    )).scalars().all()
+    # ② audit_log：统一 timeline 投影（与 audit_repo.list_trace_rows 同口径）
+    from app.core.timeline_projection import list_timeline_rows
+    audit_rows = await list_timeline_rows(session, run_key=run_key, limit=limit)
     for idx, row in enumerate(audit_rows, start=len(steps) + 1):
         payload = _loads(row.after_json)
         steps.append({
-            "seq": idx, "at": row.occurred_at, "source": "audit",
+            "id": int(row.id), "seq": idx, "at": row.occurred_at, "source": "audit",
             "kind": row.action, "status": str(payload.get("status") or ""),
             "actor": row.actor_ref or "", "detail": payload,
             "request_id": row.request_id or "",

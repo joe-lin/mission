@@ -25,8 +25,8 @@ from models import AsyncSessionFactory
 
 logger = logging.getLogger("mission.dingtalk_stream")
 
-# 跨进程状态共享：worker 进程把连接状态心跳写入 audit_log.app_config（零新增表），
-# API 主进程从同一张表读取，避免各读各的进程内单例导致 live 误报。
+# 跨进程状态共享：worker 进程把连接状态心跳写入 service_heartbeat，
+# API 主进程从同一张表读取；心跳不进 audit_log，避免污染 append-only 审计链。
 STATUS_TARGET_ID = "dingtalk_stream_status"
 STATUS_HEARTBEAT_S = 30          # worker 心跳间隔（秒）
 STATUS_STALE_S = 90              # 超过该时长无心跳视为离线（3 个心跳周期）
@@ -83,18 +83,18 @@ class DingtalkStreamClient:
         self._last_chat_id = ""
 
     async def publish_status(self) -> None:
-        """把当前状态快照写入共享 app_config，供 API 主进程读取真实在线状态。
+        """把当前状态快照写入 service_heartbeat，供 API 主进程读取真实在线状态。
 
         write 失败仅降级为 debug 日志，绝不影响 Stream 主链路。
         """
-        from app.repositories import chat_repo
+        from app.repositories import heartbeat_repo
         from models import AsyncSessionFactory
 
         snap = dict(self.status)
         snap["published_at"] = time.time()
         try:
             async with AsyncSessionFactory() as s:
-                await chat_repo.insert_app_config(
+                await heartbeat_repo.upsert_heartbeat(
                     s, STATUS_TARGET_ID,
                     {"action": "status", **snap},
                     actor_ref="dingtalk-stream",

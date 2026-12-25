@@ -631,8 +631,15 @@ def _script_env(meta: dict) -> dict[str, str]:
         "PYTHONIOENCODING": "utf-8",
         "PYTHONPATH": str(_SCRIPT_BASE),
     }
+    # env_allowlist 禁止 *_KEY / *_TOKEN / *_SECRET / *_PASSWORD 类变量透传（§5.3）
+    sensitive_env = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL)", re.IGNORECASE)
     for key in meta.get("env_allowlist") or []:
-        if isinstance(key, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key) and key in os.environ:
+        if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
+            continue
+        if sensitive_env.search(key):
+            logger.warning("script env_allowlist rejected sensitive key: %s", key)
+            continue
+        if key in os.environ:
             env[key] = os.environ[key]
     return env
 
@@ -659,6 +666,7 @@ def _execute_script_sync(
         )
 
         def _apply_sandbox() -> None:
+            landlock_guard.apply_rlimits(cpu_s=timeout_s + 5)
             landlock_guard.apply_ruleset(ruleset_fd)
 
         popen_kwargs["preexec_fn"] = _apply_sandbox
@@ -684,6 +692,11 @@ def _execute_script_sync(
         raise RuntimeError(f"脚本执行超时（{timeout_s}s）") from None
     if proc.returncode != 0:
         raise RuntimeError(f"脚本退出码 {proc.returncode}: {(err or out)[-500:]}")
+    # 正常返回也清理同进程组残留子进程，避免孤儿进程泄漏（§5.3）
+    try:
+        os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+    except Exception:  # noqa: BLE001 - 进程组可能已退出
+        pass
     # stderr 只是诊断流（AKShare tqdm 进度条、第三方库 warning 都写这里），
     # 不是节点错误信号；stdout 才是节点输出契约。非零退出码已在上面判失败。
     if err and err.strip():

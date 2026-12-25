@@ -9,6 +9,8 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
 import re
 import time
 import uuid
@@ -17,6 +19,8 @@ from pathlib import Path
 
 from agent.runtime import metrics
 from app.schemas.agent_catalog import CapabilityManifest
+
+_BACKEND_ROOT = Path(__file__).resolve().parents[2]
 
 MANIFESTS: dict[str, CapabilityManifest] = {
     m.name: m
@@ -104,6 +108,88 @@ def parse_skill_frontmatter(text: str) -> dict[str, str]:
     return out
 
 
+def _frontmatter_value(raw: str) -> object:
+    """解析 frontmatter 标量或内联列表（permissions: [network_write]）。"""
+    text = str(raw or "").strip()
+    if text.startswith("[") and text.endswith("]"):
+        inner = text[1:-1].strip()
+        return [x.strip().strip('"').strip("'") for x in inner.split(",") if x.strip()]
+    low = text.lower()
+    if low in ("true", "yes", "on"):
+        return True
+    if low in ("false", "no", "off"):
+        return False
+    return text.strip('"').strip("'")
+
+
+def _sha256_file(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def skill_directory_sha256(path: Path) -> str:
+    """对技能目录内全部文件计算稳定 sha256（防落盘篡改，含脚本与正文）。"""
+    h = hashlib.sha256()
+    for item in sorted(path.rglob("*")):
+        if not item.is_file() or "__pycache__" in item.parts:
+            continue
+        h.update(str(item.relative_to(path)).encode("utf-8"))
+        h.update(b"\0")
+        h.update(item.read_bytes())
+        h.update(b"\0")
+    return h.hexdigest()
+
+
+def _file_for_binding(binding: str) -> Path | None:
+    """把 executor_binding 的模块路径映射到源码文件（不导入，避免重依赖）。"""
+    clean = str(binding or "").strip()
+    if not clean or clean == "prompt_only":
+        return None
+    module = clean.split(":", 1)[0].rsplit(".", 1)[0]
+    rel = Path(*module.split(".")).with_suffix(".py")
+    for root in (_BACKEND_ROOT, _BACKEND_ROOT / "agent"):
+        candidate = root / rel
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _manifest_source_path(manifest: CapabilityManifest) -> Path | None:
+    if manifest.source_path:
+        p = Path(manifest.source_path)
+        return p if p.exists() else None
+    return _file_for_binding(manifest.executor_binding)
+
+
+def verify_manifest_sha256(manifest: CapabilityManifest) -> bool:
+    """运行期比对 manifest sha256；缺失或文件不一致一律 False（enforce 时 fail-closed）。"""
+    expected = str(getattr(manifest, "sha256", "") or "")
+    if not expected:
+        return False
+    path = _manifest_source_path(manifest)
+    if path is None:
+        return False
+    actual = skill_directory_sha256(path) if path.is_dir() else _sha256_file(path)
+    return hmac.compare_digest(expected, actual)
+
+
+def _seal_builtin_manifests() -> None:
+    """为内置 manifest 绑定源码 hash，使 enforce 模式下无「仅声明不校验」的例外。"""
+    for m in MANIFESTS.values():
+        if m.sha256:
+            continue
+        path = _SKILLS_DIR / m.name
+        if m.kind == "skill" and path.is_dir():
+            m.source_path = str(path)
+            m.sha256 = skill_directory_sha256(path)
+        else:
+            src = _file_for_binding(m.executor_binding)
+            if src is not None:
+                m.source_path = str(src)
+                m.sha256 = _sha256_file(src)
+
+
+_seal_builtin_manifests()
+
 _parse_frontmatter = parse_skill_frontmatter  # 兼容既有调用
 
 
@@ -149,11 +235,29 @@ def scan_skill_directory(*, enabled: bool | None = None) -> list[CapabilityManif
         else:
             raw_enabled = str(fm.get("enabled", "true")).strip().lower()
             is_enabled = raw_enabled not in ("false", "0", "no", "off")
+        raw_permissions = fm.get("permissions")
+        parsed_permissions = _frontmatter_value(raw_permissions) if raw_permissions is not None else []
+        permissions = [str(x) for x in parsed_permissions] if isinstance(parsed_permissions, list) else []
+        parsed_risk = str(fm.get("risk_level") or "low").strip().lower()
+        if parsed_risk not in ("low", "medium", "high", "critical"):
+            parsed_risk = "high"  # 风险等级非法按 high fail-closed
+        raw_approval = _frontmatter_value(fm.get("approval_required", "false"))
+        approval_required = raw_approval is True
+        raw_binding = str(fm.get("executor_binding") or "prompt_only").strip()
+        raw_timeout = str(fm.get("timeout_s") or "1").strip()
+        try:
+            timeout_s = max(1, min(600, int(raw_timeout)))
+        except ValueError:
+            timeout_s = 1
         found.append(CapabilityManifest(
             name=name, kind="skill", version=fm.get("version", "0.1"),
             description=(fm.get("description") or f"目录技能 {name}")[:200],
-            icon=fm.get("icon", ""), permissions=[], enabled=is_enabled,
-            executor_binding="prompt_only", timeout_s=1, retry=0,
+            icon=fm.get("icon", ""), permissions=permissions, enabled=is_enabled,
+            executor_binding=raw_binding, timeout_s=timeout_s, retry=0,
+            sha256=skill_directory_sha256(d),
+            risk_level=parsed_risk, approval_required=approval_required,
+            permissions_declared=raw_permissions is not None,
+            source_path=str(d),
         ))
     return found
 

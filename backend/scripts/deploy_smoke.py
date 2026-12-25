@@ -120,8 +120,64 @@ def _check_policy() -> list[str]:
             errors.append("生产开启 AUTH_ENABLED 时必须开启 PRINCIPAL_INVALIDATION_ENABLED=true（即时撤销）")
         if not settings.agent_script_sandbox_enabled:
             errors.append("生产必须开启 AGENT_SCRIPT_SANDBOX_ENABLED=true（Landlock 脚本沙箱）")
-        if settings.legacy_empty_visibility == "admin_only" and not perms.get("approval"):
+        if not settings.audit_worm_enabled:
+            errors.append("生产必须开启 AUDIT_WORM_ENABLED=true（审计 append-only WORM 触发器）")
+        if settings.AUTH_SESSION_TTL > 7200:
+            errors.append("AUTH_SESSION_TTL 不得超过 7200 秒（短 TTL + refresh rotation）")
+        if settings.legacy_empty_visibility != "admin_only":
+            errors.append("生产 LEGACY_EMPTY_VISIBILITY 必须收口为 admin_only（P3 ②）")
+        if not perms.get("approval"):
             errors.append("permissions.yaml 缺少 approval 段")
+        if not perms.get("privacy") or not perms.get("audit_retention"):
+            errors.append("permissions.yaml 缺少 privacy / audit_retention 留存配置")
+        from app.core.audit_archive import ALERT_RULES_FILE
+        if not ALERT_RULES_FILE.is_file():
+            errors.append("安全审计告警规则文件缺失: logwatch/alert_rules.yaml")
+        if not os.getenv("AUDIT_ARCHIVE_DIR", "").strip():
+            errors.append("生产必须配置 AUDIT_ARCHIVE_DIR（审计哈希链归档目录）")
+        env_file = BACKEND.parent / ".env"
+        if env_file.is_file():
+            import stat
+            mode = stat.S_IMODE(env_file.stat().st_mode)
+            if mode & 0o077:
+                errors.append(f".env 权限过宽（{oct(mode)}），必须 chmod 600 .env（凭据隔离）")
+    return errors
+
+
+_BLOCKING_GATE_TESTS = (
+    "test_principal_capture.py",
+    "test_scope_schema_startup.py",
+    "test_logto_scope_boundary.py",
+    "test_is_admin_migration.py",
+    "test_privacy_p3.py",
+    "test_audit_integrity.py",
+)
+
+_OWNERSHIP_MIGRATIONS = (
+    "e1f2a3b4c5d6_add_ownership_columns_to_audit_log.py",
+    "a2b3c4d5e6f7_add_owner_ref_to_event_action_log.py",
+    "c3d4e5f6a7b8_split_service_heartbeat.py",
+)
+
+
+def _check_gate_assets() -> list[str]:
+    """校验 §9 合入必过门禁用例与 owner_ref 迁移文件齐备（只读，不连库）。"""
+    errors: list[str] = []
+    tests_dir = BACKEND / "tests"
+    for name in _BLOCKING_GATE_TESTS:
+        if not (tests_dir / name).is_file():
+            errors.append(f"合入必过用例缺失: tests/{name}")
+    versions = BACKEND / "alembic" / "versions"
+    for name in _OWNERSHIP_MIGRATIONS:
+        if not (versions / name).is_file():
+            errors.append(f"归属/心跳迁移缺失: alembic/versions/{name}")
+    from models.audit_log import AuditLog
+    from models.event_action_log import EventActionLog
+    for col in ("owner_ref", "org_id", "team_id", "visibility"):
+        if col not in AuditLog.__table__.columns:
+            errors.append(f"AuditLog 缺少归属列: {col}")
+    if "owner_ref" not in EventActionLog.__table__.columns:
+        errors.append("EventActionLog 缺少归属列: owner_ref")
     return errors
 
 
@@ -162,12 +218,15 @@ def main() -> int:
     for item in _check_policy():
         failures.append(f"[policy] {item}")
 
+    for item in _check_gate_assets():
+        failures.append(f"[gate] {item}")
+
     if failures:
         for line in failures:
             print(f"[smoke:FAIL] {line}", file=sys.stderr)
         print(f"\nDEPLOY SMOKE FAILED — {len(failures)} 项未通过", file=sys.stderr)
         return 1
-    print("DEPLOY SMOKE PASSED — prompts / litellm / alembic / DB_URI / policy 全部就绪")
+    print("DEPLOY SMOKE PASSED — prompts / litellm / alembic / DB_URI / policy / gate 全部就绪")
     return 0
 
 

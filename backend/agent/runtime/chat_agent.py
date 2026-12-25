@@ -273,6 +273,30 @@ def _make_mcp_callable(server: str, spec: dict):
     return _invoke
 
 
+def _mcp_allowed_specs(
+    declared: list[str], server: str, specs: list[dict], *, enforce: bool
+) -> list[dict]:
+    """MCP 网关逐工具白名单裁剪；禁止「声明 mcp:<server> 即挂载全 server 工具」。
+
+    enforce 模式下只认逐工具声明（mcp:<server>/<tool> 或生成工具名 mcp__<server>__<tool>）；
+    过渡期才允许 server 级声明整包挂载。
+    """
+    declared_set = {str(n) for n in (declared or [])}
+    server_wildcard = f"mcp:{server}" in declared_set
+    out: list[dict] = []
+    for spec in specs or []:
+        remote = str(spec.get("tool") or "")
+        generated = str(spec.get("name") or "")
+        explicit = (
+            f"mcp:{server}/{remote}" in declared_set
+            or f"mcp:{server}:{remote}" in declared_set
+            or (bool(generated) and generated in declared_set)
+        )
+        if explicit or (server_wildcard and not enforce):
+            out.append(spec)
+    return out
+
+
 async def run(
     prompt: str, mode: str = "live", *, allow_brief: bool = True,
     use_tools: bool = False, declared_tools: list[str] | None = None,
@@ -324,6 +348,44 @@ async def run(
         cli_dispatch.__name__ = "cli_dispatch"
         cli_dispatch.__doc__ = "调用绑定的 CLI Agent 处理当前用户请求，返回其原始输出。"
 
+        def _cli_guard(_tool_name: str, _arguments: dict) -> bool:
+            import settings
+            from app.core import policy as policy_mod
+            from app.core.principal import principal_scope, require_scopes
+
+            perms = policy_mod.load_permissions()
+            p = principal_scope.current()
+            if settings.AUTH_ENABLED and settings.mission_policy_startup_check:
+                if p is None:
+                    return False
+                try:
+                    require_scopes(p, "tool:call")
+                except Exception:  # noqa: BLE001 - 缺 scope 即拒绝
+                    return False
+            if p is not None:
+                spec = policy_mod.resource_spec("cli_dispatch", permissions=perms)
+                missing = [s for s in (spec.get("scopes") or []) if not p.has_scope(s)]
+                if missing:
+                    return False
+            return True
+
+        def _cli_approver(_tool_name: str, arguments: dict) -> bool:
+            from app.core import policy as policy_mod
+            from app.services import approval_service
+
+            if not policy_mod.manifest_enforcement_enabled():
+                return True
+            ctx = approval_context or {}
+            return bool(approval_service.check_tool_approval_sync(
+                tool_name="cli_dispatch",
+                args={"adapter_id": adapter_id, "request": str(arguments.get("request") or "")},
+                risk_level="high",
+                actor_ref=str(ctx.get("actor_ref") or ""),
+                request_id=str(ctx.get("request_id") or ""),
+                group_id=str(ctx.get("group_id") or ""),
+                chat_session_id=str(ctx.get("chat_session_id") or ""),
+            ).get("approved"))
+
         tool_token = start_tool_call_capture()
         process_token = start_process_log_capture()
         try:
@@ -335,6 +397,8 @@ async def run(
                     "并原样返回该工具输出；不要改写、摘要或补充工具未给出的结果。"
                 ),
                 tools=[cli_dispatch],
+                guard=_cli_guard,
+                approver=_cli_approver,
                 user_id=_stable_memory_user_id(approval_context, session_id) or "default",
                 enable_handoffs=False,
             )
@@ -405,23 +469,46 @@ async def run(
         if "wechat-publisher" in declared:
             callable_by_name["wechat-publisher"] = WECHAT_PUBLISH_TOOL
 
-        # MCP 工具：仅显式声明 mcp:<server> 时挂载。
+        # MCP 工具：网关按 declared_tools 逐工具裁剪，禁止声明 server 即挂载全部工具。
         try:
             from agent.tools.mcp_client import get_mcp_manager
+            from app.core import policy as policy_mod
+            from app.schemas.agent_catalog import CapabilityManifest
+
+            mcp_enforce = policy_mod.manifest_enforcement_enabled()
             manager = get_mcp_manager()
             for declared_name in list(declared):
                 if not declared_name.startswith("mcp:"):
                     continue
                 server = declared_name.split(":", 1)[1]
-                for spec in manager.list_tools_sync(server):
+                specs = _mcp_allowed_specs(declared, server, manager.list_tools_sync(server), enforce=mcp_enforce)
+                for spec in specs:
                     callable_by_name[spec["name"]] = _make_mcp_callable(server, spec)
                     if spec["name"] not in declared:
                         declared.append(spec["name"])
+                    if spec["name"] not in tool_registry.MANIFESTS:
+                        mcp_spec = policy_mod.mcp_tool_spec(spec["name"], permissions=policy_mod.load_permissions())
+                        tool_registry.MANIFESTS[spec["name"]] = CapabilityManifest(
+                            name=spec["name"], kind="tool", version="1.0",
+                            description=f"MCP:{server}/{spec.get('tool', '')}",
+                            permissions=["mcp:call"], enabled=True,
+                            executor_binding="tools.chat_tools.dispatch_chat_tool",
+                            risk_level=str(mcp_spec.get("risk") or "medium"),
+                            approval_required=str(mcp_spec.get("approval") or "none") != "none",
+                        )
+                        src = tool_registry._file_for_binding("tools.chat_tools.dispatch_chat_tool")
+                        if src is not None:
+                            tool_registry.MANIFESTS[spec["name"]].source_path = str(src)
+                            tool_registry.MANIFESTS[spec["name"]].sha256 = tool_registry._sha256_file(src)
         except ImportError:
             pass
 
         # 工具门禁：沿用 check_capability；把 manifest 查找与别名归一封装成 guard(tool_name, args)。
         from app.contracts import get_permission_provider
+        from app.core import policy as policy_mod
+        from app.core.principal import principal_scope
+
+        perms = policy_mod.load_permissions()
 
         def _guard(tool_name: str, _arguments: dict) -> bool:
             name = str(tool_name)
@@ -433,7 +520,26 @@ async def run(
                 manifest = tool_registry.get_manifest("start_workflow", "tool")
             if manifest is None and name in ("create_automation", "create_timer"):
                 manifest = tool_registry.get_manifest("timer_create", "tool")
-            return bool(get_permission_provider().check_capability(manifest, declared, mode=mode).allowed)
+            approval_granted: bool | None = None
+            if (
+                manifest is not None and manifest.approval_required
+                and policy_mod.manifest_enforcement_enabled(perms)
+                and approval_context
+            ):
+                from app.services import approval_service
+                approval_granted = approval_service.has_approval_sync(
+                    tool_name=manifest.name, args=dict(_arguments or {}),
+                    risk_level=manifest.risk_level,
+                    actor_ref=str(approval_context.get("actor_ref") or ""),
+                    request_id=str(approval_context.get("request_id") or ""),
+                    group_id=str(approval_context.get("group_id") or ""),
+                    chat_session_id=str(approval_context.get("chat_session_id") or ""),
+                )
+            return bool(get_permission_provider().check_capability(
+                manifest, declared, mode=mode,
+                principal=principal_scope.current(), policy=perms,
+                approval_granted=approval_granted,
+            ).allowed)
 
         tool_callables = [callable_by_name[n] for n in declared if n in callable_by_name]
 
@@ -544,6 +650,12 @@ async def run(
                 usage["process_logs"] = process_logs
     else:
         text, usage = llm_service.invoke_with_usage(prompt, RunMode(mode))
+    if isinstance(usage, dict):
+        import settings as _settings
+
+        usage = dict(usage)
+        usage.setdefault("_trace_prompt", str(prompt or "")[:12000])
+        usage.setdefault("_trace_model", str(getattr(_settings, "chat_model", "") or ""))
     if not allow_brief:
         return strip_brief_markers(text), None, usage
     return (*parse_brief(text), usage)

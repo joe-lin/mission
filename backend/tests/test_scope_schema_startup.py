@@ -13,7 +13,8 @@ def test_policy_files_parse_and_validate():
     perms = policy.load_permissions()
     canonical = policy.load_canonical_rules()
     assert perms["scope_schema_version"] == 1
-    assert perms["logto_resource_indicator"] == "https://mission.api"
+    import settings
+    assert perms["logto_resource_indicator"] == settings.LOGTO_RESOURCE_INDICATOR
     assert perms["default_effect"] == "deny"
     assert "roles" not in perms
     assert len(perms["scopes"]) == 11

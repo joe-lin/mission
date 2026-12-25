@@ -10,30 +10,15 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 from dataclasses import dataclass
 from typing import Any
 
-from app.core import policy
-
-_SENSITIVE_KEY = re.compile(r"(key|token|secret|password|authorization|cookie)", re.I)
-_SECRET_VALUE = re.compile(
-    r"(sk-[A-Za-z0-9_-]{8,}|Bearer\s+[A-Za-z0-9._-]{8,}|ghp_[A-Za-z0-9]{8,})", re.I
-)
+from app.core import policy, redaction
 
 
 def redact_payload(value: Any) -> Any:
-    """写库/审批展示共用脱敏：凭证键置 <redacted>，值中 token 模式遮蔽。"""
-    if isinstance(value, dict):
-        return {
-            str(k): "<redacted>" if _SENSITIVE_KEY.search(str(k)) else redact_payload(v)
-            for k, v in value.items()
-        }
-    if isinstance(value, (list, tuple)):
-        return [redact_payload(v) for v in value]
-    if isinstance(value, str):
-        return _SECRET_VALUE.sub("<redacted>", value)
-    return value
+    """审批展示与 bound hash 共用脱敏（单一事实源：app.core.redaction）。"""
+    return redaction.redact_payload(value)
 
 
 @dataclass(frozen=True)

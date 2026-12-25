@@ -19,6 +19,7 @@ class EventActionLog(Base):
         Index("ix_event_action_log_event_occurred", "event_id", "occurred_at"),
         Index("ix_event_action_log_event_action", "event_id", "action"),
         Index("ix_event_action_log_action_status", "action", "status"),
+        Index("ix_event_action_log_owner_event", "owner_ref", "event_id"),
         CheckConstraint(
             "status IN ('started','succeeded','failed','waiting','skipped')",
             name="ck_event_action_log_status",
@@ -33,6 +34,8 @@ class EventActionLog(Base):
     action: Mapped[str] = mapped_column(Text, nullable=False)
     actor_type: Mapped[str] = mapped_column(Text, nullable=False, default="system", server_default="system")
     actor_ref: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # 事件归属（§9 test_worker_claim_ownership）：与 actor_ref=sys:worker 分开保留
+    owner_ref: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     status: Mapped[str] = mapped_column(Text, nullable=False, default="started", server_default="started")
     detail_json: Mapped[Optional[str]] = mapped_column(JSONText, nullable=True)
     request_id: Mapped[Optional[str]] = mapped_column(Text, nullable=True)

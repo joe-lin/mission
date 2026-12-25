@@ -412,6 +412,8 @@ async def chat(
         if image_path:
             attachment_service.remove(image_path)
     usage = dict(usage or {})
+    _trace_prompt = str(usage.pop("_trace_prompt", "") or "")
+    _trace_model = str(usage.pop("_trace_model", "") or "")
     forced_clarification = False
     # 统一意图 trace：无论 shadow 还是 active 都随响应回传，供前端/评估对比。
     usage["intent_trace"] = intent_payload
@@ -867,6 +869,10 @@ async def chat(
             reply=reply,
             elapsed_ms=int((time.perf_counter() - _chain_started) * 1000),
             prompt_refs=_trace.collect_prompt_refs(usage),
+            token_usage=usage.get("token_usage") or {},
+            model=_trace_model, status="succeeded", error="",
+            full_prompt=_trace_prompt,
+            tool_results=_trace.collect_tool_results(usage),
             group_id=str(body.group_id or ""), session_id=str(body.session_id or ""),
             agent_id=body.agent_id or "", agent_name=agent_name,
             actor_ref=_trace_actor, request_id=request_id, trace_id=_trace_id,

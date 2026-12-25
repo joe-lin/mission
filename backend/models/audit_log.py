@@ -1,7 +1,7 @@
 """真实副作用前后镜像与请求追踪。
 
 event_id 是逻辑外键（nullable：系统级配置行无事件归属）；
-append-only 由应用层保证，不建数据库触发器。
+append-only 由 prev_hash/row_hash 哈希链与可选数据库 WORM 触发器共同保证。
 """
 from typing import Optional
 
@@ -42,3 +42,6 @@ class AuditLog(Base):
     org_id: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     team_id: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     visibility: Mapped[str] = mapped_column(Text, nullable=False, default="private", server_default="private")
+    # append-only 哈希链（§7.1 P1 ⑦）：prev_hash 指向上一条 row_hash
+    prev_hash: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    row_hash: Mapped[Optional[str]] = mapped_column(Text, nullable=True)

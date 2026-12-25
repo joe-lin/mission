@@ -66,12 +66,24 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[v2,rag,market,dingtalk]"
 
+      - name: Blocking security gate (§9 合入必过)
+        working-directory: backend
+        # 三条 fail-closed 红线 + 身份/权限/隐私/审计门禁；失败即阻断合并，不允许跳过或放宽断言。
+        run: |
+          python -m pytest -q \
+            tests/test_principal_capture.py \
+            tests/test_scope_schema_startup.py \
+            tests/test_logto_scope_boundary.py \
+            tests/test_is_admin_migration.py \
+            tests/test_privacy_p3.py \
+            tests/test_audit_integrity.py
+
       - name: Backend tests
         working-directory: backend
         # 临时 SQLite 由 tests/conftest.py 在导入期固定，测试不会连生产库。
         run: python -m pytest -q
 
-      - name: Deploy smoke (prompts / litellm / alembic / DB_URI)
+      - name: Deploy smoke (prompts / litellm / alembic / DB_URI / policy / gate)
         working-directory: backend
         # 本地/CI 无 PG URL 时 DB_URI 仅告警；生产容器可用 MISSION_ENV=prod 严格校验。
         run: python scripts/deploy_smoke.py

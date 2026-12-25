@@ -1,0 +1,84 @@
+"""§7.1 P1 ③ 回归门禁：统一 ApprovalTicket 签发、审批与 live agent 绑定。"""
+from __future__ import annotations
+
+import pytest
+from sqlalchemy.ext.asyncio import async_sessionmaker
+
+from app.services import approval_service
+from app.workflows import DEFAULT_TASK_ID
+
+
+@pytest.fixture
+async def db_session(migrated_engine):
+    Session = async_sessionmaker(migrated_engine, expire_on_commit=False)
+    async with Session() as s:
+        yield s
+
+
+@pytest.mark.asyncio
+async def test_approval_ticket_issue_decide_verify_and_revoke(app_client, db_session, monkeypatch):
+    revoked: list[str] = []
+    monkeypatch.setattr(approval_service, "revoke_logto_token", lambda token: revoked.append(token) or True)
+
+    r = await app_client.post("/api/v1/approvals/tickets", json={
+        "tool_name": "wechat-publisher", "risk_level": "high",
+        "args": {"title": "t", "content": "c", "timestamp": "t0"},
+    })
+    assert r.status_code == 200, r.text
+    ticket = r.json()["data"]
+    assert ticket["status"] == "waiting"
+    assert ticket["approval_id"]
+    assert ticket["bound_hash"].startswith(f"{ticket['canonical_version']}:")
+    assert "title" in ticket["covered_fields"] and "timestamp" in ticket["ignored_fields"]
+
+    # 未批准时无绑定授权
+    assert await approval_service.verify_bound_ticket(
+        db_session, approval_ref=ticket["approval_id"]
+    ) is None
+
+    d = await app_client.post(f"/api/v1/approvals/{ticket['approval_id']}/decision", json={
+        "decision": "approve", "scope": "always",
+    })
+    assert d.status_code == 200, d.text
+    authz = await approval_service.verify_bound_ticket(
+        db_session, approval_ref=ticket["approval_id"]
+    )
+    assert authz is not None and authz.approval_ref == ticket["approval_id"]
+    assert "llm" in authz.scopes
+
+    await approval_service.revoke_always(
+        db_session, context_id=ticket["context_id"], actor_ref="admin",
+    )
+    assert revoked == [ticket["context_id"]]
+    assert await approval_service.verify_bound_ticket(
+        db_session, approval_ref=ticket["approval_id"]
+    ) is None
+
+
+@pytest.mark.asyncio
+async def test_live_workflow_with_agent_node_requires_bound_ticket(app_client):
+    url = f"/api/v1/workflows/{DEFAULT_TASK_ID}/runs"
+    # 无票据 → live 启动含 agent 节点的工作流被拒
+    r = await app_client.post(url, json={
+        "workflow_id": DEFAULT_TASK_ID, "mode": "live", "background": True,
+        "input": {"request": "hi"},
+    })
+    assert r.status_code == 422, r.text
+    assert "审批票据" in r.text
+
+    # 签发并批准票据后，live 启动通过门禁
+    t = await app_client.post("/api/v1/approvals/tickets", json={
+        "tool_name": "wechat-publisher", "risk_level": "high",
+        "args": {"title": "t", "content": "c"},
+    })
+    assert t.status_code == 200, t.text
+    aid = t.json()["data"]["approval_id"]
+    d = await app_client.post(f"/api/v1/approvals/{aid}/decision", json={
+        "decision": "approve", "scope": "once",
+    })
+    assert d.status_code == 200, d.text
+    r2 = await app_client.post(url, json={
+        "workflow_id": DEFAULT_TASK_ID, "mode": "live", "background": True,
+        "input": {"request": "hi"}, "execution_approval_ref": aid,
+    })
+    assert r2.status_code == 200, r2.text

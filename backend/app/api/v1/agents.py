@@ -86,9 +86,12 @@ async def save_agent_config(
     request: Request,
     session: AsyncSession = Depends(get_session),
 ):
-    from app.core.roles import is_admin
-    if not is_admin(request):
-        raise ValidationError("智能体配置仅管理员可操作（需重新登录刷新角色）")
+    from app.core.errors import AppError
+    from app.core.roles import require_config_scope
+    try:
+        require_config_scope(request)
+    except AppError as exc:
+        raise ValidationError("智能体配置仅管理员可操作（需重新登录刷新角色）") from exc
     actor_ref, request_id = _ctx(request)
     body.actor_ref, body.request_id = actor_ref, request_id
     out = await agent_catalog_service.save_agent_config(session, agent_id, body)
@@ -145,12 +148,16 @@ async def save_team_config(
     session: AsyncSession = Depends(get_session),
 ):
     """编辑专家团：内置团仅管理员可改（覆盖快照），自定义团任何登录用户可改。"""
-    from app.core.roles import is_admin
+    from app.core.errors import AppError
+    from app.core.roles import require_config_scope
     existing = await agent_catalog_service.get_team_config(session, team_id)
     if existing is None:
         raise NotFoundError()
-    if existing.builtin and not is_admin(request):
-        raise ValidationError("内置专家团仅管理员可编辑（需管理员角色并重新登录刷新）")
+    if existing.builtin:
+        try:
+            require_config_scope(request)
+        except AppError as exc:
+            raise ValidationError("内置专家团仅管理员可编辑（需管理员角色并重新登录刷新）") from exc
     actor_ref, request_id = _ctx(request)
     body.actor_ref, body.request_id = actor_ref, request_id
     out = await agent_catalog_service.save_team_config(session, team_id, body)

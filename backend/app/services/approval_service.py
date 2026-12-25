@@ -17,9 +17,11 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import json
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
@@ -37,6 +39,22 @@ USE_ACTION = "tool_approval_use"
 REVOKE_ACTION = "tool_approval_revoke"
 
 _FMT = "%Y-%m-%d %H:%M:%S"
+logger = logging.getLogger("mission.approval_service")
+
+
+@dataclass(frozen=True)
+class ApprovalTicket:
+    """统一审批票据契约（§7.1 P1 ③）：规范化 bound_hash + TTL + 审批状态。"""
+
+    approval_id: str
+    context_id: str
+    bound_hash: str
+    canonical_version: int
+    status: str
+    tool_name: str
+    risk_level: str
+    covered_fields: list[str]
+    ignored_fields: list[str]
 
 
 def _now() -> datetime:
@@ -200,11 +218,11 @@ def _check_approver(*, scope: str, owner_ref: str, actor_ref: str) -> None:
 async def check_or_request(
     session: AsyncSession, *, tool_name: str, args: dict | None,
     risk_level: str = "high", actor_ref: str = "", request_id: str = "",
-    group_id: str = "", chat_session_id: str = "",
+    group_id: str = "", chat_session_id: str = "", action: str = "tool:call",
 ) -> dict:
     """检查是否已有批准；没有则写审批请求卡并返回 approved=False。"""
     canonical = approval_args.canonicalize_args(
-        "tool:call", str(tool_name or ""), args, owner_ref=str(actor_ref or ""),
+        action, str(tool_name or ""), args, owner_ref=str(actor_ref or ""),
         risk_level=risk_level,
     )
     context_id = canonical.bound_hash
@@ -243,6 +261,93 @@ async def check_or_request(
     )
     await session.commit()
     return {"approved": False, "approval_id": approval_id, "context_id": context_id}
+
+
+async def request_ticket(
+    session: AsyncSession, *, tool_name: str, args: dict | None = None,
+    risk_level: str = "high", actor_ref: str = "", request_id: str = "",
+    group_id: str = "", chat_session_id: str = "",
+) -> ApprovalTicket:
+    """签发统一 ApprovalTicket（已是 approved 时直接返回已批准票据）。"""
+    canonical = approval_args.canonicalize_args(
+        "tool:call", str(tool_name or ""), args,
+        owner_ref=str(actor_ref or ""), risk_level=str(risk_level or "high"),
+    )
+    result = await check_or_request(
+        session, tool_name=tool_name, args=args, risk_level=risk_level,
+        actor_ref=actor_ref, request_id=request_id,
+        group_id=group_id, chat_session_id=chat_session_id,
+    )
+    return ApprovalTicket(
+        approval_id=str(result.get("approval_id") or ""),
+        context_id=canonical.bound_hash,
+        bound_hash=canonical.bound_hash,
+        canonical_version=canonical.canonical_version,
+        status="approved" if result.get("approved") else "waiting",
+        tool_name=str(tool_name or ""),
+        risk_level=str(risk_level or "high"),
+        covered_fields=canonical.covered_fields,
+        ignored_fields=canonical.ignored_fields,
+    )
+
+
+async def verify_bound_ticket(
+    session: AsyncSession, *, approval_ref: str, actor_ref: str = "",
+    request_id: str = "", scopes: set[str] | None = None,
+) -> object | None:
+    """校验审批票据是否仍有效且绑定本次执行；有效返回 Authorization，否则 None。"""
+    from agent.runtime.contracts import SideEffect
+
+    need = scopes or {SideEffect.AGENT_CALL.value, SideEffect.LLM.value}
+    return await bound_authorization(session, ctx={
+        "execution_approval_ref": str(approval_ref or ""),
+        "approval_ref": str(approval_ref or ""),
+        "actor_ref": str(actor_ref or ""),
+        "request_id": str(request_id or ""),
+    }, scopes=need)
+
+
+def revoke_logto_token(token_value: str) -> bool:
+    """admin 撤销 always 时双写 Logto 令牌撤销；M2M 未配置则跳过（DB 撤销仍权威）。"""
+    import settings
+
+    try:
+        perms = policy.load_permissions()
+        if not (perms.get("approval") or {}).get("revoke_logto_token", True):
+            return False
+        endpoint = str(getattr(settings, "LOGTO_ENDPOINT", "") or "").strip().rstrip("/")
+        m2m_id = str(getattr(settings, "LOGTO_M2M_APP_ID", "") or "").strip()
+        m2m_secret = str(getattr(settings, "LOGTO_M2M_APP_SECRET", "") or "").strip()
+        if not (endpoint and m2m_id and m2m_secret and token_value):
+            return False
+        import base64
+        import urllib.parse
+        import urllib.request
+        basic = base64.b64encode(f"{m2m_id}:{m2m_secret}".encode()).decode()
+        token_req = urllib.request.Request(
+            f"{endpoint}/oidc/token",
+            data=urllib.parse.urlencode({
+                "grant_type": "client_credentials", "resource": "https://api.logto.io",
+            }).encode(),
+            headers={
+                "Authorization": f"Basic {basic}",
+                "Content-Type": "application/x-www-form-urlencoded",
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(token_req, timeout=5) as resp:
+            access_token = json.loads(resp.read().decode())["access_token"]
+        revoke_req = urllib.request.Request(
+            f"{endpoint}/api/tokens/{urllib.parse.quote(token_value, safe='')}/revoke",
+            data=b"",
+            headers={"Authorization": f"Bearer {access_token}"},
+            method="POST",
+        )
+        with urllib.request.urlopen(revoke_req, timeout=5):
+            return True
+    except Exception as exc:  # noqa: BLE001 - DB 撤销已生效，Logto 双写失败仅告警
+        logger.warning("revoke_logto_token failed: %s: %s", type(exc).__name__, exc)
+        return False
 
 
 async def resolve(
@@ -315,6 +420,8 @@ async def revoke_always(
     }
     await _append(session, REVOKE_ACTION, str(context_id or ""), result,
                   actor_ref=actor_ref, request_id=request_id)
+    # 双写 Logto 令牌撤销（P1 ③）：DB 撤销已落库，Logto 侧失败仅告警不阻断
+    revoke_logto_token(str(context_id or ""))
     await session.commit()
     return result
 
@@ -386,6 +493,30 @@ async def bound_authorization(
             claim_key=f"{run_id}:{str(ctx.get('node_id') or '')}",
         )
     return None
+
+
+def has_approval_sync(**kwargs) -> bool:
+    """只读检查是否已有有效批准（不写审批卡、不消费 once）；供 guard 与 enforcer 共用。"""
+    from models import AsyncSessionFactory
+
+    async def _run() -> bool:
+        canonical = approval_args.canonicalize_args(
+            "tool:call", str(kwargs.get("tool_name") or ""), kwargs.get("args"),
+            owner_ref=str(kwargs.get("actor_ref") or ""),
+            risk_level=str(kwargs.get("risk_level") or "high"),
+        )
+        scope_key = str(
+            kwargs.get("chat_session_id") or kwargs.get("group_id") or kwargs.get("actor_ref") or ""
+        )
+        async with AsyncSessionFactory() as session:
+            return await _approval_allowed(session, canonical.bound_hash, scope_key) is not None
+
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(_run())
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        return bool(pool.submit(lambda: asyncio.run(_run())).result(timeout=30))
 
 
 def check_tool_approval_sync(**kwargs) -> dict:

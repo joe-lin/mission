@@ -22,6 +22,9 @@ def _payload(row: AuditLog) -> dict:
 async def insert_audit(session: AsyncSession, data: dict) -> AuditLog:
     from app.core.ownership import LEGACY_UNOWNED, owner_ref_for
     from app.core.principal import principal_scope
+    from app.core.redaction import redact_json
+
+    from app.core.audit_hash import compute_row_hash, latest_row_hash, latest_version
 
     actor_ref = str(data.get("actor_ref") or "").strip()
     principal = principal_scope.current()
@@ -29,21 +32,24 @@ async def insert_audit(session: AsyncSession, data: dict) -> AuditLog:
     visibility = str(data.get("visibility") or "private").strip().lower()
     org_id = str(data.get("org_id") or (principal.org_id if principal else "") or "").strip()
     team_id = str(data.get("team_id") or (principal.team_id if principal else "") or "").strip()
-    row = AuditLog(
-        event_id=data.get("event_id"),
-        action=data["action"],
-        target_type=data["target_type"],
-        occurred_at=data["occurred_at"],
-        target_id=data.get("target_id"),
-        before_json=data.get("before_json"),
-        after_json=data.get("after_json"),
-        actor_ref=data.get("actor_ref"),
-        request_id=data.get("request_id"),
-        owner_ref=owner_ref or LEGACY_UNOWNED,
-        org_id=org_id or None,
-        team_id=team_id or None,
-        visibility=visibility or "private",
-    )
+    prev_hash = await latest_row_hash(session)
+    fields = {
+        "version": await latest_version(session) + 1,
+        "event_id": data.get("event_id"),
+        "action": data["action"],
+        "target_type": data["target_type"],
+        "occurred_at": data["occurred_at"],
+        "target_id": data.get("target_id"),
+        "before_json": redact_json(data.get("before_json"), max_str=4000),
+        "after_json": redact_json(data.get("after_json"), max_str=4000),
+        "actor_ref": data.get("actor_ref"),
+        "request_id": data.get("request_id"),
+        "owner_ref": owner_ref or LEGACY_UNOWNED,
+        "org_id": org_id or None,
+        "team_id": team_id or None,
+        "visibility": visibility or "private",
+    }
+    row = AuditLog(**fields, prev_hash=prev_hash, row_hash=compute_row_hash(fields, prev_hash))
     session.add(row)
     await session.flush()
     return row
@@ -140,21 +146,9 @@ async def list_chain_traces(
 async def list_trace_rows(
     session: AsyncSession, trace_id: str, *, limit: int = 500,
 ) -> list[AuditLog]:
-    """按 trace_id 取一次请求的全部细粒度审计行（技能 + 意图 + 工具 + 汇总）。"""
-    if not trace_id:
-        return []
-    # request_id 可能为空，链路行用 target_id=trace_id 关联；同时兼容按 request_id 落的行。
-    stmt = (
-        select(AuditLog)
-        .where(AuditLog.target_type.in_(["chain_trace", "group_chat"]))
-        .where(
-            (AuditLog.target_id == trace_id) | (AuditLog.request_id == trace_id)
-        )
-        .order_by(AuditLog.id)
-        .limit(limit)
-    )
-    rows = (await session.execute(stmt)).scalars().all()
-    return list(rows)
+    """按统一 timeline 投影取一次请求的全部细粒度审计行（单一关联口径）。"""
+    from app.core.timeline_projection import list_timeline_rows
+    return await list_timeline_rows(session, trace_id=trace_id, limit=limit)
 
 
 def payload_of(row: AuditLog) -> dict:
