@@ -978,6 +978,7 @@ export const useMissionStore = defineStore('mission', {
     // ===== 定时器 =====
     async loadTimers() {
       this.timersLoading = true
+      this.timersError = null
       try {
         const out = await MissionRepository.listTimers()
         // /timers 返回 {timers:[...]}；兼容直接给数组的形态，避免把包装对象

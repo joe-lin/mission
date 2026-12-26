@@ -394,4 +394,19 @@ describe('鉴权态下的启动加载', () => {
     resolve({ items: [] })
     await Promise.all([p1, p2])
   })
+
+  it('loadTimers 成功时清空历史超时错误，避免陈旧提示一直挂起', async () => {
+    const store = useMissionStore()
+    const spy = vi.spyOn(MissionRepository, 'listTimers')
+      .mockRejectedValueOnce(new Error('请求超时（30s）：/timers'))
+      .mockResolvedValueOnce({ timers: [{ timer_id: 't1' }] })
+
+    await store.loadTimers()
+    expect(store.timersError).toBe('请求超时（30s）：/timers')
+
+    await store.loadTimers()
+    expect(spy).toHaveBeenCalledTimes(2)
+    expect(store.timersError).toBeNull()
+    expect(store.timers).toEqual([{ timer_id: 't1' }])
+  })
 })
