@@ -109,3 +109,31 @@ async def test_workflow_live_ticket_flow_for_stock_investment(app_client):
         "input": {"symbol": "600519"}, "execution_approval_ref": aid,
     })
     assert r.status_code == 200, r.text
+
+
+@pytest.mark.asyncio
+async def test_live_node_rerun_accepts_bound_approval_ref(app_client):
+    """live 节点重跑可携带新批准的绑定票据，写回运行状态后再推进。"""
+    t = await app_client.post("/api/v1/approvals/tickets", json={
+        "tool_name": "workflow:rerun", "risk_level": "high",
+        "args": {"action": "rerun", "workflow_id": DEFAULT_TASK_ID,
+                 "node_id": "intent_execute", "start_token": "tok-rerun-1"},
+    })
+    assert t.status_code == 200, t.text
+    aid = t.json()["data"]["approval_id"]
+    d = await app_client.post(f"/api/v1/approvals/{aid}/decision", json={
+        "decision": "approve", "scope": "once",
+    })
+    assert d.status_code == 200, d.text
+    r = await app_client.post(f"/api/v1/workflows/{DEFAULT_TASK_ID}/runs", json={
+        "workflow_id": DEFAULT_TASK_ID, "mode": "live", "background": True,
+        "input": {"request": "hi"}, "execution_approval_ref": aid,
+    })
+    assert r.status_code == 200, r.text
+    run_id = r.json()["data"]["run_id"]
+    rr = await app_client.post(
+        f"/api/v1/workflows/{DEFAULT_TASK_ID}/runs/{run_id}/nodes/intent_execute/rerun",
+        json={"background": True, "execution_approval_ref": aid},
+    )
+    assert rr.status_code == 200, rr.text
+    assert rr.json()["data"]["execution_approval_ref"] == aid

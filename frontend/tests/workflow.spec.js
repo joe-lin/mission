@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { useMissionStore } from '../src/stores/mission'
@@ -1010,6 +1010,7 @@ describe('聊天卡片跳转工作流实例', () => {
 
 describe('工作流 live 运行审批票据', () => {
   beforeEach(() => setActivePinia(createPinia()))
+  afterEach(() => vi.restoreAllMocks())
 
   function setupStore() {
     const store = useMissionStore()
@@ -1102,6 +1103,79 @@ describe('工作流 live 运行审批票据', () => {
       workflow_id: 'stock-investment',
       workflow_version: null,
       mode: 'dry_run',
+    })
+    w.unmount()
+  })
+
+  it('重跑 live agent_flow 节点先申请重跑票据，批准后带 execution_approval_ref 重跑', async () => {
+    const store = setupStore()
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    store.workflow = {
+      definition: {
+        version: 1, name: 'demo',
+        nodes: [{ id: 'debate', name: '多角色辩论', kind: 'agent_flow', position: { x: 0, y: 0 }, depends_on: [], retry: 0, meta: {} }],
+        edges: [],
+      },
+    }
+    store.workflowRuns = [{ run_id: 'r-old', status: 'failed', node_states: [] }]
+    const ticket = {
+      approval_id: 'apr-rerun-1', status: 'waiting', tool_name: 'workflow:rerun',
+      args: { action: 'rerun', run_id: 'r-old', node_id: 'debate' },
+    }
+    const requestTicket = vi.spyOn(store, 'requestApprovalTicket').mockResolvedValue(ticket)
+    const decide = vi.spyOn(store, 'decideApprovalTicket').mockResolvedValue({ approved: true })
+    const rerun = vi.spyOn(store, 'rerunWorkflowNode').mockResolvedValue({ status: 'running' })
+
+    const w = mount(WorkflowView)
+    await flushPromises()
+    w.findComponent(WorkflowCanvas).vm.$emit('rerunNode', { nodeId: 'debate', includeDownstream: true })
+    await flushPromises()
+
+    expect(requestTicket).toHaveBeenCalledWith(expect.objectContaining({
+      tool_name: 'workflow:rerun',
+      args: expect.objectContaining({
+        action: 'rerun', run_id: 'r-old', node_id: 'debate', only_node: false,
+      }),
+    }))
+    expect(w.find('.wf-live-approval').text()).toContain('重跑节点需要绑定审批票据')
+    expect(rerun).not.toHaveBeenCalled()
+
+    await w.find('.wf-live-approval .wf-confirm-next').trigger('click')
+    await flushPromises()
+
+    expect(decide).toHaveBeenCalledWith('apr-rerun-1', 'approve', '', 'once')
+    expect(rerun).toHaveBeenCalledWith('default-five-step', 'r-old', 'debate', {
+      only_node: false,
+      background: true,
+      execution_approval_ref: 'apr-rerun-1',
+    })
+    expect(w.find('.wf-live-approval').exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('重跑 script 节点不需要审批票据', async () => {
+    const store = setupStore()
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    store.workflow = {
+      definition: {
+        version: 1, name: 'demo',
+        nodes: [{ id: 'news-data', name: '新闻资讯', kind: 'script', position: { x: 0, y: 0 }, depends_on: [], retry: 0, meta: {} }],
+        edges: [],
+      },
+    }
+    store.workflowRuns = [{ run_id: 'r-old', status: 'failed', node_states: [] }]
+    const requestTicket = vi.spyOn(store, 'requestApprovalTicket')
+    const rerun = vi.spyOn(store, 'rerunWorkflowNode').mockResolvedValue({ status: 'running' })
+
+    const w = mount(WorkflowView)
+    await flushPromises()
+    w.findComponent(WorkflowCanvas).vm.$emit('rerunNode', { nodeId: 'news-data', includeDownstream: false })
+    await flushPromises()
+
+    expect(requestTicket).not.toHaveBeenCalled()
+    expect(rerun).toHaveBeenCalledWith('default-five-step', 'r-old', 'news-data', {
+      only_node: true,
+      background: true,
     })
     w.unmount()
   })
