@@ -2,7 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useMissionStore } from '../../stores/mission'
 import MissionRepository from '../../services/repository'
-import { toUtcIso, formatGeneratedAt, formatEmbeddedTimestamps } from '../../domain/format.js'
+import { formatLogTime, formatEmbeddedTimestamps } from '../../domain/format.js'
 import StatusBadge from '../common/StatusBadge.vue'
 import AppButton from '../common/AppButton.vue'
 
@@ -85,9 +85,9 @@ async function markCase(key, label) {
   store.showToast?.(label === 'goodcase' ? '已标记为优秀案例' : '已标记为问题案例', 'success')
 }
 
-// 后端存 UTC 字符串（无时区标识），统一转为本地时区显示。
+// 后端存 UTC 标准时间戳（兼容历史毫秒 / ISO 串），统一转为本地时区 YYYY-MM-DD HH:MM:SS。
 function localTime(raw) {
-  return formatGeneratedAt(toUtcIso(raw)) || raw || ''
+  return formatLogTime(raw)
 }
 
 const statusOptions = [

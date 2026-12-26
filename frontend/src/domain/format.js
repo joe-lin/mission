@@ -22,11 +22,23 @@ export function clockToTime(min) {
 }
 
 // D4：后端 event_log.created_at（UTC 'YYYY-MM-DD HH:MM:SS'）→ 带时区 ISO。
-// event_log.tm 列受表 CHECK 限制只能是 HH:MM，真实时刻由 created_at 承载。
+// 兼容历史毫秒串（YYYY-MM-DD HH:MM:SS.mmm）；event_log.tm 列受 CHECK 限制只能是 HH:MM，
+// 真实时刻由 created_at 承载。
 export function toUtcIso(raw) {
   if (!raw || typeof raw !== 'string') return null
-  const m = /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})$/.exec(raw)
+  const m = /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})(?:\.\d{1,6})?$/.exec(raw)
   return m ? `${m[1]}T${m[2]}Z` : null
+}
+
+// 日志 / 审计时间线统一展示格式：本机时区 YYYY-MM-DD HH:MM:SS。
+// 后端新数据统一为 UTC 'YYYY-MM-DD HH:MM:SS'；兼容历史毫秒串与带 T/Z 的 ISO 串。
+export function formatLogTime(raw) {
+  if (!raw) return ''
+  const s = String(raw).trim()
+  const m = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:\.\d{1,6})?(Z|[+-]\d{2}:?\d{2})?$/.exec(s)
+  if (!m) return s
+  const iso = m[3] ? s.replace(' ', 'T') : `${m[1]}T${m[2]}Z`
+  return formatGeneratedAt(iso) || s
 }
 
 // datetime-local 输入（本地时间字符串）→ 项目标准 UTC 时间戳 'YYYY-MM-DD HH:MM:SS'。

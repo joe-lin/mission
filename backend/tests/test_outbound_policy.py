@@ -1,6 +1,9 @@
 """§7.1 P2 ① 回归门禁：OutboundPolicy 外发正文绑定审批与 MCP 逐工具风险分级。"""
 from __future__ import annotations
 
+import json
+import re
+
 import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker
@@ -112,6 +115,14 @@ async def test_registry_deliver_local_event_skips_external_approval(db_session, 
     )
     assert local_results[0].delivered is True and local_results[0].error == ""
     assert sent == ["任务完成通知"]
+
+    row = (await db_session.execute(text(
+        "SELECT occurred_at, after_json FROM audit_log "
+        "WHERE action='outbound_delivery' ORDER BY id DESC LIMIT 1"
+    ))).first()
+    assert row is not None
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}", row[0])
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}", json.loads(row[1])["signed_at"])
 
     external_results = await registry.deliver(
         msg, channel="webhook", session=db_session, actor_ref="sys:worker", request_id="req-ext-1"

@@ -69,8 +69,8 @@ async def _audit_delivery(
     """每次外发落 outbound_delivery 审计：通道、目标、正文 hash、审批票据、结果。"""
     import hashlib
     import json
-    from datetime import datetime, timezone
 
+    from app.core.logging import utc_stamp
     from app.core.security_audit import record_security_audit
 
     body = str(getattr(message, "text", "") or "")
@@ -84,7 +84,7 @@ async def _audit_delivery(
         "approval_id": approval_id,
         "delivered": bool(result.delivered),
         "error": result.error or "",
-        "signed_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "signed_at": utc_stamp(),
     }
     target_id = f"{name}:{body_hash[:12]}"
     if session is not None:
@@ -95,7 +95,7 @@ async def _audit_delivery(
                 "action": "outbound_delivery",
                 "target_type": "outbound",
                 "target_id": target_id,
-                "occurred_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3],
+                "occurred_at": utc_stamp(),
                 "before_json": "{}",
                 "after_json": json.dumps(detail, ensure_ascii=False),
                 "actor_ref": actor_ref or "",

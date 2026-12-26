@@ -7,13 +7,13 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import scope as actor_scope
+from app.core.logging import utc_stamp
 from app.repositories import audit_repo
 from app.repositories.chat_repo import payload
 from models.audit_log import AuditLog
@@ -32,7 +32,7 @@ def chat_key(
 
 
 def _now() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+    return utc_stamp()
 
 
 async def load(session: AsyncSession, key: str) -> dict[str, Any]:

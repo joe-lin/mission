@@ -6,14 +6,13 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
 from typing import Any
 
-from app.core.logging import get_logger
+from app.core.logging import get_logger, utc_stamp
 
 
 def _now() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+    return utc_stamp()
 
 
 async def record_security_audit(

@@ -9,12 +9,12 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
 from typing import Any
 
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.logging import utc_stamp
 from app.core.ownership import LEGACY_UNOWNED
 from app.core.redaction import redact_payload
 from models.audit_log import AuditLog
@@ -31,7 +31,7 @@ SCRUBBED_JSON = '{"deleted": true}'
 
 
 def _now() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+    return utc_stamp()
 
 
 def _loads(raw: Any) -> Any:

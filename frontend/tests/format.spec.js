@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { toUtcStamp, fromUtcStamp, formatEmbeddedTimestamps, utcStampToDate } from '../src/domain/format.js'
+import { toUtcStamp, fromUtcStamp, formatEmbeddedTimestamps, formatLogTime, utcStampToDate, toUtcIso } from '../src/domain/format.js'
 
 describe('时间格式工具', () => {
   it('toUtcStamp 把本地 datetime-local 输入转为标准 UTC 时间戳', () => {
@@ -47,5 +47,15 @@ describe('时间格式工具', () => {
   it('formatEmbeddedTimestamps 不误伤不带时区的普通日期', () => {
     const plain = '计划 2026-12-19 14:32:00 执行'
     expect(formatEmbeddedTimestamps(plain)).toBe(plain)
+  })
+
+  it('formatLogTime 统一渲染标准 UTC 秒级 / 历史毫秒 / ISO 串为同一本机格式', () => {
+    const expected = formatLogTime('2026-12-26 01:01:51')
+    expect(expected).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/)
+    expect(formatLogTime('2026-12-26 01:01:51.217')).toBe(expected)
+    expect(formatLogTime('2026-12-26T01:01:51+00:00')).toBe(expected)
+    expect(formatLogTime('2026-12-26T01:01:51.217Z')).toBe(expected)
+    expect(formatLogTime('not-a-date')).toBe('not-a-date')
+    expect(toUtcIso('2026-12-26 01:01:51.217')).toBe('2026-12-26T01:01:51Z')
   })
 })

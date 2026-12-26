@@ -15,6 +15,7 @@ import logging
 import sys
 import time
 import uuid
+from datetime import datetime, timezone
 
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
@@ -23,6 +24,14 @@ from starlette.requests import Request
 LOG_FORMAT = "%(asctime)s - %(name)s - %(levelname)s - %(filename)s:%(lineno)d - %(message)s"
 # 统一时间格式：秒级，不带毫秒。uvicorn 与项目 logger 必须用同一 datefmt。
 LOG_DATEFMT = "%Y-%m-%d %H:%M:%S"
+
+
+def utc_stamp(dt: datetime | None = None) -> str:
+    """项目统一 UTC 时间戳：YYYY-MM-DD HH:MM:SS（与 LOG_DATEFMT / docs/event-flow.md 一致）。
+
+    落库与审计日志统一使用本格式，避免毫秒串 / ISO 串混用导致展示层解析分叉。
+    """
+    return (dt or datetime.now(timezone.utc)).strftime(LOG_DATEFMT)
 # 与 JSON 摘要里重复的字段：前缀已有 level，摘要不再展示它。
 _HIDE_IN_SUMMARY = {"level"}
 

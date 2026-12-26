@@ -26,8 +26,8 @@ CASE_LABELS = ("goodcase", "badcase")
 
 
 def _now() -> str:
-    from datetime import datetime, timezone
-    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+    from app.core.logging import utc_stamp
+    return utc_stamp()
 
 
 def _skill_meta(name: str) -> tuple[str, str]:

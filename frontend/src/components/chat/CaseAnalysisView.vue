@@ -76,6 +76,7 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { useMissionStore } from '@/stores/mission.js'
+import { formatLogTime } from '@/domain/format.js'
 
 const store = useMissionStore()
 const selected = ref('')
@@ -101,10 +102,7 @@ const visibleChains = computed(() => chainLabel.value === 'all'
   ? store.traceChains
   : store.traceChains.filter((c) => c.case_label === chainLabel.value))
 function localTime(v) {
-  if (!v) return ''
-  const s = String(v).replace(' ', 'T')
-  const d = new Date(s.endsWith('Z') ? s : s + 'Z')
-  return isNaN(d.getTime()) ? String(v) : d.toLocaleString()
+  return formatLogTime(v)
 }
 
 async function selectChain(c) {
