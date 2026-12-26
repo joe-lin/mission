@@ -8,12 +8,12 @@ from __future__ import annotations
 
 import json
 import uuid
+from datetime import datetime, timezone
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agent.runtime.workflow_engine import StaleWorkflowStateError, engine
-from app.core.logging import utc_stamp
 from app.repositories import audit_repo
 from app.schemas.workflow import WorkflowRunState
 from models.audit_log import AuditLog
@@ -40,7 +40,8 @@ _STATUS_TEXT = {
 
 
 def _now() -> str:
-    return utc_stamp()
+    # 毫秒精度：同一秒内的多条聊天消息 / 工作流卡片需要稳定排序（见 test_chat_time_millisecond_precision）。
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
 
 
 def _dicts(items) -> list[dict]:
