@@ -33,7 +33,7 @@
           </button>
           <template v-if="listOpen">
             <div class="wf-list-head">
-              <label class="wf-run-mode-inline" title="运行模式">
+              <label class="wf-run-mode-inline" title="运行模式：live 真实调用 Agent / LLM，需先绑定已批准审批票据">
                 <select v-model="runMode" aria-label="运行模式">
                   <option value="dry_run">dry_run</option>
                   <option value="live">live</option>
@@ -282,6 +282,35 @@
       </div>
     </div>
 
+    <div v-if="liveApproval" class="wf-confirm-backdrop" @click.self="cancelLiveApproval">
+      <div class="wf-confirm wf-live-approval" role="dialog" aria-modal="true" aria-label="live 运行审批">
+        <div class="wf-confirm-title">live 运行需要绑定审批票据</div>
+        <p class="wf-confirm-text">
+          live 模式真实调用 Agent / LLM，禁止 handler 自签 Authorization。请核对本次运行参数后批准，
+          批准结果将作为本次运行的绑定票据（{{ liveApproval.approval_id }}）。
+        </p>
+        <div class="wf-live-approval-args">
+          <div v-for="(val, key) in liveApproval.args" :key="key" class="wf-live-approval-row">
+            <span>{{ key }}</span><code>{{ val }}</code>
+          </div>
+        </div>
+        <label class="wf-live-approval-scope">
+          授权范围
+          <select v-model="liveApprovalScope" aria-label="审批授权范围">
+            <option value="once">仅本次</option>
+            <option value="session">本会话</option>
+          </select>
+        </label>
+        <div class="wf-confirm-actions">
+          <button type="button" class="wf-confirm-cancel" :disabled="liveApprovalBusy" @click="cancelLiveApproval">取消</button>
+          <button type="button" class="wf-confirm-danger" :disabled="liveApprovalBusy" @click="rejectLiveApproval">拒绝</button>
+          <button type="button" class="wf-confirm-next" :disabled="liveApprovalBusy" @click="approveAndStartLive">
+            {{ liveApprovalBusy ? '提交中…' : '通过并启动' }}
+          </button>
+        </div>
+      </div>
+    </div>
+
     <div v-if="deleteTarget" class="wf-confirm-backdrop" @click.self="cancelDeleteWorkflow">
       <div class="wf-confirm" role="dialog" aria-modal="true" aria-label="删除工作流">
         <div class="wf-confirm-title">删除工作流</div>
@@ -405,6 +434,9 @@ const operating = ref(false)
 const deciding = ref(false)
 const deleteTarget = ref(null)
 const deleting = ref(false)
+const liveApproval = ref(null)
+const liveApprovalScope = ref('once')
+const liveApprovalBusy = ref(false)
 let source = null
 let activeStreamKey = ''
 let loadSeq = 0  // 加载令牌：快速切换时旧响应不得覆盖新画布
@@ -1016,27 +1048,115 @@ async function start() {
   if (openRunParams()) return
   await doStart(null)
 }
-async function doStart(input) {
+function stableJson(value) {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value ?? '')
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`
+  return `{${Object.keys(value).sort().map((k) => `${JSON.stringify(k)}:${stableJson(value[k])}`).join(',')}}`
+}
+
+async function requestLiveTicket(payload) {
+  store.showToast('正在申请 live 审批票据…')
+  return store.requestApprovalTicket({
+    tool_name: 'workflow:live',
+    risk_level: 'high',
+    workflow_id: payload.workflow_id,
+    args: {
+      workflow_id: payload.workflow_id,
+      workflow_version: payload.workflow_version ?? 0,
+      mode: 'live',
+      inputs_hash: stableJson(payload.input || {}),
+      start_token: `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+    },
+  })
+}
+
+async function startWithApproval(payload, approvalRef) {
   starting.value = true
-  resetRunSnapshot()  // 启动新运行时不再展示上一次运行的状态与失败原因
   store.showToast('正在启动运行…')
   try {
     const run = await store.startWorkflowRun({
-      workflow_id: workflowId.value,
-      workflow_version: selectedVersion.value === '' ? null : Number(selectedVersion.value) || null,
-      mode: runMode.value,
-      ...(input ? { input } : {}),
+      ...payload,
+      ...(approvalRef ? { execution_approval_ref: approvalRef } : {}),
     })
     if (!run) {
-      store.showToast(`启动失败：${store.workflowError || '未知错误'}`)
-      return
+      store.showToast(`启动失败：${store.workflowError || '未知错误'}`, 'error')
+      return false
     }
     runId.value = run.run_id
     page.value = 'instances'
     subscribe()
     store.showToast(`新运行已启动：${run.run_id}（当前显示最新运行）`)
+    return true
+  } catch (e) {
+    store.showToast(e.message || '启动失败', 'error')
+    return false
   } finally {
     starting.value = false
+  }
+}
+
+async function doStart(input) {
+  const payload = {
+    workflow_id: workflowId.value,
+    workflow_version: selectedVersion.value === '' ? null : Number(selectedVersion.value) || null,
+    mode: runMode.value,
+    ...(input ? { input } : {}),
+  }
+  resetRunSnapshot()  // 启动新运行时不再展示上一次运行的状态与失败原因
+  if (payload.mode === 'live') {
+    starting.value = true
+    let ticket
+    try {
+      ticket = await requestLiveTicket(payload)
+    } finally {
+      starting.value = false
+    }
+    if (!ticket) return
+    if (ticket.status === 'approved' && ticket.approval_id) {
+      await startWithApproval(payload, ticket.approval_id)
+      return
+    }
+    liveApproval.value = { ...ticket, startPayload: payload }
+    liveApprovalScope.value = 'once'
+    liveApprovalBusy.value = false
+    return
+  }
+  await startWithApproval(payload, '')
+}
+
+function cancelLiveApproval() {
+  liveApproval.value = null
+}
+
+async function approveAndStartLive() {
+  const ticket = liveApproval.value
+  if (!ticket?.approval_id || liveApprovalBusy.value) return
+  liveApprovalBusy.value = true
+  try {
+    const result = await store.decideApprovalTicket(
+      ticket.approval_id, 'approve', '', liveApprovalScope.value
+    )
+    if (!result) return
+    liveApproval.value = null
+    await startWithApproval(ticket.startPayload, ticket.approval_id)
+  } finally {
+    liveApprovalBusy.value = false
+  }
+}
+
+async function rejectLiveApproval() {
+  const ticket = liveApproval.value
+  if (!ticket?.approval_id || liveApprovalBusy.value) return
+  liveApprovalBusy.value = true
+  try {
+    const result = await store.decideApprovalTicket(
+      ticket.approval_id, 'reject', '用户拒绝 live 运行', 'once'
+    )
+    if (!result) return
+    liveApproval.value = null
+    store.showToast('已拒绝本次 live 运行审批', 'info')
+  } finally {
+    liveApprovalBusy.value = false
   }
 }
 async function cont() {
@@ -1322,6 +1442,12 @@ onUnmounted(() => {
 .wf-run-param-field em { color: var(--bad); font-style: normal; margin-left: 2px; }
 .wf-run-param-field input, .wf-run-param-field select, .wf-run-param-field textarea { width: 100%; box-sizing: border-box; padding: 6px 8px; border: 1px solid var(--line); border-radius: 5px; font-size: var(--fs-11); font-family: var(--sans); color: var(--ink); background: var(--surface); }
 .wf-run-param-field textarea { resize: vertical; }
+.wf-live-approval { width: min(540px, calc(100vw - 40px)); max-height: min(80vh, 720px); overflow: auto; }
+.wf-live-approval-args { margin-top: 12px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg, transparent); }
+.wf-live-approval-row { display: flex; gap: 10px; justify-content: space-between; padding: 3px 0; font-size: var(--fs-10); color: var(--muted); }
+.wf-live-approval-row code { color: var(--ink); word-break: break-all; text-align: right; }
+.wf-live-approval-scope { display: flex; align-items: center; gap: 8px; margin-top: 12px; font-size: var(--fs-10); color: var(--muted); }
+.wf-live-approval-scope select { padding: 5px 8px; border: 1px solid var(--line); border-radius: 5px; font-size: var(--fs-11); font-family: var(--sans); color: var(--ink); background: var(--surface); }
 .wf-output-backdrop { position: fixed; inset: 0; z-index: 900; background: rgba(0, 0, 0, .18); }
 .wf-output-panel { position: fixed; z-index: 901; right: 24px; top: 96px; width: min(680px, calc(100vw - 320px)); max-height: calc(100vh - 130px); display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--sh-md); }
 .wf-output-head { display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; border-bottom: 1px solid var(--line); }

@@ -267,8 +267,13 @@ def effective_mode(
 
     chat / runner / workflow / event_worker / rules_autoloop 共用本函数，
     避免某条链路绕过总闸（§7.0 Blocker 2 Bug 3）。
+    显式声明 dry_run 时保持 dry_run，避免总闸开启后「界面选 dry_run、实际走 live」
+    导致 live 节点因缺少绑定审批票据而失败。
     """
-    if str(declared_mode or "") == "live" and not live_enabled:
+    declared = str(declared_mode or "")
+    if declared == "dry_run":
+        return "dry_run"
+    if declared == "live" and not live_enabled:
         if enforce:
             raise PolicySchemaError(
                 f"{source} 声明 mode=live 但 AGENT_LIVE_ENABLED=false；"

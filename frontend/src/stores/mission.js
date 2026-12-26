@@ -929,6 +929,22 @@ export const useMissionStore = defineStore('mission', {
         return null
       }
     },
+    async requestApprovalTicket(body) {
+      try {
+        return await MissionRepository.requestApprovalTicket(body)
+      } catch (e) {
+        this.showToast(e.message || '申请审批票据失败', 'error')
+        return null
+      }
+    },
+    async decideApprovalTicket(approvalId, decision, reason = '', scope = 'once') {
+      try {
+        return await MissionRepository.decideToolApproval(approvalId, decision, reason, scope)
+      } catch (e) {
+        this.showToast(e.message || '工具审批失败', 'error')
+        return null
+      }
+    },
     async startWorkflowRun(payload) {
       const wfId = typeof payload === 'string' ? payload : (payload?.workflow_id || payload?.id || '')
       const body = typeof payload === 'string' ? {} : payload

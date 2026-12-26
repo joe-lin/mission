@@ -1007,3 +1007,102 @@ describe('聊天卡片跳转工作流实例', () => {
     w.unmount()
   })
 })
+
+describe('工作流 live 运行审批票据', () => {
+  beforeEach(() => setActivePinia(createPinia()))
+
+  function setupStore() {
+    const store = useMissionStore()
+    vi.spyOn(store, 'loadWorkflows').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflow').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflowVersions').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflowRuns').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflowRun').mockResolvedValue()
+    vi.spyOn(store, 'loadCatalogs').mockResolvedValue()
+    vi.spyOn(store, 'showToast').mockImplementation(() => {})
+    vi.stubGlobal('EventSource', class { close() {} })
+    store.workflow = { definition: { version: 1, name: 'demo', nodes: [], edges: [] } }
+    store.workflowList = [{ workflow_id: 'stock-investment', name: '股票投资' }]
+    store.workflowRuns = []
+    return store
+  }
+
+  it('live 启动先申请票据，批准后携带 execution_approval_ref 启动', async () => {
+    const store = setupStore()
+    const ticket = {
+      approval_id: 'apr-live-1', status: 'waiting', tool_name: 'workflow:live',
+      args: { workflow_id: 'stock-investment', mode: 'live', inputs_hash: '{}', start_token: 'tok-1' },
+    }
+    const requestTicket = vi.spyOn(store, 'requestApprovalTicket').mockResolvedValue(ticket)
+    const decide = vi.spyOn(store, 'decideApprovalTicket').mockResolvedValue({ approved: true })
+    const start = vi.spyOn(store, 'startWorkflowRun').mockResolvedValue({ run_id: 'run-live-1' })
+
+    const w = mount(WorkflowView)
+    await flushPromises()
+    await w.find('.wf-run-mode-inline select').setValue('live')
+    await w.find('.wf-list-tools .is-run').trigger('click')
+    await flushPromises()
+
+    expect(requestTicket).toHaveBeenCalledWith(expect.objectContaining({
+      tool_name: 'workflow:live',
+      risk_level: 'high',
+      workflow_id: 'stock-investment',
+    }))
+    expect(w.find('.wf-live-approval').text()).toContain('apr-live-1')
+    expect(start).not.toHaveBeenCalled()
+
+    await w.find('.wf-live-approval .wf-confirm-next').trigger('click')
+    await flushPromises()
+
+    expect(decide).toHaveBeenCalledWith('apr-live-1', 'approve', '', 'once')
+    expect(start).toHaveBeenCalledWith({
+      workflow_id: 'stock-investment',
+      workflow_version: null,
+      mode: 'live',
+      execution_approval_ref: 'apr-live-1',
+    })
+    expect(w.find('.wf-live-approval').exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('拒绝 live 审批不启动运行', async () => {
+    const store = setupStore()
+    vi.spyOn(store, 'requestApprovalTicket').mockResolvedValue({
+      approval_id: 'apr-live-2', status: 'waiting', args: { workflow_id: 'stock-investment' },
+    })
+    const decide = vi.spyOn(store, 'decideApprovalTicket').mockResolvedValue({ approved: false })
+    const start = vi.spyOn(store, 'startWorkflowRun').mockResolvedValue({ run_id: 'run-live-2' })
+
+    const w = mount(WorkflowView)
+    await flushPromises()
+    await w.find('.wf-run-mode-inline select').setValue('live')
+    await w.find('.wf-list-tools .is-run').trigger('click')
+    await flushPromises()
+    await w.find('.wf-live-approval .wf-confirm-danger').trigger('click')
+    await flushPromises()
+
+    expect(decide).toHaveBeenCalledWith('apr-live-2', 'reject', '用户拒绝 live 运行', 'once')
+    expect(start).not.toHaveBeenCalled()
+    expect(w.find('.wf-live-approval').exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('dry_run 启动不申请审批票据', async () => {
+    const store = setupStore()
+    const requestTicket = vi.spyOn(store, 'requestApprovalTicket')
+    const start = vi.spyOn(store, 'startWorkflowRun').mockResolvedValue({ run_id: 'run-dry-1' })
+
+    const w = mount(WorkflowView)
+    await flushPromises()
+    await w.find('.wf-list-tools .is-run').trigger('click')
+    await flushPromises()
+
+    expect(requestTicket).not.toHaveBeenCalled()
+    expect(start).toHaveBeenCalledWith({
+      workflow_id: 'stock-investment',
+      workflow_version: null,
+      mode: 'dry_run',
+    })
+    w.unmount()
+  })
+})

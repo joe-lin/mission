@@ -82,3 +82,30 @@ async def test_live_workflow_with_agent_node_requires_bound_ticket(app_client):
         "input": {"request": "hi"}, "execution_approval_ref": aid,
     })
     assert r2.status_code == 200, r2.text
+
+
+@pytest.mark.asyncio
+async def test_workflow_live_ticket_flow_for_stock_investment(app_client):
+    """前端 live 运行审批闭环：workflow:live 票据 → once 批准 → 带票据启动 live 工作流。"""
+    t = await app_client.post("/api/v1/approvals/tickets", json={
+        "tool_name": "workflow:live", "risk_level": "high",
+        "workflow_id": "stock-investment",
+        "args": {
+            "workflow_id": "stock-investment",
+            "workflow_version": 0,
+            "mode": "live",
+            "inputs_hash": '{"symbol":"600519"}',
+            "start_token": "tok-1",
+        },
+    })
+    assert t.status_code == 200, t.text
+    aid = t.json()["data"]["approval_id"]
+    d = await app_client.post(f"/api/v1/approvals/{aid}/decision", json={
+        "decision": "approve", "scope": "once",
+    })
+    assert d.status_code == 200, d.text
+    r = await app_client.post("/api/v1/workflows/stock-investment/runs", json={
+        "workflow_id": "stock-investment", "mode": "live", "background": True,
+        "input": {"symbol": "600519"}, "execution_approval_ref": aid,
+    })
+    assert r.status_code == 200, r.text

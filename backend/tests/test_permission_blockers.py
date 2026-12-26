@@ -203,6 +203,9 @@ async def test_live_gate_blocks_agent_nodes_and_rules_autoloop(db_session, monke
     # event_worker 生效 mode 也回落 dry_run
     assert policy.effective_mode("live", live_enabled=False) == "dry_run"
     assert policy.effective_mode("live", live_enabled=True) == "live"
+    # 显式 dry_run 不被总闸抬升为 live（否则工作流画布选 dry_run 也会触发 live 审批票据门禁）
+    assert policy.effective_mode("dry_run", live_enabled=True) == "dry_run"
+    assert policy.effective_mode("dry_run", live_enabled=False) == "dry_run"
 
 
 @pytest.mark.asyncio

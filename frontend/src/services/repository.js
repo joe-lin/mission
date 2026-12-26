@@ -156,6 +156,7 @@ export const MissionRepository = {
     `/workflows/${encodeURIComponent(id)}/runs/${encodeURIComponent(runId)}/decision`,
     { run_id: runId, node_id: nodeId, decision, reason, scope },
   ),
+  requestApprovalTicket: (body) => post('/approvals/tickets', body),
   decideToolApproval: (approvalId, decision, reason = '', scope = 'once') => post(
     `/approvals/${encodeURIComponent(approvalId)}/decision`,
     { decision, reason, scope },
