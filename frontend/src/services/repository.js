@@ -1,6 +1,10 @@
 /** 事件驱动 API 封装（event-centric）+ 聊天/智能体/工作流模块接口。 */
 const API_BASE = import.meta.env.VITE_API_BASE || '/api/v1'
 
+// 401 恢复钩子：由 store 注入刷新会话逻辑，避免 repository ↔ store 循环依赖。
+let unauthorizedHandler = null
+export function setUnauthorizedHandler(fn) { unauthorizedHandler = fn }
+
 async function request(path, options = {}) {
   const headers = { 'Content-Type': 'application/json' }
   // 超时兜底：裸 fetch 无默认超时，服务端卡住时 UI 会永久 loading（如保存按钮一直转圈）。
@@ -24,6 +28,13 @@ async function request(path, options = {}) {
     clearTimeout(timer)
   }
   const data = await r.json().catch(() => ({}))
+  if (r.status === 401 && path !== '/auth/me' && path !== '/auth/refresh'
+      && !options._authRetried && unauthorizedHandler) {
+    const refreshed = await unauthorizedHandler()
+    if (refreshed) {
+      return request(path, { ...options, _authRetried: true })
+    }
+  }
   if (r.status === 401 && path !== '/auth/me') {
     const err = new Error(data.message || '未登录或会话已过期')
     err.code = data.code || 40100
@@ -44,6 +55,7 @@ const del = (path) => request(path, { method: 'DELETE' }).then(r => r.data)
 export const MissionRepository = {
   // Logto BFF（API_BASE 已是 /api/v1）
   authMe: () => list('/auth/me'),
+  authRefresh: () => post('/auth/refresh', {}),
   signInUrl: () => `${API_BASE}/auth/sign-in`,
   signOutUrl: () => `${API_BASE}/auth/sign-out`,
   // 事件收件箱

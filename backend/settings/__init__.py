@@ -385,7 +385,7 @@ LOGTO_M2M_APP_SECRET = _get("LOGTO_M2M_APP_SECRET").strip()
 AUTH_SESSION_SECRET = _get("AUTH_SESSION_SECRET").strip()
 # 短 TTL + refresh rotation：BFF 会话默认 2 小时，刷新时单调递增 session_ordinal
 # 并写共享撤销票据（principal_invalidation），旧 Principal 立即作废。
-AUTH_SESSION_TTL = int(_get("AUTH_SESSION_TTL", str(2 * 3600)))
+AUTH_SESSION_TTL = int(_get("AUTH_SESSION_TTL", str(4 * 3600)))
 AUTH_REFRESH_ROTATION_ENABLED = _bool("AUTH_REFRESH_ROTATION_ENABLED", True)
 AUTH_COOKIE_NAME = "mission_session"
 

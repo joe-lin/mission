@@ -122,8 +122,8 @@ def _check_policy() -> list[str]:
             errors.append("生产必须开启 AGENT_SCRIPT_SANDBOX_ENABLED=true（Landlock 脚本沙箱）")
         if not settings.audit_worm_enabled:
             errors.append("生产必须开启 AUDIT_WORM_ENABLED=true（审计 append-only WORM 触发器）")
-        if settings.AUTH_SESSION_TTL > 7200:
-            errors.append("AUTH_SESSION_TTL 不得超过 7200 秒（短 TTL + refresh rotation）")
+        if settings.AUTH_SESSION_TTL > 14400:
+            errors.append("AUTH_SESSION_TTL 不得超过 14400 秒（4h 短 TTL + refresh rotation）")
         if settings.legacy_empty_visibility != "admin_only":
             errors.append("生产 LEGACY_EMPTY_VISIBILITY 必须收口为 admin_only（P3 ②）")
         if not perms.get("approval"):

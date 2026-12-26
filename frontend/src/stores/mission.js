@@ -1,6 +1,6 @@
 /** 事件工作台状态（event-centric）+ 聊天/智能体/工作流模块兼容层。 */
 import { defineStore } from 'pinia'
-import MissionRepository from '../services/repository'
+import MissionRepository, { setUnauthorizedHandler } from '../services/repository'
 
 const uid = () => Math.random().toString(36).slice(2, 10)
 let toastTimer = null
@@ -8,6 +8,37 @@ let toastTimer = null
 // 相同参数的并发调用共享一个请求，避免首屏重复拉取同一份大列表。
 let eventsInflight = null
 let eventsInflightKey = ''
+
+// BFF 会话续期：4h 短 TTL 内每 30 分钟主动 refresh；并发 401 合并为单次 refresh rotation。
+const AUTH_RENEW_INTERVAL_MS = 30 * 60 * 1000
+const AUTH_REFRESH_MIN_GAP_MS = 5000
+let authRefreshPromise = null
+let authLastRefreshAt = 0
+let authRenewTimer = null
+
+async function refreshAuthSession() {
+  if (authRefreshPromise) return authRefreshPromise
+  if (Date.now() - authLastRefreshAt < AUTH_REFRESH_MIN_GAP_MS) return false
+  authRefreshPromise = (async () => {
+    try {
+      await MissionRepository.authRefresh()
+      authLastRefreshAt = Date.now()
+      return true
+    } catch {
+      return false
+    } finally {
+      authRefreshPromise = null
+    }
+  })()
+  return authRefreshPromise
+}
+
+function stopAuthRenewal() {
+  if (authRenewTimer !== null) {
+    clearInterval(authRenewTimer)
+    authRenewTimer = null
+  }
+}
 
 export const useMissionStore = defineStore('mission', {
   state: () => ({
@@ -118,13 +149,33 @@ export const useMissionStore = defineStore('mission', {
         this.authRequired = me?.auth_enabled !== false
         this.accountPasswordUrl = me?.account_password_url || ''
         this.forgotPasswordUrl = me?.forgot_password_url || ''
+        this.startAuthRenewal()
       } catch {
         this.authUser = null
+        stopAuthRenewal()
       } finally {
         this.authReady = true
       }
     },
+    async refreshAuth() {
+      const ok = await refreshAuthSession()
+      if (!ok) {
+        this.authUser = null
+        stopAuthRenewal()
+      }
+      return ok
+    },
+    startAuthRenewal() {
+      stopAuthRenewal()
+      if (!this.authUser) return
+      authRenewTimer = setInterval(() => {
+        if (!this.authUser) { stopAuthRenewal(); return }
+        if (document.visibilityState === 'hidden') return
+        this.refreshAuth()
+      }, AUTH_RENEW_INTERVAL_MS)
+    },
     async bootstrap() {
+      setUnauthorizedHandler(() => this.refreshAuth())
       await this.loadAuthUser()
       if (this.authRequired && !this.authUser) {
         // /agents/capabilities 无鉴权：未登录也要拉一次，技能菜单才能与后端同源。

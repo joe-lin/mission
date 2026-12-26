@@ -1,8 +1,9 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { MissionRepository } from '../src/services/repository.js'
+import { MissionRepository, setUnauthorizedHandler } from '../src/services/repository.js'
 
 describe('API 请求超时兜底', () => {
   afterEach(() => {
+    setUnauthorizedHandler(null)
     vi.unstubAllGlobals()
     vi.useRealTimers()
   })
@@ -53,5 +54,36 @@ describe('API 请求超时兜底', () => {
     })))
     const out = await MissionRepository.saveAdapter({ name: 'x' })
     expect(out).toEqual({ name: 'x' })
+  })
+
+  it('401 时调用续期钩子并重试一次，避免会话到期直接报错', async () => {
+    const handler = vi.fn(async () => true)
+    setUnauthorizedHandler(handler)
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({
+        ok: false, status: 401,
+        json: async () => ({ code: 40100, message: '未登录或会话已过期' }),
+      })
+      .mockResolvedValueOnce({
+        ok: true, status: 200,
+        json: async () => ({ code: 0, data: { ok: true } }),
+      })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const out = await MissionRepository.listTimers()
+    expect(handler).toHaveBeenCalledTimes(1)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(out).toEqual({ ok: true })
+  })
+
+  it('续期失败则抛出 401，不无限重试', async () => {
+    setUnauthorizedHandler(async () => false)
+    const fetchMock = vi.fn(async () => ({
+      ok: false, status: 401,
+      json: async () => ({ code: 40100, message: '未登录或会话已过期' }),
+    }))
+    vi.stubGlobal('fetch', fetchMock)
+    await expect(MissionRepository.listTimers()).rejects.toThrow('未登录或会话已过期')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 })

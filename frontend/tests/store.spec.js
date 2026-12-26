@@ -21,6 +21,28 @@ describe('事件工作台 store', () => {
     expect(store.authBlocked).toBe(false)
   })
 
+  it('refreshAuth 失败时清空登录态，引导重新登录', async () => {
+    const store = useMissionStore()
+    store.authUser = { sub: 'u' }
+    vi.spyOn(MissionRepository, 'authRefresh').mockRejectedValue(new Error('刷新失败，请重新登录'))
+    expect(await store.refreshAuth()).toBe(false)
+    expect(store.authUser).toBe(null)
+  })
+
+  it('refreshAuth 成功续期保持登录态，并发调用合并且带冷却', async () => {
+    const store = useMissionStore()
+    store.authUser = { sub: 'u' }
+    const refresh = vi.spyOn(MissionRepository, 'authRefresh').mockResolvedValue({ authenticated: true })
+    const [a, b] = await Promise.all([store.refreshAuth(), store.refreshAuth()])
+    expect(a).toBe(true)
+    expect(b).toBe(true)
+    expect(refresh).toHaveBeenCalledTimes(1)
+    expect(store.authUser).toEqual({ sub: 'u' })
+    // 冷却期内不重复触发 refresh rotation
+    expect(await store.refreshAuth()).toBe(false)
+    expect(refresh).toHaveBeenCalledTimes(1)
+  })
+
   it('isAdmin 兼容 Logto 两种 organization_roles 格式', () => {
     const store = useMissionStore()
     store.authUser = {
