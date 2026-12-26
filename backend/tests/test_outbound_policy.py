@@ -82,6 +82,43 @@ async def test_registry_deliver_requires_approval_for_external_channels(db_sessi
     assert results2[0].delivered is True and sent == ["外部发布正文"]
 
 
+@pytest.mark.asyncio
+async def test_registry_deliver_local_event_skips_external_approval(db_session, monkeypatch):
+    """系统完成通知固定走站内 local_event；外部通道仍须审批，不放宽 dingtalk 门禁。"""
+    from app.channels.base import DeliveryResult
+
+    sent: list[str] = []
+
+    class FakeLocalAdapter:
+        name = "local_event"
+
+        async def send(self, message, *, options, session=None, actor_ref="", request_id=""):
+            sent.append(message.text)
+            return DeliveryResult("local_event", True)
+
+    class FakeWebhookAdapter:
+        name = "webhook"
+
+        async def send(self, message, *, options, session=None, actor_ref="", request_id=""):
+            return DeliveryResult("webhook", True)
+
+    registry.register_channel(FakeLocalAdapter())
+    registry.register_channel(FakeWebhookAdapter())
+    monkeypatch.setattr(registry, "configured", lambda: [("webhook", {})])
+
+    msg = ChannelMessage(text="任务完成通知", title="Mission · Agent 已完成", event_id="evt-done-1")
+    local_results = await registry.deliver(
+        msg, channel="local_event", session=db_session, actor_ref="sys:worker", request_id="req-local-1"
+    )
+    assert local_results[0].delivered is True and local_results[0].error == ""
+    assert sent == ["任务完成通知"]
+
+    external_results = await registry.deliver(
+        msg, channel="webhook", session=db_session, actor_ref="sys:worker", request_id="req-ext-1"
+    )
+    assert external_results[0].delivered is False and external_results[0].error == "outbound_policy_denied"
+
+
 def test_mcp_per_tool_risk_grading(monkeypatch):
     assert policy.validate_scope_schema(policy.load_permissions()) is None
     high = policy.mcp_tool_spec("mcp__wechat__publish_article")

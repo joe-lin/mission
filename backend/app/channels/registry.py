@@ -127,6 +127,10 @@ async def deliver(
     targets = configured()
     if channel:
         targets = [(n, o) for n, o in targets if n == channel]
+        if not targets and channel == "local_event":
+            # 系统完成通知固定可落站内事件箱，不依赖 NOTIFICATION_CHANNELS 是否启用它；
+            # 外部通道（dingtalk / webhook 等）仍须经过下方 OutboundPolicy 审批门禁。
+            targets = [("local_event", {})]
     results: list[DeliveryResult] = []
     for name, opts in targets:
         adapter = _registry.get(name)

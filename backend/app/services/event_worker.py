@@ -468,7 +468,9 @@ async def _finish(session: AsyncSession, ctx: dict, result: dict) -> None:
                 "event_id": event_id,
                 "status": "done",
                 "session_id": str(ctx.get("session_id") or ""),
-                "channel": "",
+                # 事件完成通知固定走站内事件箱：无人值守的定时任务不应因高风险外发
+                # 审批（dingtalk/webhook 等 approval: always）被拒并反复生成审批卡。
+                "channel": "local_event",
             },
             actor_ref=str(ctx.get("agent_id") or ""),
         )

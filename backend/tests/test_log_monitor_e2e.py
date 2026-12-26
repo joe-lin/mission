@@ -75,6 +75,7 @@ async def test_log_error_ingest_to_worker_to_outbox(app_client, monkeypatch):
                and t.get("payload", {}).get("event_id") == event_id]
     assert notices, "事件完成后应入队完成通知"
     assert notices[0]["payload"]["status"] == "done"
+    assert notices[0]["payload"]["channel"] == "local_event"
 
     # 6. 清理终态：不占用其它测试的 claim 配额
     async with AsyncSessionFactory() as session:
