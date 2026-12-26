@@ -351,6 +351,7 @@ async def advance(
             session, definition, state, workflow_id=workflow_id,
             inputs=run_inputs or {}, actor_ref=effective_actor, request_id=request_id,
             expected_state_id=base_state_id,
+            rerun_unbound=bool(payload.get("rerun_unbound")),
         )
     except StaleWorkflowStateError:
         # 另一个 Worker 已推进同一 run：丢弃本次过期推进，也不回推卡片，

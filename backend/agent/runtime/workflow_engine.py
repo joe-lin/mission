@@ -300,7 +300,7 @@ class WorkflowEngine:
         self, session: AsyncSession, definition: WorkflowDefinition,
         state: WorkflowRunState, node_id: str, *, workflow_id: str,
         actor_ref: str = "", request_id: str = "", only_node: bool = False,
-        expected_state_id: int | None = None,
+        expected_state_id: int | None = None, rerun_unbound: bool = False,
     ) -> WorkflowRunState:
         state, inputs = self.prepare_node_rerun(
             definition, state, node_id, actor_ref=actor_ref, request_id=request_id,
@@ -309,14 +309,14 @@ class WorkflowEngine:
         return await self.run(
             session, definition, state, workflow_id=workflow_id,
             inputs=inputs, actor_ref=actor_ref, request_id=request_id,
-            expected_state_id=expected_state_id,
+            expected_state_id=expected_state_id, rerun_unbound=rerun_unbound,
         )
 
     async def run(
         self, session: AsyncSession, definition: WorkflowDefinition,
         state: WorkflowRunState, *, workflow_id: str, inputs: dict | None = None,
         actor_ref: str = "", request_id: str = "",
-        expected_state_id: int | None = None,
+        expected_state_id: int | None = None, rerun_unbound: bool = False,
     ) -> WorkflowRunState:
         if state.status == "failed":
             state.transition("running", reason="rerun", actor_ref=actor_ref, request_id=request_id)
@@ -427,6 +427,7 @@ class WorkflowEngine:
                                 "workflow_id": workflow_id, "event_id": state.event_id,
                                 "mode": state.mode, "actor_ref": actor_ref,
                                 "request_id": request_id,
+                                "rerun_unbound": rerun_unbound,
                                 "approval_ref": state.approval_ref,
                                 "execution_approval_ref": state.execution_approval_ref,
                                 "emit": lambda evt: state.events.append({"at": _now(), **evt}),
@@ -817,14 +818,26 @@ def _effective_live(ctx: dict) -> bool:
 
 
 async def _live_authorization(session, ctx: dict) -> object | None:
-    """从已验证审批票据派生 live Authorization，禁止 handler 自签。"""
-    from agent.runtime.contracts import SideEffect
+    """从已验证审批票据派生 live Authorization，禁止 handler 自签。
+
+    策略例外：单节点重跑且 permissions.yaml 明确关闭
+    live_gate.require_bound_approval_on_rerun 时，由引擎派生一次性 live 授权
+    （不绑定审批决策、claim_key 为空，不参与防重放），使历史无票运行的 live
+    节点也能直接重跑。
+    """
+    from agent.runtime.contracts import Authorization, SideEffect
+    from app.core import policy
     from app.services import approval_service
 
-    return await approval_service.bound_authorization(
-        session, ctx=ctx,
-        scopes=frozenset({SideEffect.AGENT_CALL.value, SideEffect.LLM.value}),
-    )
+    scopes = frozenset({SideEffect.AGENT_CALL.value, SideEffect.LLM.value})
+    if ctx.get("rerun_unbound") and not policy.require_bound_approval_on_rerun():
+        return Authorization(
+            actor_ref=str(ctx.get("actor_ref") or ""),
+            approval_ref="",
+            scopes=scopes,
+            claim_key="",
+        )
+    return await approval_service.bound_authorization(session, ctx=ctx, scopes=scopes)
 
 
 async def _real_agent_handler(inputs: dict, meta: dict) -> tuple[str, str]:

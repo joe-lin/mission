@@ -137,3 +137,48 @@ async def test_live_node_rerun_accepts_bound_approval_ref(app_client):
     )
     assert rr.status_code == 200, rr.text
     assert rr.json()["data"]["execution_approval_ref"] == aid
+
+
+@pytest.mark.asyncio
+async def test_live_node_rerun_without_ticket_allowed(db_session, app_client):
+    """关闭 require_bound_approval_on_rerun 后，无票 live 节点重跑也能派生 live 授权。"""
+    from agent.runtime import workflow_engine
+    from app.core import policy
+
+    assert policy.require_bound_approval_on_rerun() is False
+    authz = await workflow_engine._live_authorization(db_session, {
+        "actor_ref": "user:demo", "run_id": "r-hist", "node_id": "debate",
+        "rerun_unbound": True,
+    })
+    assert authz is not None
+    assert "llm" in authz.scopes
+    assert authz.claim_key == ""
+
+    # 普通 live 执行（非重跑）仍要求绑定票据
+    strict = await workflow_engine._live_authorization(db_session, {
+        "actor_ref": "user:demo", "run_id": "r-hist", "node_id": "debate",
+    })
+    assert strict is None
+
+    # 历史无票运行单节点重跑接口不再要求 execution_approval_ref
+    t = await app_client.post("/api/v1/approvals/tickets", json={
+        "tool_name": "workflow:live", "risk_level": "high",
+        "args": {"workflow_id": DEFAULT_TASK_ID, "start_token": "tok-start-1"},
+    })
+    assert t.status_code == 200, t.text
+    aid = t.json()["data"]["approval_id"]
+    d = await app_client.post(f"/api/v1/approvals/{aid}/decision", json={
+        "decision": "approve", "scope": "once",
+    })
+    assert d.status_code == 200, d.text
+    r = await app_client.post(f"/api/v1/workflows/{DEFAULT_TASK_ID}/runs", json={
+        "workflow_id": DEFAULT_TASK_ID, "mode": "live", "background": True,
+        "input": {"request": "hi"}, "execution_approval_ref": aid,
+    })
+    assert r.status_code == 200, r.text
+    run_id = r.json()["data"]["run_id"]
+    rr = await app_client.post(
+        f"/api/v1/workflows/{DEFAULT_TASK_ID}/runs/{run_id}/nodes/intent_execute/rerun",
+        json={"background": True},
+    )
+    assert rr.status_code == 200, rr.text

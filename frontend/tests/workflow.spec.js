@@ -1107,7 +1107,7 @@ describe('工作流 live 运行审批票据', () => {
     w.unmount()
   })
 
-  it('重跑 live agent_flow 节点先申请重跑票据，批准后带 execution_approval_ref 重跑', async () => {
+  it('重跑 live agent_flow 节点不需要审批票据，直接重跑', async () => {
     const store = setupStore()
     vi.spyOn(window, 'confirm').mockReturnValue(true)
     store.workflow = {
@@ -1118,12 +1118,7 @@ describe('工作流 live 运行审批票据', () => {
       },
     }
     store.workflowRuns = [{ run_id: 'r-old', status: 'failed', node_states: [] }]
-    const ticket = {
-      approval_id: 'apr-rerun-1', status: 'waiting', tool_name: 'workflow:rerun',
-      args: { action: 'rerun', run_id: 'r-old', node_id: 'debate' },
-    }
-    const requestTicket = vi.spyOn(store, 'requestApprovalTicket').mockResolvedValue(ticket)
-    const decide = vi.spyOn(store, 'decideApprovalTicket').mockResolvedValue({ approved: true })
+    const requestTicket = vi.spyOn(store, 'requestApprovalTicket')
     const rerun = vi.spyOn(store, 'rerunWorkflowNode').mockResolvedValue({ status: 'running' })
 
     const w = mount(WorkflowView)
@@ -1131,25 +1126,12 @@ describe('工作流 live 运行审批票据', () => {
     w.findComponent(WorkflowCanvas).vm.$emit('rerunNode', { nodeId: 'debate', includeDownstream: true })
     await flushPromises()
 
-    expect(requestTicket).toHaveBeenCalledWith(expect.objectContaining({
-      tool_name: 'workflow:rerun',
-      args: expect.objectContaining({
-        action: 'rerun', run_id: 'r-old', node_id: 'debate', only_node: false,
-      }),
-    }))
-    expect(w.find('.wf-live-approval').text()).toContain('重跑节点需要绑定审批票据')
-    expect(rerun).not.toHaveBeenCalled()
-
-    await w.find('.wf-live-approval .wf-confirm-next').trigger('click')
-    await flushPromises()
-
-    expect(decide).toHaveBeenCalledWith('apr-rerun-1', 'approve', '', 'once')
+    expect(requestTicket).not.toHaveBeenCalled()
+    expect(w.find('.wf-live-approval').exists()).toBe(false)
     expect(rerun).toHaveBeenCalledWith('default-five-step', 'r-old', 'debate', {
       only_node: false,
       background: true,
-      execution_approval_ref: 'apr-rerun-1',
     })
-    expect(w.find('.wf-live-approval').exists()).toBe(false)
     w.unmount()
   })
 

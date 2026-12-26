@@ -22,6 +22,9 @@ live_gate:
   server_enabled_key: AGENT_LIVE_ENABLED
   applies_to: [chat, runner, workflow, event_worker, rules_autoloop]
   require_bound_approval: true
+  # 显式关闭「单节点重跑」的绑定票据要求：历史无票运行重跑 live agent 节点时
+  # 由引擎派生 live Authorization（不绑定审批决策、不写 claim_key）。
+  require_bound_approval_on_rerun: false
   reject_rules_with_mode_live_when_disabled: true
 
 # scope → risk / approval（Logto 表达不了运行时风险与审批语义）

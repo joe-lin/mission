@@ -284,14 +284,8 @@
 
     <div v-if="liveApproval" class="wf-confirm-backdrop" @click.self="cancelLiveApproval">
       <div class="wf-confirm wf-live-approval" role="dialog" aria-modal="true" aria-label="live 运行审批">
-        <div class="wf-confirm-title">
-          {{ liveApproval.action === 'rerun' ? '重跑节点需要绑定审批票据' : 'live 运行需要绑定审批票据' }}
-        </div>
-        <p v-if="liveApproval.action === 'rerun'" class="wf-confirm-text">
-          live 模式下重跑节点「{{ liveApproval.rerunPayload?.nodeId }}」需绑定已批准审批票据；
-          已成功的上游节点产出会保留，不会重复抓取。批准结果将作为本次重跑的绑定票据（{{ liveApproval.approval_id }}）。
-        </p>
-        <p v-else class="wf-confirm-text">
+        <div class="wf-confirm-title">live 运行需要绑定审批票据</div>
+        <p class="wf-confirm-text">
           live 模式真实调用 Agent / LLM，禁止 handler 自签 Authorization。请核对本次运行参数后批准，
           批准结果将作为本次运行的绑定票据（{{ liveApproval.approval_id }}）。
         </p>
@@ -310,8 +304,8 @@
         <div class="wf-confirm-actions">
           <button type="button" class="wf-confirm-cancel" :disabled="liveApprovalBusy" @click="cancelLiveApproval">取消</button>
           <button type="button" class="wf-confirm-danger" :disabled="liveApprovalBusy" @click="rejectLiveApproval">拒绝</button>
-          <button type="button" class="wf-confirm-next" :disabled="liveApprovalBusy" @click="approveAndContinue">
-            {{ liveApprovalBusy ? '提交中…' : (liveApproval.action === 'rerun' ? '通过并重跑' : '通过并启动') }}
+          <button type="button" class="wf-confirm-next" :disabled="liveApprovalBusy" @click="approveAndStartLive">
+            {{ liveApprovalBusy ? '提交中…' : '通过并启动' }}
           </button>
         </div>
       </div>
@@ -1060,25 +1054,17 @@ function stableJson(value) {
   return `{${Object.keys(value).sort().map((k) => `${JSON.stringify(k)}:${stableJson(value[k])}`).join(',')}}`
 }
 
-async function requestLiveTicket(payload, action = 'start') {
-  store.showToast(action === 'rerun' ? '正在申请重跑审批票据…' : '正在申请 live 审批票据…')
-  const isRerun = action === 'rerun'
+async function requestLiveTicket(payload) {
+  store.showToast('正在申请 live 审批票据…')
   return store.requestApprovalTicket({
-    tool_name: isRerun ? 'workflow:rerun' : 'workflow:live',
+    tool_name: 'workflow:live',
     risk_level: 'high',
     workflow_id: payload.workflow_id,
     args: {
-      action,
       workflow_id: payload.workflow_id,
       workflow_version: payload.workflow_version ?? 0,
-      ...(isRerun ? {
-        run_id: payload.run_id,
-        node_id: payload.node_id,
-        only_node: payload.only_node,
-      } : {
-        mode: 'live',
-        inputs_hash: stableJson(payload.input || {}),
-      }),
+      mode: 'live',
+      inputs_hash: stableJson(payload.input || {}),
       start_token: `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
     },
   })
@@ -1130,7 +1116,7 @@ async function doStart(input) {
       await startWithApproval(payload, ticket.approval_id)
       return
     }
-    liveApproval.value = { ...ticket, action: 'start', startPayload: payload }
+    liveApproval.value = { ...ticket, startPayload: payload }
     liveApprovalScope.value = 'once'
     liveApprovalBusy.value = false
     return
@@ -1142,7 +1128,7 @@ function cancelLiveApproval() {
   liveApproval.value = null
 }
 
-async function approveAndContinue() {
+async function approveAndStartLive() {
   const ticket = liveApproval.value
   if (!ticket?.approval_id || liveApprovalBusy.value) return
   liveApprovalBusy.value = true
@@ -1152,11 +1138,7 @@ async function approveAndContinue() {
     )
     if (!result) return
     liveApproval.value = null
-    if (ticket.action === 'rerun') {
-      await executeNodeRerun(ticket.rerunPayload, ticket.approval_id)
-    } else {
-      await startWithApproval(ticket.startPayload, ticket.approval_id)
-    }
+    await startWithApproval(ticket.startPayload, ticket.approval_id)
   } finally {
     liveApprovalBusy.value = false
   }
@@ -1223,7 +1205,7 @@ async function rerunRun(id) {
     operating.value = false
   }
 }
-async function executeNodeRerun(payload, approvalRef = '') {
+async function executeNodeRerun(payload) {
   operating.value = true
   try {
     const out = await store.rerunWorkflowNode(
@@ -1232,7 +1214,6 @@ async function executeNodeRerun(payload, approvalRef = '') {
         // 后台推进：HTTP 立即返回「节点已重置为 pending」的快照，
         // 画布上已跑过的绿线随即变回默认色，再由 SSE 逐步推进。
         background: true,
-        ...(approvalRef ? { execution_approval_ref: approvalRef } : {}),
       }
     )
     if (!out) {
@@ -1252,42 +1233,12 @@ async function rerunNodeAt({ nodeId, includeDownstream = true }) {
   if (!nodeId || !runId.value || operating.value) return
   const scope = includeDownstream ? '及其所有下游节点' : '（下游保持不变）'
   if (!window.confirm(`确认重跑节点「${nodeId}」${scope}？`)) return
-  const rerunPayload = {
+  await executeNodeRerun({
     workflowId: workflowId.value,
     runId: runId.value,
     nodeId,
     onlyNode: !includeDownstream,
-  }
-  // live 的 agent / agent_flow 节点禁止 handler 自签 Authorization，重跑必须绑定新票据
-  // （历史运行创建时没有 execution_approval_ref，直接重跑会再次报缺少绑定审批票据）。
-  const node = (definition.value.nodes || []).find((n) => n.id === nodeId)
-  const needsTicket = node && (
-    ['agent', 'agent_flow'].includes(node.kind) || Boolean(node.meta?.use_llm)
-  )
-  if (needsTicket) {
-    starting.value = true
-    let ticket
-    try {
-      ticket = await requestLiveTicket({
-        workflow_id: workflowId.value,
-        run_id: rerunPayload.runId,
-        node_id: rerunPayload.nodeId,
-        only_node: rerunPayload.onlyNode,
-      }, 'rerun')
-    } finally {
-      starting.value = false
-    }
-    if (!ticket) return
-    if (ticket.status === 'approved' && ticket.approval_id) {
-      await executeNodeRerun(rerunPayload, ticket.approval_id)
-      return
-    }
-    liveApproval.value = { ...ticket, action: 'rerun', rerunPayload }
-    liveApprovalScope.value = 'once'
-    liveApprovalBusy.value = false
-    return
-  }
-  await executeNodeRerun(rerunPayload)
+  })
 }
 async function decideNode({ nodeId, decision }) {
   if (!runId.value || !nodeId || deciding.value) return

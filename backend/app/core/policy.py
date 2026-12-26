@@ -341,6 +341,13 @@ def script_network_whitelisted(script_path: str, *, permissions: dict[str, Any] 
     return False
 
 
+def require_bound_approval_on_rerun(permissions: dict[str, Any] | None = None) -> bool:
+    """live 单节点重跑是否仍要求绑定审批票据（默认 True，fail-closed）。"""
+    perms = permissions or load_permissions()
+    gate = perms.get("live_gate") or {}
+    return bool(gate.get("require_bound_approval_on_rerun", True))
+
+
 def validate_live_gate(
     permissions: dict[str, Any], rules: dict[str, Any], *, live_enabled: bool, enforce: bool = False,
 ) -> str:

@@ -568,6 +568,7 @@ async def rerun_workflow_node(
                 payload_data={
                     "workflow_id": workflow_id, "run_id": run_id,
                     "mode": state.mode, "input": {},
+                    "rerun_unbound": not bool(state.execution_approval_ref),
                     "approval_ref": state.approval_ref,
                     "execution_approval_ref": state.execution_approval_ref,
                 },
@@ -581,6 +582,7 @@ async def rerun_workflow_node(
                 session, definition, state, node_id,
                 workflow_id=workflow_id, actor_ref=actor_ref, request_id=request_id,
                 only_node=body.only_node, expected_state_id=int(row.id),
+                rerun_unbound=not bool(state.execution_approval_ref),
             )
     except StaleWorkflowStateError as exc:
         raise ConflictError(str(exc)) from exc
