@@ -499,6 +499,9 @@ async def continue_run(
             session, definition, state, workflow_id=workflow_id,
             actor_ref=actor_ref, request_id=request_id,
             expected_state_id=int(row.id),
+            # 运行级「重跑 / 继续」同样属于重跑：历史无票运行按显式策略降级，
+            # 与单节点重跑一致，避免实例页点「重跑」仍报缺少绑定审批票据。
+            rerun_unbound=not bool(state.execution_approval_ref),
         )
     except StaleWorkflowStateError as exc:
         raise ConflictError(str(exc)) from exc

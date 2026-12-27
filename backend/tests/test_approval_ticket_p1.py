@@ -182,3 +182,33 @@ async def test_live_node_rerun_without_ticket_allowed(db_session, app_client):
         json={"background": True},
     )
     assert rr.status_code == 200, rr.text
+
+
+@pytest.mark.asyncio
+async def test_historical_live_run_continue_without_ticket_allowed(db_session, app_client, monkeypatch):
+    """实例页运行级「重跑」(/continue) 对历史无票 live 运行同样免绑定审批票据。"""
+    from agent.runtime.workflow_engine import engine
+    from app.api.v1 import workflow as workflow_api
+    from app.services import approval_service
+
+    definition = workflow_api._builtin(DEFAULT_TASK_ID)
+    state = await engine.start(
+        db_session, definition, DEFAULT_TASK_ID,
+        mode="live", actor_ref="user:demo", request_id="r-hist-continue",
+    )
+
+    bound_calls: list[dict] = []
+
+    async def _no_bound(session, *, ctx, scopes):
+        bound_calls.append(ctx)
+        return None
+
+    monkeypatch.setattr(approval_service, "bound_authorization", _no_bound)
+    r = await app_client.post(
+        f"/api/v1/workflows/{DEFAULT_TASK_ID}/runs/{state.run_id}/continue",
+        json={},
+    )
+    assert r.status_code == 200, r.text
+    assert bound_calls == []
+    failed = [n for n in r.json()["data"].get("node_states", []) if n.get("status") == "failed"]
+    assert all("缺少绑定审批票据" not in str(n.get("error", "")) for n in failed)
