@@ -406,6 +406,36 @@ describe('工作流画布', () => {
     w.unmount()
   })
 
+  it('已提交重跑的 pending 节点展示运行中动画并禁用重跑按钮', async () => {
+    const store = useMissionStore()
+    vi.spyOn(store, 'loadCatalogs').mockResolvedValue()
+    const definition = {
+      version: 1, name: 'demo',
+      nodes: [{ id: 'debate', name: '多角色辩论', kind: 'agent_flow', position: { x: 0, y: 0 }, depends_on: [], retry: 0, meta: {} }],
+      edges: [],
+    }
+    const runState = {
+      run_id: 'r1', status: 'running',
+      node_states: [{ node_id: 'debate', status: 'pending' }],
+    }
+    const w = mount(WorkflowCanvas, { props: { definition, runState } })
+    await flushPromises()
+    expect(w.find('.wf-node').classes()).not.toContain('status-running')
+
+    await w.setProps({ rerunNodes: ['debate'] })
+    expect(w.find('.wf-node').classes()).toContain('status-running')
+    expect(w.text()).toContain('当前：debate（运行中）')
+
+    const nodeEl = w.find('.wf-node').element
+    Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: vi.fn(() => nodeEl) })
+    for (const pid of [1, 2]) {
+      await w.find('.wf-node').trigger('pointerdown', { pointerId: pid, clientX: 10, clientY: 10 })
+      await w.find('.wf-canvas').trigger('pointerup', { pointerId: pid, clientX: 10, clientY: 10 })
+    }
+    expect(w.findAll('.wf-node-rerun').every((b) => b.attributes('disabled') !== undefined)).toBe(true)
+    w.unmount()
+  })
+
   it('waiting 的 human_gate 节点展示审批按钮，提交中禁用', async () => {
     const store = useMissionStore()
     vi.spyOn(store, 'loadCatalogs').mockResolvedValue()
@@ -1160,5 +1190,63 @@ describe('工作流 live 运行审批票据', () => {
       background: true,
     })
     w.unmount()
+  })
+
+  it('节点重跑接口报错时记录错误并给出可见提示', async () => {
+    const store = setupStore()
+    const { MissionRepository } = await import('../src/services/repository')
+    vi.spyOn(MissionRepository, 'rerunWorkflowNode').mockRejectedValue(new Error('状态冲突，请刷新后重试'))
+    const out = await store.rerunWorkflowNode('wf-1', 'r-old', 'debate', { background: true })
+    expect(out).toBeNull()
+    expect(store.workflowError).toBe('状态冲突，请刷新后重试')
+  })
+
+  it('节点重跑成功时展示持续状态与运行中节点，失败时展示错误提示', async () => {
+    const store = setupStore()
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const toast = vi.spyOn(store, 'showToast')
+    store.workflow = {
+      definition: {
+        version: 1, name: 'demo',
+        nodes: [
+          { id: 'debate', name: '多角色辩论', kind: 'agent_flow', position: { x: 0, y: 0 }, depends_on: [], retry: 0, meta: {} },
+          { id: 'summary', name: '汇总', kind: 'echo', position: { x: 0, y: 100 }, depends_on: ['debate'], retry: 0, meta: {} },
+        ],
+        edges: [],
+      },
+    }
+    store.workflowRuns = [{ run_id: 'r-old', status: 'failed', node_states: [{ node_id: 'debate', status: 'failed', error: '缺少票据' }] }]
+    store.workflowRun = { run_id: 'r-old', status: 'failed', events: [], node_states: [{ node_id: 'debate', status: 'failed', error: '缺少票据' }] }
+
+    const rerun = vi.spyOn(store, 'rerunWorkflowNode').mockResolvedValue({
+      run_id: 'r-old', status: 'running', events: [],
+      node_states: [
+        { node_id: 'debate', status: 'pending' },
+        { node_id: 'summary', status: 'pending' },
+      ],
+    })
+    const w = mount(WorkflowView)
+    await flushPromises()
+    expect(w.text()).toContain('运行失败：debate · 缺少票据')
+
+    w.findComponent(WorkflowCanvas).vm.$emit('rerunNode', { nodeId: 'debate', includeDownstream: true })
+    await flushPromises()
+    expect(rerun).toHaveBeenCalled()
+    expect(w.text()).toContain('已提交节点「debate」及其所有下游节点重跑')
+    expect(w.text()).not.toContain('运行失败：debate · 缺少票据')
+    expect(w.findComponent(WorkflowCanvas).props('rerunNodes')).toEqual(['debate', 'summary'])
+    expect(toast.mock.calls[0][0]).toContain('已提交节点「debate」及其所有下游节点重跑')
+    w.unmount()
+
+    rerun.mockImplementation(async () => {
+      store.workflowError = '状态冲突，请刷新后重试'
+      return null
+    })
+    const w2 = mount(WorkflowView)
+    await flushPromises()
+    w2.findComponent(WorkflowCanvas).vm.$emit('rerunNode', { nodeId: 'debate', includeDownstream: false })
+    await flushPromises()
+    expect(toast).toHaveBeenCalledWith('节点重跑失败：状态冲突，请刷新后重试', 'error')
+    w2.unmount()
   })
 })

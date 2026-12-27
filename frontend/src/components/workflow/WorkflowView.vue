@@ -19,6 +19,9 @@
     <p v-if="page === 'manage' && starting" class="wf-run-starting" role="status">
       正在启动并推进运行… live 真实调用可能需要几十秒，完成后会自动显示最新运行状态。
     </p>
+    <p v-if="page === 'manage' && rerunning" class="wf-run-starting" role="status">
+      已提交节点「{{ rerunTarget }}」{{ rerunScope }}重跑，正在后台推进… 状态会自动更新，无需手动刷新。
+    </p>
 
     <div class="wf-body">
       <div v-show="page === 'manage'" class="wf-manage-wrap">
@@ -94,7 +97,7 @@
         <div class="wf-canvas-wrap">
           <WorkflowCanvas
             :definition="definition" run-mode="dry_run" :run-state="store.workflowRun"
-            :decision-busy="deciding" :readonly="canvasReadonly"
+            :decision-busy="deciding" :readonly="canvasReadonly" :rerun-nodes="rerunNodes"
             @save="save" @decide="decideNode" @rerun-node="rerunNodeAt"
           />
         </div>
@@ -432,6 +435,12 @@ const starting = ref(false)
 const refreshing = ref(false)
 const operating = ref(false)
 const deciding = ref(false)
+const rerunning = ref(false)
+const rerunNodes = ref([])
+const rerunTarget = ref('')
+const rerunScope = ref('')
+let rerunPollTimer = null
+let rerunPollDeadline = 0
 const deleteTarget = ref(null)
 const deleting = ref(false)
 const liveApproval = ref(null)
@@ -648,6 +657,7 @@ function resetRunSnapshot() {
   expandedOutput.value = ''
   store.workflowRun = null
   store.workflowEvents = []
+  stopRerunPoll()
   closeStream()
 }
 async function refreshList() {
@@ -768,6 +778,7 @@ async function changeVersion() {
   runId.value = ''
   store.workflowRun = null
   store.workflowEvents = []
+  stopRerunPoll()
   closeStream()
   await load(version)
 }
@@ -1205,14 +1216,62 @@ async function rerunRun(id) {
     operating.value = false
   }
 }
+function affectedRerunNodes(nodeId, onlyNode) {
+  const nodes = definition.value?.nodes || []
+  if (onlyNode) return [nodeId]
+  const affected = new Set([nodeId])
+  let changed = true
+  while (changed) {
+    changed = false
+    for (const node of nodes) {
+      if (affected.has(node.id)) continue
+      if ((node.depends_on || []).some((dep) => affected.has(dep))) {
+        affected.add(node.id)
+        changed = true
+      }
+    }
+  }
+  return Array.from(affected)
+}
+function stopRerunPoll() {
+  if (rerunPollTimer !== null) {
+    clearInterval(rerunPollTimer)
+    rerunPollTimer = null
+  }
+  rerunning.value = false
+  rerunNodes.value = []
+}
+function startRerunPoll(affected, target, scope) {
+  stopRerunPoll()
+  rerunning.value = true
+  rerunNodes.value = affected
+  rerunTarget.value = target
+  rerunScope.value = scope
+  rerunPollDeadline = Date.now() + 90_000
+  // 管理页默认手动刷新，SSE 若被代理缓冲或断开，轮询兜底保证仍能看到推进。
+  rerunPollTimer = setInterval(async () => {
+    if (document.visibilityState === 'hidden' || refreshing.value || starting.value) return
+    await refreshRun(true)
+    const status = store.workflowRun?.status
+    const stillPending = (store.workflowRun?.node_states || []).some(
+      (n) => affected.includes(n.node_id) && n.status === 'pending'
+    )
+    if (['succeeded', 'failed', 'cancelled', 'rejected', 'waiting'].includes(status)
+      || !stillPending || Date.now() > rerunPollDeadline) {
+      stopRerunPoll()
+    }
+  }, 3000)
+}
 async function executeNodeRerun(payload) {
   operating.value = true
+  store.workflowError = null
+  const affected = affectedRerunNodes(payload.nodeId, payload.onlyNode)
   try {
     const out = await store.rerunWorkflowNode(
       payload.workflowId, payload.runId, payload.nodeId, {
         only_node: payload.onlyNode,
         // 后台推进：HTTP 立即返回「节点已重置为 pending」的快照，
-        // 画布上已跑过的绿线随即变回默认色，再由 SSE 逐步推进。
+        // 画布上已跑过的绿线随即变回默认色，再由 SSE / 轮询逐步推进。
         background: true,
       }
     )
@@ -1220,10 +1279,21 @@ async function executeNodeRerun(payload) {
       store.showToast(`节点重跑失败：${store.workflowError || '未知错误'}`, 'error')
       return false
     }
+    if (out.run_id && out.run_id !== payload.runId) return false
+    if (out.run_id === payload.runId) {
+      store.workflowRun = { ...(store.workflowRun || {}), ...out }
+      store.workflowEvents = out.events || store.workflowEvents || []
+    }
+    patchRunRecord(payload.runId, out)
     const scope = payload.onlyNode ? '（下游保持不变）' : '及其所有下游节点'
-    store.showToast(`节点「${payload.nodeId}」${scope}已重跑，状态：${out.status}`)
+    store.showToast(`已提交节点「${payload.nodeId}」${scope}重跑，后台正在推进…`)
+    startRerunPoll(affected, payload.nodeId, scope)
     subscribe()
     return true
+  } catch (e) {
+    store.workflowError = e.message
+    store.showToast(`节点重跑失败：${e.message || '未知错误'}`, 'error')
+    return false
   } finally {
     operating.value = false
   }
@@ -1318,6 +1388,7 @@ onMounted(() => {
   startAutoRefresh()
 })
 onUnmounted(() => {
+  stopRerunPoll()
   closeStream()
   stopAutoRefresh()
 })

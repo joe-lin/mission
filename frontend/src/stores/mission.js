@@ -1014,9 +1014,14 @@ export const useMissionStore = defineStore('mission', {
       return this.workflowRun
     },
     async rerunWorkflowNode(workflowId, runId, nodeId, payload = null) {
-      await MissionRepository.rerunWorkflowNode(workflowId, runId, nodeId, payload || {})
-      await this.loadWorkflowRun(workflowId, runId)
-      return this.workflowRun
+      try {
+        await MissionRepository.rerunWorkflowNode(workflowId, runId, nodeId, payload || {})
+        await this.loadWorkflowRun(workflowId, runId)
+        return this.workflowRun
+      } catch (e) {
+        this.workflowError = e.message
+        return null
+      }
     },
     async issueWorkflowGrant(kind = 'deliberation', targetId = 0, roles = []) {
       this.showToast('授权票据已在事件驱动架构中自动处理', 'info')

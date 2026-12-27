@@ -26,7 +26,7 @@
       <span class="wf-strip-progress">进度 {{ doneCount }}/{{ totalCount }}</span>
       <span class="wf-progress"><i :style="{ width: progressPercent + '%' }" /></span>
       <span v-if="currentNodes.length" class="wf-strip-current">
-        当前：{{ currentNodes.map((n) => `${n.node_id}（${statusLabelById(n.status)}）`).join('、') }}
+        当前：{{ currentNodes.map((n) => `${n.node_id}（${statusLabelById(nodeStatus(n.node_id))}）`).join('、') }}
       </span>
       <span v-else class="wf-strip-current">{{ runState.status === 'succeeded' ? '全部节点已完成' : runState.status === 'failed' ? '运行已失败' : '等待开始' }}</span>
     </div>
@@ -187,12 +187,12 @@
         </template>
       </details>
       <button
-        type="button" class="wf-node-rerun" :disabled="readonly || !runState?.run_id"
+        type="button" class="wf-node-rerun" :disabled="readonly || !runState?.run_id || rerunNodes.length > 0"
         title="重跑该节点及其全部下游节点"
         @click="$emit('rerunNode', { nodeId: selectedNode.id, includeDownstream: true })"
       >↻ 重跑节点及下游</button>
       <button
-        type="button" class="wf-node-rerun is-only" :disabled="readonly || !runState?.run_id"
+        type="button" class="wf-node-rerun is-only" :disabled="readonly || !runState?.run_id || rerunNodes.length > 0"
         title="只重跑该节点，下游节点保持原状态与产出"
         @click="$emit('rerunNode', { nodeId: selectedNode.id, includeDownstream: false })"
       >↻ 重跑节点</button>
@@ -245,6 +245,8 @@ const props = defineProps({
   runState: { type: Object, default: null },
   runMode: { type: String, default: 'dry_run' },
   decisionBusy: { type: Boolean, default: false },
+  // 已提交后台重跑但服务端仍为 pending 的节点：先展示运行中动画，避免点击后无反馈。
+  rerunNodes: { type: Array, default: () => [] },
   // 预置工作流对普通用户只读：禁止编辑与保存，运行/审批不受影响。
   readonly: { type: Boolean, default: false }
 })
@@ -259,6 +261,7 @@ const doneCount = computed(() => runNodes.value.filter(
 const progressPercent = computed(() => totalCount.value ? Math.round(doneCount.value / totalCount.value * 100) : 0)
 const currentNodes = computed(() => runNodes.value.filter(
   (n) => ['running', 'waiting'].includes(n.status)
+    || (props.rerunNodes.includes(n.node_id) && n.status === 'pending')
 ))
 
 const stage = ref(null)
@@ -424,7 +427,10 @@ function iconFor(kind) {
 }
 function nodeStatus(nodeId) {
   const s = props.runState?.node_states?.find(n => n.node_id === nodeId)
-  return s?.status || 'pending'
+  const status = s?.status || 'pending'
+  // 后台重跑刚提交时目标节点仍是 pending，先按运行中渲染；真实状态一到即恢复服务端值。
+  if (status === 'pending' && props.rerunNodes.includes(nodeId)) return 'running'
+  return status
 }
 function statusIcon(nodeId) {
   return { succeeded: '✓', running: '◌', waiting: '⏸', failed: '✗', skipped: '–', rejected: '✗' }[nodeStatus(nodeId)] || '○'
