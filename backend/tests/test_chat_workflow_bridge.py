@@ -501,3 +501,38 @@ def test_fundamentals_script_warning_not_stderr():
     """AKShare 降级 warning 不应写 stderr，否则被 workflow 判节点失败。"""
     src = (Path(__file__).resolve().parents[1] / "scripts" / "stock_market_data.py").read_text(encoding="utf-8")
     assert "logging.getLogger().setLevel(logging.ERROR)" in src
+
+
+@pytest.mark.asyncio
+async def test_chat_launched_live_workflow_uses_unbound_authorization(db_session, monkeypatch):
+    """聊天触发的 live 工作流无票据入口，按显式策略派生一次性 live 授权。"""
+    import settings
+    from agent.runtime import agentflow_executor
+    from app.services import approval_service, workflow_chat_service
+
+    monkeypatch.setattr(settings, "agent_live_enabled", True)
+    monkeypatch.setattr(agentflow_executor, "run_pipeline", lambda **kw: {
+        "output": "辩论完成", "outputs": {"portfolio-manager": "最终评级：持有"},
+    })
+    bound_calls: list = []
+
+    async def _no_bound(session, *, ctx, scopes):
+        bound_calls.append(ctx)
+        return None
+
+    monkeypatch.setattr(approval_service, "bound_authorization", _no_bound)
+    out = await workflow_chat_service.launch(
+        db_session, workflow_id="stock-investment", request="分析 NVDA",
+        symbol="NVDA", group_id="g-unbound",
+    )
+    await workflow_chat_service.advance(db_session, {
+        "payload": {
+            "run_id": out["run_id"], "workflow_id": "stock-investment",
+            "group_id": "g-unbound",
+            "input": {workflow_chat_service.CHAT_SOURCE_KEY: workflow_chat_service.CHAT_SOURCE_VALUE},
+        }
+    })
+    assert bound_calls == []
+    state = await workflow_chat_service.get_run_state(db_session, out["run_id"])
+    debate = next(n for n in state.node_states if n.node_id == "debate")
+    assert "缺少绑定审批票据" not in str(debate.error or "")

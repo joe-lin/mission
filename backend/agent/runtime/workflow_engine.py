@@ -820,10 +820,10 @@ def _effective_live(ctx: dict) -> bool:
 async def _live_authorization(session, ctx: dict) -> object | None:
     """从已验证审批票据派生 live Authorization，禁止 handler 自签。
 
-    策略例外：单节点重跑且 permissions.yaml 明确关闭
-    live_gate.require_bound_approval_on_rerun 时，由引擎派生一次性 live 授权
-    （不绑定审批决策、claim_key 为空，不参与防重放），使历史无票运行的 live
-    节点也能直接重跑。
+    策略例外：permissions.yaml 明确关闭 live_gate.require_bound_approval_on_rerun 时，
+    免票据重跑与聊天触发的无票 live 启动由引擎派生一次性 live 授权（不绑定审批决策、
+    claim_key 为空，不参与防重放），使历史无票运行重跑及聊天发起的 live 工作流
+    不会在 agent/agent_flow 节点才报缺少绑定审批票据。
     """
     from agent.runtime.contracts import Authorization, SideEffect
     from app.core import policy
