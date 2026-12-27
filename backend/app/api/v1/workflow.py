@@ -57,6 +57,68 @@ def _normalize_script_meta(definition: WorkflowDefinition) -> WorkflowDefinition
     return definition
 
 
+def _brief_definition(definition: WorkflowDefinition) -> dict:
+    """列表/版本下拉用的轻量定义：去掉脚本正文、meta 与坐标等大字段。
+
+    实例页的版本配置展示只需要节点 id/name/kind/depends_on 与边端点；
+    画布编辑所需的完整定义由 GET /workflows/{id} 按需获取。
+    """
+    return {
+        "version": definition.version,
+        "name": definition.name,
+        "nodes": [
+            {
+                "id": n.id, "name": n.name, "kind": n.kind,
+                "depends_on": list(n.depends_on),
+            }
+            for n in definition.nodes
+        ],
+        "edges": [
+            {
+                "id": e.id, "source": e.source, "target": e.target,
+                "when": e.when, "label": e.label,
+            }
+            for e in definition.edges
+        ],
+    }
+
+
+def _run_summary(state: dict) -> dict:
+    """运行列表摘要投影：省略 definition_snapshot / inputs / events / history 等大字段。
+
+    展开某条运行时前端再按需 GET /workflows/{id}/runs/{run_id} 拉完整快照，
+    避免 200 条运行把几十 MB 状态一次性塞进列表响应。
+    """
+    started_at = ""
+    for e in state.get("events") or []:
+        if isinstance(e, dict) and e.get("event") == "run_started":
+            started_at = str(e.get("at") or "")
+            break
+    nodes = []
+    for n in state.get("node_states") or []:
+        if not isinstance(n, dict):
+            continue
+        nodes.append({
+            "node_id": n.get("node_id", ""),
+            "status": n.get("status", ""),
+            "error": n.get("error", ""),
+            "attempts": n.get("attempts", 0),
+            "artifact_id": n.get("artifact_id", ""),
+            "has_inputs": bool(n.get("inputs")),
+            "has_output": bool(n.get("output")),
+        })
+    return {
+        "run_id": state.get("run_id", ""),
+        "workflow_id": state.get("workflow_id", ""),
+        "workflow_version": state.get("workflow_version"),
+        "status": state.get("status", ""),
+        "mode": state.get("mode", ""),
+        "started_at": started_at,
+        "node_states": nodes,
+        "summary": True,
+    }
+
+
 def _builtin(workflow_id: str) -> WorkflowDefinition | None:
     factory = _BUILTIN.get(workflow_id)
     return _normalize_script_meta(factory()) if factory else None
@@ -182,43 +244,52 @@ async def list_workflows(session: AsyncSession = Depends(get_session)):
         if definition is None:
             continue
         seen.add(wid)
-        out.append(WorkflowOut(
-            workflow_id=wid, name=definition.name, version=definition.version,
-            definition=definition, updated_at=chat_repo.payload(row).get("at", ""),
-            is_builtin=wid in _BUILTIN,
-        ).model_dump())
+        out.append({
+            "workflow_id": wid, "name": definition.name, "version": definition.version,
+            "definition": _brief_definition(definition),
+            "updated_at": chat_repo.payload(row).get("at", ""),
+            "is_builtin": wid in _BUILTIN,
+        })
     # 预置工作流始终在列：已保存快照用快照，未保存用内置定义，排在最前。
     # 已被管理员删除（墓碑）的预置项不再补回。
     for wid in reversed(list(_BUILTIN)):
         if wid not in seen and not await chat_repo.workflow_is_deleted(session, wid):
             row = await chat_repo.latest_workflow(session, wid)
             definition = _definition_from_row(row) or _builtin(wid)
-            out.insert(0, WorkflowOut(
-                workflow_id=wid, name=definition.name, version=definition.version,
-                definition=definition, updated_at=chat_repo.payload(row).get("at", "") if row else "",
-                is_builtin=True,
-            ).model_dump())
+            out.insert(0, {
+                "workflow_id": wid, "name": definition.name, "version": definition.version,
+                "definition": _brief_definition(definition),
+                "updated_at": chat_repo.payload(row).get("at", "") if row else "",
+                "is_builtin": True,
+            })
     return success(out)
 
 
 @router.get("/{workflow_id}/versions")
-async def list_workflow_versions(workflow_id: str, session: AsyncSession = Depends(get_session)):
+async def list_workflow_versions(
+    workflow_id: str,
+    include_definition: bool = Query(False, description="返回完整定义（含脚本正文）；默认只返回轻量摘要"),
+    session: AsyncSession = Depends(get_session),
+):
     """列出工作流所有已保存版本（倒序），供实例页选择。"""
     items = await chat_repo.list_workflow_versions(session, workflow_id)
     for item in items:
         raw = item.get("definition")
         if isinstance(raw, dict):
             try:
-                item["definition"] = _normalize_script_meta(
-                    WorkflowDefinition.model_validate(raw)
-                ).model_dump(mode="json")
+                definition = _normalize_script_meta(WorkflowDefinition.model_validate(raw))
+                item["definition"] = (
+                    definition.model_dump(mode="json") if include_definition
+                    else _brief_definition(definition)
+                )
             except (ValueError, TypeError):
                 pass
     builtin = _builtin(workflow_id)
     if not items and builtin is not None:
         items = [{
             "workflow_id": workflow_id, "version": builtin.version,
-            "name": builtin.name, "definition": builtin.model_dump(mode="json"),
+            "name": builtin.name,
+            "definition": builtin.model_dump(mode="json") if include_definition else _brief_definition(builtin),
             "updated_at": "",
         }]
     return success(items)
@@ -410,17 +481,18 @@ async def start_run(
 async def list_runs(
     workflow_id: str, workflow_version: int | None = None,
     limit: int = Query(200, ge=1, le=1000),
+    summary: bool = Query(True, description="默认返回轻量摘要；传 false 返回完整运行态"),
     session: AsyncSession = Depends(get_session),
 ):
-    # 单工作流历史默认 200 条，倒序早停避免审计表随运行次数线性拖慢列表接口；
-    # 前端按时间重排，返回顺序变化不影响展示。
+    # SQL 侧按 run_id 取最新一行并 LIMIT，列表默认只返回轻量摘要；
+    # 展开某条运行再由前端按需拉完整快照，避免运行数与状态体积线性放大。
     rows = await chat_repo.list_workflow_runs(session, workflow_id, workflow_version, limit=limit)
     out = []
     for row in rows:
         data = chat_repo.payload(row)
         state = data.get("state")
         if isinstance(state, dict):
-            out.append(state)
+            out.append(_run_summary(state) if summary else state)
     return success(out)
 
 

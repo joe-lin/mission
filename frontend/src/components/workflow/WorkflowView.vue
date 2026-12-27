@@ -204,7 +204,7 @@
                         <span class="wf-dot" :class="`s-${n.status}`" />
                         <span class="wf-node-label">{{ n.node_id }}</span>
                         <span v-if="hasInputs(n)" class="wf-output-mark">入参</span>
-                        <span v-if="n.output || composedArtifactOutput(n.node_id, r)" class="wf-output-mark">产出</span>
+                        <span v-if="n.output || n.has_output || composedArtifactOutput(n.node_id, r)" class="wf-output-mark">产出</span>
                         <span class="wf-node-state">{{ n.status }}</span>
                       </button>
                       <template v-if="n.status === 'waiting'">
@@ -568,7 +568,7 @@ const outputHeadline = computed(() => {
 })
 
 function hasInputs(node) {
-  return Boolean(node?.inputs && typeof node.inputs === 'object' && Object.keys(node.inputs).length)
+  return Boolean(node?.has_inputs || (node?.inputs && typeof node.inputs === 'object' && Object.keys(node.inputs).length))
 }
 function paramEntries(params) {
   if (!params || typeof params !== 'object' || Array.isArray(params)) return []
@@ -589,11 +589,11 @@ function eventAtMs(e) {
   return Number.isNaN(ms) ? 0 : ms
 }
 function runStartedAt(run) {
-  const at = (run?.events || []).find((e) => e?.event === 'run_started')?.at
+  const at = run?.started_at || (run?.events || []).find((e) => e?.event === 'run_started')?.at
   return eventAtMs({ at })
 }
 function runStartedText(run) {
-  const at = (run?.events || []).find((e) => e?.event === 'run_started')?.at
+  const at = run?.started_at || (run?.events || []).find((e) => e?.event === 'run_started')?.at
   return at ? formatUpdatedAt(at) : ''
 }
 function versionConfigOf(run) {
@@ -823,8 +823,10 @@ function selectRun(id, detail = null) {
     store.workflowRun = detail
     store.workflowEvents = detail.events || []
   } else {
-    // 后台自动选中（页面加载/SSE 补拉）：失败不写页面级错误位。
+    // 列表是摘要投影：选中后按需补拉完整快照并回填列表项，供展开卡片展示
+    // 当时的版本配置、运行入参、节点入参/出参（失败不写页面级错误位）。
     store.loadWorkflowRun(workflowId.value, id, { silent: true })
+      .then((detail) => patchRunRecord(id, detail))
   }
   subscribe()
 }
@@ -885,6 +887,7 @@ async function openRunOutput(r, nodeId) {
     expandedRun.value = r.run_id
     expandedOutput.value = ''
     await store.loadWorkflowRun(workflowId.value, r.run_id)
+    patchRunRecord(r.run_id, store.workflowRun)
     subscribe()
   }
   toggleOutput(nodeId)
@@ -905,6 +908,8 @@ async function refreshRun(silent = false, targetId = '') {
     const refreshed = store.workflowRun?.run_id === id && !store.workflowError
     if (refreshed) patchRunRecord(id)
     await store.loadWorkflowRuns(workflowId.value, selectedVersion.value)
+    // 列表摘要会覆盖已回填的完整详情，刷新后再合并一次当前运行。
+    if (refreshed) patchRunRecord(id)
     // 刷新后重接 SSE：运行中是补上断开的流，终态则由 subscribe() 主动关闭。
     subscribe()
     if (!silent) {
@@ -1271,7 +1276,8 @@ async function scheduleRunSync(immediate = false) {
     return
   }
   if (syncTimer !== null) return
-  syncTimer = setTimeout(() => { syncTimer = null; doSync() }, 400)
+  // 运行中每个事件都拉全量详情会放大接口压力：1.5s 节流一次即可同步状态。
+  syncTimer = setTimeout(() => { syncTimer = null; doSync() }, 1500)
 }
 function subscribe() {
   const key = `${workflowId.value}/${runId.value}`
@@ -1292,7 +1298,9 @@ function subscribe() {
       }
       if (evt.event === 'run_end') {
         closeStream()
-        scheduleRunSync(true).then(() => store.loadWorkflowRuns(workflowId.value, selectedVersion.value))
+        // 先刷新摘要列表，再补拉当前运行详情回填，避免详情被摘要覆盖。
+        store.loadWorkflowRuns(workflowId.value, selectedVersion.value)
+          .then(() => scheduleRunSync(true))
       } else {
         scheduleRunSync()
       }

@@ -362,8 +362,8 @@ async def list_workflow_runs(
     """列出某工作流（可选指定版本）的运行投影，每条 run 取最新一行。
 
     workflow_id / workflow_version 通过 JSON 提取下推到 SQL（配合部分表达式索引），
-    避免把整张 append-only 审计表拉进 Python 逐行反序列化；只取 id 与 after_json，
-    并在凑满 limit 个不同 run 后尽早停止。
+    并用 row_number() 在 SQL 侧按 run_id 取最新行后 LIMIT，避免把 append-only
+    审计表中的全部历史状态快照拉进 Python 逐行反序列化。
     """
     from sqlalchemy import JSON, cast, func
 
@@ -381,32 +381,36 @@ async def list_workflow_runs(
             for part in path.split("."):
                 node = node[part]
             return node.as_string()
-    stmt = (
-        select(AuditLog.id, AuditLog.after_json)
-        .where(
-            AuditLog.target_type == "workflow_run",
-            AuditLog.action == "workflow_run_state",
-            _json_text("workflow_id") == workflow_id,
-        )
-        .order_by(AuditLog.id.desc())
+    # 用窗口函数在 SQL 侧先按 run_id 取最新一行，再 LIMIT：
+    # 否则每次状态迁移都会 append 一条完整快照，Python 侧倒序早停前
+    # 仍需把整个工作流的全部历史行 / after_json 拉进内存。
+    base = select(
+        AuditLog.id.label("id"),
+        AuditLog.after_json.label("after_json"),
+        func.row_number().over(
+            partition_by=_json_text("run_id"),
+            order_by=AuditLog.id.desc(),
+        ).label("rn"),
+    ).where(
+        AuditLog.target_type == "workflow_run",
+        AuditLog.action == "workflow_run_state",
+        _json_text("workflow_id") == workflow_id,
     )
     if workflow_version is not None:
-        stmt = stmt.where(
+        base = base.where(
             _json_text("state.workflow_version") == (
                 workflow_version if sqlite else str(workflow_version)
             )
         )
-    rows = (await session.execute(_scoped_stmt(stmt, actor))).all()
-    seen: dict[str, object] = {}
-    for row in rows:
-        data = payload(row)
-        run_key = str(data.get("run_id") or (data.get("state") or {}).get("run_id") or "")
-        if not run_key or run_key in seen:  # 倒序：每条 run 首遇即最新 state
-            continue
-        seen[run_key] = row
-        if limit is not None and len(seen) >= limit:
-            break
-    return list(seen.values())
+    base = _scoped_stmt(base, actor).subquery()
+    stmt = (
+        select(base.c.id, base.c.after_json)
+        .where(base.c.rn == 1)
+        .order_by(base.c.id.desc())
+    )
+    if limit is not None:
+        stmt = stmt.limit(limit)
+    return list((await session.execute(stmt)).all())
 
 
 async def insert_workflow_run(

@@ -208,3 +208,63 @@ async def test_list_workflow_runs_filters_workflow_and_version(db_session):
 
     rows = await chat_repo.list_workflow_runs(db_session, "wf-a", workflow_version=2)
     assert [chat_repo.payload(r)["state"]["run_id"] for r in rows] == ["r-v2"]
+
+
+@pytest.mark.asyncio
+async def test_run_list_summary_projection(app_client, db_session):
+    """运行列表默认返回摘要；?summary=false 才返回完整运行快照。"""
+    state = {
+        "run_id": "r-summary", "workflow_id": "wf-summary", "workflow_version": 1,
+        "status": "succeeded", "inputs": {"symbol": "NVDA"},
+        "definition_snapshot": {"name": "snap", "nodes": [{"id": "a"}]},
+        "events": [{"event": "run_started", "at": "2026-12-27 10:00:00"}],
+        "history": [{"from": "running", "to": "succeeded"}],
+        "node_states": [
+            {"node_id": "a", "status": "succeeded", "output": "done",
+             "inputs": {"secret": "hidden"}},
+        ],
+    }
+    await chat_repo.insert_workflow_run(db_session, "r-summary", "wf-summary", state)
+    await db_session.commit()
+
+    r = await app_client.get("/api/v1/workflows/wf-summary/runs")
+    assert r.status_code == 200, r.text
+    item = r.json()["data"][0]
+    assert item["summary"] is True
+    assert item["started_at"] == "2026-12-27 10:00:00"
+    assert item["node_states"][0]["has_inputs"] is True
+    assert item["node_states"][0]["has_output"] is True
+    for key in ("definition_snapshot", "inputs", "events", "history"):
+        assert key not in item
+
+    full = await app_client.get("/api/v1/workflows/wf-summary/runs?summary=false")
+    assert full.status_code == 200, full.text
+    assert full.json()["data"][0]["definition_snapshot"]["name"] == "snap"
+
+
+@pytest.mark.asyncio
+async def test_workflow_and_version_lists_use_brief_definitions(app_client):
+    """工作流列表与版本列表默认去掉脚本正文和 meta，只保留画布/下拉所需字段。"""
+    from app.workflows import default_task_workflow
+
+    wf = default_task_workflow().model_dump(mode="json")
+    saved = await app_client.put("/api/v1/workflows/wf-brief-check", json={
+        "name": "brief-check", "definition": wf,
+    })
+    assert saved.status_code == 200, saved.text
+    wid = saved.json()["data"]["workflow_id"]
+
+    listed = await app_client.get("/api/v1/workflows")
+    assert listed.status_code == 200, listed.text
+    item = next(x for x in listed.json()["data"] if x["workflow_id"] == wid)
+    assert all("script" not in n and "meta" not in n for n in item["definition"]["nodes"])
+
+    versions = await app_client.get(f"/api/v1/workflows/{wid}/versions")
+    assert versions.status_code == 200, versions.text
+    assert all(
+        "script" not in n and "meta" not in n
+        for v in versions.json()["data"] for n in v["definition"]["nodes"]
+    )
+    full = await app_client.get(f"/api/v1/workflows/{wid}/versions?include_definition=1")
+    assert full.status_code == 200, full.text
+    assert any("script" in n for v in full.json()["data"] for n in v["definition"]["nodes"])

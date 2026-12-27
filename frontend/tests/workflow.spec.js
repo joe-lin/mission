@@ -1307,3 +1307,53 @@ describe('工作流 live 运行免票据启动', () => {
     w.unmount()
   })
 })
+
+describe('工作流实例摘要投影按需补拉详情', () => {
+  beforeEach(() => setActivePinia(createPinia()))
+
+  it('摘要列表按 started_at 排序并展示产出标记，展开时补拉完整详情', async () => {
+    const store = useMissionStore()
+    vi.spyOn(store, 'loadWorkflows').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflow').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflowVersions').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflowRuns').mockResolvedValue()
+    vi.spyOn(store, 'loadCatalogs').mockResolvedValue()
+    vi.spyOn(store, 'showToast').mockImplementation(() => {})
+    vi.stubGlobal('EventSource', class { close() {} })
+    store.workflow = { definition: { version: 1, name: 'demo', nodes: [], edges: [] } }
+    store.workflowList = [{ workflow_id: 'default-five-step', name: '默认' }]
+    store.workflowRuns = [
+      {
+        run_id: 'r-old', status: 'succeeded', started_at: '2026-12-27 10:00:00', summary: true,
+        node_states: [{ node_id: 'a', status: 'succeeded', has_inputs: true, has_output: true }],
+      },
+      {
+        run_id: 'r-new', status: 'succeeded', started_at: '2026-12-27 11:00:00', summary: true,
+        node_states: [{ node_id: 'a', status: 'succeeded', has_inputs: true, has_output: true }],
+      },
+    ]
+    const full = {
+      run_id: 'r-new', status: 'succeeded', started_at: '2026-12-27 11:00:00',
+      events: [], inputs: { symbol: 'NVDA' },
+      definition_snapshot: { name: 'v1', version: 1, nodes: [{ id: 'a', name: 'A', kind: 'echo' }], edges: [] },
+      node_states: [{ node_id: 'a', status: 'succeeded', inputs: { request: 'NVDA' }, output: '完成' }],
+    }
+    const loadRun = vi.spyOn(store, 'loadWorkflowRun').mockImplementation(async () => {
+      store.workflowRun = full
+      store.workflowEvents = []
+      return full
+    })
+
+    const w = mount(WorkflowView)
+    await flushPromises()
+    await w.findAll('.wf-tab')[1].trigger('click')
+    await flushPromises()
+
+    expect(w.findAll('.wf-run-record')[0].text()).toContain('r-new')
+    expect(loadRun).toHaveBeenCalledWith('default-five-step', 'r-new', { silent: true })
+    await flushPromises()
+    expect(store.workflowRuns[1].inputs).toEqual({ symbol: 'NVDA' })
+    expect(w.find('.wf-record-detail').text()).toContain('运行入参（1 项）')
+    w.unmount()
+  })
+})
