@@ -190,3 +190,21 @@ async def test_workflow_runs_latest_state_and_limit(db_session):
     limited_state = chat_repo.payload(limited[0])["state"]
     assert limited_state["run_id"] == "run-new"  # 倒序早停：保留最新 run
     assert len(limited) == 1
+
+
+@pytest.mark.asyncio
+async def test_list_workflow_runs_filters_workflow_and_version(db_session):
+    """SQL 侧下推 workflow_id / workflow_version，隔离其它工作流与版本。"""
+    await chat_repo.insert_workflow_run(
+        db_session, "r-v1", "wf-a", {"workflow_id": "wf-a", "run_id": "r-v1", "workflow_version": 1},
+    )
+    await chat_repo.insert_workflow_run(
+        db_session, "r-v2", "wf-a", {"workflow_id": "wf-a", "run_id": "r-v2", "workflow_version": 2},
+    )
+    await chat_repo.insert_workflow_run(
+        db_session, "r-b", "wf-b", {"workflow_id": "wf-b", "run_id": "r-b", "workflow_version": 2},
+    )
+    await db_session.commit()
+
+    rows = await chat_repo.list_workflow_runs(db_session, "wf-a", workflow_version=2)
+    assert [chat_repo.payload(r)["state"]["run_id"] for r in rows] == ["r-v2"]

@@ -1379,7 +1379,13 @@ function closeStream() {
 }
 
 watch(() => store.workflowList, (list) => {
-  if (list?.length && !list.find(w => w.workflow_id === workflowId.value)) workflowId.value = list[0].workflow_id
+  if (!list?.length) return
+  // 首屏 bootstrap 与 load() 并发时，列表可能晚于默认工作流返回；
+  // 切到实际工作流后必须重新加载其定义与运行实例，否则实例页显示 0 条。
+  if (!list.find(w => w.workflow_id === workflowId.value)) {
+    workflowId.value = list[0].workflow_id
+    load()
+  }
 })
 watch(wfSearch, () => { listPage.value = 1 })
 watch(listPageCount, (n) => { if (listPage.value > n) listPage.value = n })

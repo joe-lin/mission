@@ -421,11 +421,12 @@ async def start_run(
 @router.get("/{workflow_id}/runs")
 async def list_runs(
     workflow_id: str, workflow_version: int | None = None,
+    limit: int = Query(200, ge=1, le=1000),
     session: AsyncSession = Depends(get_session),
 ):
-    # 单工作流历史设宽松上限，倒序早停避免审计表随运行次数线性拖慢列表接口；
+    # 单工作流历史默认 200 条，倒序早停避免审计表随运行次数线性拖慢列表接口；
     # 前端按时间重排，返回顺序变化不影响展示。
-    rows = await chat_repo.list_workflow_runs(session, workflow_id, workflow_version, limit=1000)
+    rows = await chat_repo.list_workflow_runs(session, workflow_id, workflow_version, limit=limit)
     out = []
     for row in rows:
         data = chat_repo.payload(row)

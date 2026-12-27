@@ -1249,4 +1249,20 @@ describe('工作流 live 运行审批票据', () => {
     expect(toast).toHaveBeenCalledWith('节点重跑失败：状态冲突，请刷新后重试', 'error')
     w2.unmount()
   })
+
+  it('工作流列表晚于首屏返回时切到实际工作流并重新加载实例', async () => {
+    const store = setupStore()
+    store.workflowList = []
+    store.workflowRuns = []
+    const runs = vi.spyOn(store, 'loadWorkflowRuns').mockResolvedValue()
+
+    const w = mount(WorkflowView)
+    await flushPromises()
+    expect(runs).toHaveBeenCalledWith('default-five-step', null)
+
+    store.workflowList = [{ workflow_id: 'stock-investment', name: '股票投资' }]
+    await flushPromises()
+    expect(runs).toHaveBeenCalledWith('stock-investment', null)
+    w.unmount()
+  })
 })

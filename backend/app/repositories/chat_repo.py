@@ -358,34 +358,50 @@ async def latest_workflow_run_id(
 async def list_workflow_runs(
     session: AsyncSession, workflow_id: str, workflow_version: int | None = None,
     actor_ref: str | None = None, *, limit: int | None = None,
-) -> list[AuditLog]:
+) -> list:
     """列出某工作流（可选指定版本）的运行投影，每条 run 取最新一行。
 
-    limit 仅约束最终返回的 run 条数（None=不限制，保持兼容）。审计表 append-only，
-    workflow_id 存在 after_json 里无法下推到 SQL，故倒序扫描：命中目标 run 后尽早
-    break，避免随历史增长把每行 state JSON 全部反序列化。
+    workflow_id / workflow_version 通过 JSON 提取下推到 SQL（配合部分表达式索引），
+    避免把整张 append-only 审计表拉进 Python 逐行反序列化；只取 id 与 after_json，
+    并在凑满 limit 个不同 run 后尽早停止。
     """
+    from sqlalchemy import JSON, cast, func
+
     actor = _scope(actor_ref)
+    # SQLite 没有真 JSON 类型，CAST(... AS JSON) 会走 NUMERIC 亲和导致提取恒为 NULL；
+    # 按方言分别生成 JSON 提取表达式，PG 侧命中部分表达式索引。
+    sqlite = session.get_bind().dialect.name == "sqlite"
+    if sqlite:
+        def _json_text(path: str):
+            return func.json_extract(AuditLog.after_json, f"$.{path}")
+    else:
+        after = cast(AuditLog.after_json, JSON)
+        def _json_text(path: str):
+            node = after
+            for part in path.split("."):
+                node = node[part]
+            return node.as_string()
     stmt = (
-        select(AuditLog)
+        select(AuditLog.id, AuditLog.after_json)
         .where(
             AuditLog.target_type == "workflow_run",
             AuditLog.action == "workflow_run_state",
+            _json_text("workflow_id") == workflow_id,
         )
         .order_by(AuditLog.id.desc())
     )
-    rows = (await session.execute(_scoped_stmt(stmt, actor))).scalars().all()
-    seen: dict[str, AuditLog] = {}
+    if workflow_version is not None:
+        stmt = stmt.where(
+            _json_text("state.workflow_version") == (
+                workflow_version if sqlite else str(workflow_version)
+            )
+        )
+    rows = (await session.execute(_scoped_stmt(stmt, actor))).all()
+    seen: dict[str, object] = {}
     for row in rows:
         data = payload(row)
-        if data.get("workflow_id") != workflow_id:
-            continue
-        if workflow_version is not None:
-            state = data.get("state") or {}
-            if state.get("workflow_version") != workflow_version:
-                continue
-        run_key = str(data.get("run_id") or row.target_id or "")
-        if run_key in seen:  # 倒序：每条 run 首遇即最新 state
+        run_key = str(data.get("run_id") or (data.get("state") or {}).get("run_id") or "")
+        if not run_key or run_key in seen:  # 倒序：每条 run 首遇即最新 state
             continue
         seen[run_key] = row
         if limit is not None and len(seen) >= limit:
