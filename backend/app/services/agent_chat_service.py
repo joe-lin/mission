@@ -242,6 +242,23 @@ async def chat(
     if not agent_name:
         agent_name = "Mission"
 
+    # 用户提问在请求到达时立即落账：长 LLM 调用在途/中断时，切页重挂载读回
+    # 历史也能看到这一句，不会被本地消息覆盖成「信息缺失」。
+    from app.services import chat_core
+    gid = body.group_id or "ungrouped"
+    turn_at = chat_core.now()
+    await chat_core.record_user_turn(
+        session, group_id=gid, event_id=None, actor_ref=actor_ref,
+        request_id=request_id, user_text=body.message,
+        agent_id=body.agent_id, agent_name=agent_name,
+        session_id=str(body.session_id or ""),
+        user_extra={
+            "image": body.image,
+            "file": body.file.model_dump() if body.file else None,
+        },
+        at=turn_at,
+    )
+
     try:
         model_name = str(chat_agent.llm_service.describe().get("model") or "")
     except Exception:  # noqa: BLE001
@@ -588,8 +605,7 @@ async def chat(
     from app.repositories import audit_repo
     import json
 
-    gid = body.group_id or "ungrouped"
-    at = chat_core.now()
+    at = turn_at
     base = {
         "at": at, "group_id": body.group_id, "agent_id": body.agent_id,
         "agent_name": agent_name, "session_id": str(body.session_id or ""),
@@ -627,22 +643,18 @@ async def chat(
         "request_id": request_id,
     })
 
-    # 消息审计统一走 chat_core：action/target 契约只有一份事实源。
-    await chat_core.record_turns(
+    # 用户行已在请求到达时落账，这里只补 assistant 行，共用同一 at / event_id。
+    await chat_core.record_assistant_turn(
         session,
         group_id=gid,
         event_id=None,  # 主聊天不挂议题，绝不与事件追问 mix
         actor_ref=actor_ref,
         request_id=request_id,
-        user_text=body.message,
         reply_text=reply,
         agent_id=body.agent_id,
         agent_name=agent_name,
         session_id=str(body.session_id or ""),
-        user_extra={
-            "image": body.image,
-            "file": body.file.model_dump() if body.file else None,
-        },
+        at=at,
     )
 
     # 对话已落账：此时再启动工作流并回推卡片，历史顺序才是 user → agent → card。

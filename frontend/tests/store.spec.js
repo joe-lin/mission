@@ -82,6 +82,31 @@ describe('事件工作台 store', () => {
     expect(store.historyError).toContain('请求超时')
   })
 
+  it('loadChatHistory 在途请求时保留本地未落账的用户提问且不重复', async () => {
+    const history = vi.spyOn(MissionRepository, 'getAgentChatHistory')
+    history.mockResolvedValue({
+      messages: [{ role: 'assistant', text: '历史回复', at: '2026-12-27 13:41:01' }],
+    })
+    const store = useMissionStore()
+    store.chatLoading = true
+    store.chatMessages = [
+      { role: 'assistant', text: '历史回复', at: '2026-12-27 13:41:01' },
+      { role: 'user', text: 'NVDA 股票分析', at: new Date().toISOString() },
+    ]
+    await store.loadChatHistory('ungrouped', '')
+    expect(store.chatMessages.map(m => m.text)).toEqual(['历史回复', 'NVDA 股票分析'])
+
+    history.mockResolvedValue({
+      messages: [
+        { role: 'assistant', text: '历史回复', at: '2026-12-27 13:41:01' },
+        { role: 'user', text: 'NVDA 股票分析', at: '2026-12-27 15:00:00' },
+      ],
+    })
+    await store.loadChatHistory('ungrouped', '')
+    expect(store.chatMessages.map(m => m.text)).toEqual(['历史回复', 'NVDA 股票分析'])
+    store.chatLoading = false
+  })
+
   it('fetchEvents 从仓库加载事件列表', async () => {
     vi.spyOn(MissionRepository, 'listEvents').mockResolvedValue({
       items: [{ key: 'e1', status: 'pending' }], total: 1, pages: 1,

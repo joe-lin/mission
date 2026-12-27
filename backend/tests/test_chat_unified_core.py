@@ -81,6 +81,40 @@ async def test_record_turns_writes_group_chat_turn_with_event_id(app_client):
 
 
 @pytest.mark.asyncio
+async def test_user_turn_persisted_before_llm_finishes(monkeypatch):
+    """LLM 中断/超时时用户提问已落账，切页重挂载读历史不会丢失该问题。"""
+    import json
+    from sqlalchemy import text
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+    from models import AsyncSessionFactory
+    from app.schemas.agent_catalog import AgentChatIn
+    from app.services import agent_chat_service
+
+    async def _boom(*args, **kwargs):
+        raise RuntimeError("LLM down")
+
+    monkeypatch.setattr(agent_chat_service.chat_agent, "run", _boom)
+    Session = async_sessionmaker(AsyncSessionFactory.kw["bind"], expire_on_commit=False)
+    async with Session() as session:
+        with pytest.raises(RuntimeError, match="LLM down"):
+            await agent_chat_service.chat(
+                session, AgentChatIn(message="NVDA 股票分析"),
+                actor_ref="tester", request_id="req-early-user",
+            )
+    async with AsyncSessionFactory() as session:
+        rows = (await session.execute(text(
+            "SELECT after_json FROM audit_log WHERE request_id = 'req-early-user' "
+            "AND action = 'group_chat_turn'"
+        ))).scalars().all()
+    payloads = [json.loads(r) for r in rows]
+    assert any(p.get("role") == "user" and p.get("text") == "NVDA 股票分析" for p in payloads)
+    assert not any(p.get("role") == "assistant" for p in payloads)
+    async with AsyncSessionFactory() as session:
+        await session.execute(text("DELETE FROM audit_log WHERE request_id = 'req-early-user'"))
+        await session.commit()
+
+
+@pytest.mark.asyncio
 async def test_chat_service_delegates_and_records_event_action(monkeypatch):
     """chat_service.chat 必须：委托主链路（含 allow_brief=True）+ 写 event_action。"""
     from app.schemas.agent_catalog import AgentChatOut

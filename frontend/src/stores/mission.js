@@ -593,7 +593,20 @@ export const useMissionStore = defineStore('mission', {
         }))
         const g = this.groupSessions.find(x => x.id === gid)
         if (g) g.messages = normalized
-        else this.chatMessages = normalized
+        else {
+          // 有在途请求时保留本地尚未落账的用户提问：后端已改成请求到达即落 user 行，
+          // 正常情况历史里会有同文本消息；若因网络/重挂载时序尚未出现，则补回本地那一条，
+          // 避免整份覆盖造成「切页回来问题消失」。
+          let merged = normalized
+          if (this.chatLoading) {
+            const have = new Set(normalized.map(m => `${m.role}:${m.text}`))
+            const pending = (this.chatMessages || []).filter(
+              m => m.role === 'user' && !have.has(`user:${m.text}`)
+            )
+            if (pending.length) merged = [...normalized, ...pending.slice(-1)]
+          }
+          this.chatMessages = merged
+        }
         return normalized
       } catch (e) {
         // 历史加载失败保留本地消息，不能写进 chatError：那会被渲染成「发送失败」并提供误导性的重试。

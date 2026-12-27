@@ -65,6 +65,99 @@ def build_chat_prompt(
     return prompt
 
 
+async def _insert_turn(
+    session: AsyncSession,
+    *,
+    payload: dict,
+    group_id: str,
+    event_id: str | None,
+    actor_ref: str,
+    request_id: str,
+    at: str,
+) -> None:
+    from app.repositories import audit_repo
+
+    await audit_repo.insert_audit(session, {
+        "event_id": event_id,
+        "action": "group_chat_turn",
+        "target_type": "group_chat",
+        "target_id": group_id,
+        "occurred_at": at,
+        "before_json": "{}",
+        "after_json": json.dumps(payload, ensure_ascii=False),
+        "actor_ref": actor_ref,
+        "request_id": request_id,
+    })
+
+
+def _turn_base(*, at: str, group_id: str, event_id: str | None, agent_id: str,
+               agent_name: str, session_id: str) -> dict:
+    base = {
+        "at": at, "group_id": group_id, "agent_id": agent_id,
+        "agent_name": agent_name, "session_id": str(session_id or ""),
+    }
+    if event_id:
+        base["event_id"] = str(event_id)
+    return base
+
+
+async def record_user_turn(
+    session: AsyncSession,
+    *,
+    group_id: str,
+    event_id: str | None,
+    actor_ref: str,
+    request_id: str,
+    user_text: str,
+    agent_id: str = "",
+    agent_name: str = "",
+    session_id: str = "",
+    user_extra: dict | None = None,
+    at: str = "",
+) -> str:
+    """请求到达即落用户消息，避免长 LLM 在途/中断时切页重载把提问冲掉。"""
+    at = at or now()
+    payload = _turn_base(at=at, group_id=group_id, event_id=event_id,
+                         agent_id=agent_id, agent_name=agent_name, session_id=session_id)
+    payload["role"] = "user"
+    payload["text"] = user_text
+    if user_extra:
+        payload.update(user_extra)
+    await _insert_turn(
+        session, payload=payload, group_id=group_id, event_id=event_id,
+        actor_ref=actor_ref, request_id=request_id, at=at,
+    )
+    await session.commit()
+    return at
+
+
+async def record_assistant_turn(
+    session: AsyncSession,
+    *,
+    group_id: str,
+    event_id: str | None,
+    actor_ref: str,
+    request_id: str,
+    reply_text: str,
+    agent_id: str = "",
+    agent_name: str = "",
+    session_id: str = "",
+    at: str = "",
+) -> str:
+    """回复生成后落 assistant 行，与用户行共用同一时间戳与 event_id。"""
+    at = at or now()
+    payload = _turn_base(at=at, group_id=group_id, event_id=event_id,
+                         agent_id=agent_id, agent_name=agent_name, session_id=session_id)
+    payload["role"] = "assistant"
+    payload["text"] = reply_text
+    await _insert_turn(
+        session, payload=payload, group_id=group_id, event_id=event_id,
+        actor_ref=actor_ref, request_id=request_id, at=at,
+    )
+    await session.commit()
+    return at
+
+
 async def record_turns(
     session: AsyncSession,
     *,
@@ -84,31 +177,17 @@ async def record_turns(
     统一 action=group_chat_turn / target_type=group_chat / target_id=group_id，
     两条消息共用同一时间戳与 event_id（事件追问时带事件号，主聊天为 None）。
     """
-    from app.repositories import audit_repo
-
     at = now()
-    base = {
-        "at": at, "group_id": group_id, "agent_id": agent_id,
-        "agent_name": agent_name, "session_id": str(session_id or ""),
-    }
-    if event_id:
-        base["event_id"] = str(event_id)
-    user_payload = {**base, "role": "user", "text": user_text}
-    if user_extra:
-        user_payload.update(user_extra)
-    assistant_payload = {**base, "role": "assistant", "text": reply_text}
-    for payload in (user_payload, assistant_payload):
-        await audit_repo.insert_audit(session, {
-            "event_id": event_id,
-            "action": "group_chat_turn",
-            "target_type": "group_chat",
-            "target_id": group_id,
-            "occurred_at": at,
-            "before_json": "{}",
-            "after_json": json.dumps(payload, ensure_ascii=False),
-            "actor_ref": actor_ref,
-            "request_id": request_id,
-        })
+    await record_user_turn(
+        session, group_id=group_id, event_id=event_id, actor_ref=actor_ref,
+        request_id=request_id, user_text=user_text, agent_id=agent_id,
+        agent_name=agent_name, session_id=session_id, user_extra=user_extra, at=at,
+    )
+    await record_assistant_turn(
+        session, group_id=group_id, event_id=event_id, actor_ref=actor_ref,
+        request_id=request_id, reply_text=reply_text, agent_id=agent_id,
+        agent_name=agent_name, session_id=session_id, at=at,
+    )
     return at
 
 
