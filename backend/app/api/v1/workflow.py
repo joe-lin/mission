@@ -352,23 +352,10 @@ async def start_run(
     except ValueError as exc:
         raise ValidationError(str(exc))
 
-    # P1 ③：live 含 agent/agent_flow 节点的工作流必须绑定已批准票据（fail-closed）
-    import settings
-    if body.mode == "live" and settings.agent_require_bound_approval:
-        needs_ticket = any(
-            n.kind in ("agent", "agent_flow") or bool((n.meta or {}).get("use_llm"))
-            for n in definition.nodes
-        )
-        if needs_ticket:
-            from app.services import approval_service
-            ref = body.execution_approval_ref or body.approval_ref
-            authz = await approval_service.verify_bound_ticket(
-                session, approval_ref=ref, actor_ref=actor_ref, request_id=request_id,
-            ) if ref else None
-            if authz is None:
-                raise ValidationError(
-                    "live 工作流含 agent 节点，需绑定已批准审批票据（POST /api/v1/approvals/tickets）"
-                )
+    # live 启动不再要求绑定审批票据：无票据时由引擎按显式策略
+    # (live_gate.require_bound_approval_on_rerun: false) 派生一次性 live 授权；
+    # 若调用方显式携带 execution_approval_ref，则仍按绑定票据严格校验。
+    unbound_live = not bool(body.execution_approval_ref)
 
     run_id = uuid.uuid4().hex[:16]
     state = await engine.start(
@@ -384,6 +371,7 @@ async def start_run(
         payload_data={
             "workflow_id": workflow_id, "run_id": run_id,
             "mode": body.mode, "input": body.input,
+            "rerun_unbound": unbound_live,
         },
         idempotency_key=f"run:{run_id}", event_id=body.event_id,
         actor_ref=actor_ref, request_id=request_id,
@@ -400,7 +388,7 @@ async def start_run(
             state = await engine.run(
                 session, definition, state, workflow_id=workflow_id,
                 inputs=body.input, actor_ref=actor_ref, request_id=request_id,
-                expected_state_id=base_id,
+                expected_state_id=base_id, rerun_unbound=unbound_live,
             )
         except StaleWorkflowStateError as exc:
             raise ConflictError(str(exc)) from exc

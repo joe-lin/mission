@@ -56,17 +56,18 @@ async def test_approval_ticket_issue_decide_verify_and_revoke(app_client, db_ses
 
 
 @pytest.mark.asyncio
-async def test_live_workflow_with_agent_node_requires_bound_ticket(app_client):
+async def test_live_workflow_with_agent_node_start_without_ticket(app_client):
+    """live 启动已放开绑定票据门禁，无票据也能直接启动并推进 agent 节点。"""
     url = f"/api/v1/workflows/{DEFAULT_TASK_ID}/runs"
-    # 无票据 → live 启动含 agent 节点的工作流被拒
     r = await app_client.post(url, json={
-        "workflow_id": DEFAULT_TASK_ID, "mode": "live", "background": True,
+        "workflow_id": DEFAULT_TASK_ID, "mode": "live",
         "input": {"request": "hi"},
     })
-    assert r.status_code == 422, r.text
-    assert "审批票据" in r.text
+    assert r.status_code == 200, r.text
+    failed = [n for n in r.json()["data"].get("node_states", []) if n.get("status") == "failed"]
+    assert all("缺少绑定审批票据" not in str(n.get("error", "")) for n in failed)
 
-    # 签发并批准票据后，live 启动通过门禁
+    # 显式携带绑定票据时仍可正常启动
     t = await app_client.post("/api/v1/approvals/tickets", json={
         "tool_name": "wechat-publisher", "risk_level": "high",
         "args": {"title": "t", "content": "c"},
@@ -154,7 +155,7 @@ async def test_live_node_rerun_without_ticket_allowed(db_session, app_client):
     assert "llm" in authz.scopes
     assert authz.claim_key == ""
 
-    # 普通 live 执行（非重跑）仍要求绑定票据
+    # 未标记免票据时，引擎默认仍走绑定票据校验（fail-closed）
     strict = await workflow_engine._live_authorization(db_session, {
         "actor_ref": "user:demo", "run_id": "r-hist", "node_id": "debate",
     })

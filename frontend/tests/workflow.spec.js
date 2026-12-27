@@ -512,6 +512,37 @@ describe('工作流实例节点审批', () => {
     w.unmount()
   })
 
+  it('审批提交失败时弹出错误提示，不再静默无反应', async () => {
+    const store = useMissionStore()
+    vi.spyOn(store, 'loadWorkflows').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflow').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflowVersions').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflowRuns').mockResolvedValue()
+    vi.spyOn(store, 'loadWorkflowRun').mockResolvedValue()
+    vi.spyOn(store, 'loadCatalogs').mockResolvedValue()
+    const toast = vi.spyOn(store, 'showToast').mockImplementation(() => {})
+    vi.spyOn(store, 'decideWorkflowGate').mockRejectedValue(new Error('状态冲突，请刷新后重试'))
+    const cont = vi.spyOn(store, 'continueWorkflowRun').mockResolvedValue()
+    vi.stubGlobal('EventSource', class { close() {} })
+    store.workflow = { definition: { version: 1, name: 'demo', nodes: [], edges: [] } }
+    store.workflowList = [{ workflow_id: 'default-five-step', name: '默认' }]
+    const nodeStates = [{ node_id: 'gate-1', status: 'waiting' }]
+    store.workflowRuns = [{ run_id: 'run-1', status: 'waiting', events: [], node_states: nodeStates }]
+    store.workflowRun = { run_id: 'run-1', status: 'waiting', mode: 'dry_run', node_states: nodeStates }
+
+    const w = mount(WorkflowView)
+    await flushPromises()
+    await w.findAll('.wf-tab')[1].trigger('click')
+    await flushPromises()
+    await w.find('.wf-node-decide').trigger('click')
+    await flushPromises()
+
+    expect(toast).toHaveBeenCalledWith('审批提交失败：状态冲突，请刷新后重试', 'error')
+    expect(store.workflowError).toBe('状态冲突，请刷新后重试')
+    expect(cont).not.toHaveBeenCalled()
+    w.unmount()
+  })
+
   it('刷新成功时提示状态已刷新，不再误报失败', async () => {
     const store = useMissionStore()
     const state = { run_id: 'run-1', status: 'succeeded', events: [] }
@@ -1038,7 +1069,7 @@ describe('聊天卡片跳转工作流实例', () => {
   })
 })
 
-describe('工作流 live 运行审批票据', () => {
+describe('工作流 live 运行免票据启动', () => {
   beforeEach(() => setActivePinia(createPinia()))
   afterEach(() => vi.restoreAllMocks())
 
@@ -1058,14 +1089,9 @@ describe('工作流 live 运行审批票据', () => {
     return store
   }
 
-  it('live 启动先申请票据，批准后携带 execution_approval_ref 启动', async () => {
+  it('live 启动免绑定票据，直接启动运行', async () => {
     const store = setupStore()
-    const ticket = {
-      approval_id: 'apr-live-1', status: 'waiting', tool_name: 'workflow:live',
-      args: { workflow_id: 'stock-investment', mode: 'live', inputs_hash: '{}', start_token: 'tok-1' },
-    }
-    const requestTicket = vi.spyOn(store, 'requestApprovalTicket').mockResolvedValue(ticket)
-    const decide = vi.spyOn(store, 'decideApprovalTicket').mockResolvedValue({ approved: true })
+    const requestTicket = vi.spyOn(store, 'requestApprovalTicket')
     const start = vi.spyOn(store, 'startWorkflowRun').mockResolvedValue({ run_id: 'run-live-1' })
 
     const w = mount(WorkflowView)
@@ -1074,46 +1100,12 @@ describe('工作流 live 运行审批票据', () => {
     await w.find('.wf-list-tools .is-run').trigger('click')
     await flushPromises()
 
-    expect(requestTicket).toHaveBeenCalledWith(expect.objectContaining({
-      tool_name: 'workflow:live',
-      risk_level: 'high',
-      workflow_id: 'stock-investment',
-    }))
-    expect(w.find('.wf-live-approval').text()).toContain('apr-live-1')
-    expect(start).not.toHaveBeenCalled()
-
-    await w.find('.wf-live-approval .wf-confirm-next').trigger('click')
-    await flushPromises()
-
-    expect(decide).toHaveBeenCalledWith('apr-live-1', 'approve', '', 'once')
+    expect(requestTicket).not.toHaveBeenCalled()
     expect(start).toHaveBeenCalledWith({
       workflow_id: 'stock-investment',
       workflow_version: null,
       mode: 'live',
-      execution_approval_ref: 'apr-live-1',
     })
-    expect(w.find('.wf-live-approval').exists()).toBe(false)
-    w.unmount()
-  })
-
-  it('拒绝 live 审批不启动运行', async () => {
-    const store = setupStore()
-    vi.spyOn(store, 'requestApprovalTicket').mockResolvedValue({
-      approval_id: 'apr-live-2', status: 'waiting', args: { workflow_id: 'stock-investment' },
-    })
-    const decide = vi.spyOn(store, 'decideApprovalTicket').mockResolvedValue({ approved: false })
-    const start = vi.spyOn(store, 'startWorkflowRun').mockResolvedValue({ run_id: 'run-live-2' })
-
-    const w = mount(WorkflowView)
-    await flushPromises()
-    await w.find('.wf-run-mode-inline select').setValue('live')
-    await w.find('.wf-list-tools .is-run').trigger('click')
-    await flushPromises()
-    await w.find('.wf-live-approval .wf-confirm-danger').trigger('click')
-    await flushPromises()
-
-    expect(decide).toHaveBeenCalledWith('apr-live-2', 'reject', '用户拒绝 live 运行', 'once')
-    expect(start).not.toHaveBeenCalled()
     expect(w.find('.wf-live-approval').exists()).toBe(false)
     w.unmount()
   })
@@ -1228,6 +1220,11 @@ describe('工作流 live 运行审批票据', () => {
     const w = mount(WorkflowView)
     await flushPromises()
     expect(w.text()).toContain('运行失败：debate · 缺少票据')
+    const canvasWrap = w.find('.wf-canvas-wrap')
+    expect(canvasWrap.find('.wf-run-error').exists()).toBe(true)
+    expect(canvasWrap.findComponent(WorkflowCanvas).element.compareDocumentPosition(
+      canvasWrap.find('.wf-run-error').element
+    ) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
 
     w.findComponent(WorkflowCanvas).vm.$emit('rerunNode', { nodeId: 'debate', includeDownstream: true })
     await flushPromises()
@@ -1263,6 +1260,50 @@ describe('工作流 live 运行审批票据', () => {
     store.workflowList = [{ workflow_id: 'stock-investment', name: '股票投资' }]
     await flushPromises()
     expect(runs).toHaveBeenCalledWith('stock-investment', null)
+    w.unmount()
+  })
+
+  it('AgentFlow 节点 output 为空时用逐步制品汇总展示产出', async () => {
+    const { MissionRepository } = await import('../src/services/repository')
+    const artifacts = [
+      { artifact_id: 'art-r-1-debate-trader', node_id: 'trader', name: '交易员', content: '买入提案正文' },
+      { artifact_id: 'art-r-1-debate-portfolio-manager', node_id: 'portfolio-manager', name: '组合经理', content: '最终评级：买入' },
+    ]
+    vi.spyOn(MissionRepository, 'listWorkflowArtifacts').mockResolvedValue(artifacts)
+    const store = setupStore()
+    const nodeStates = [
+      { node_id: 'debate', status: 'succeeded', inputs: { request: 'NVDA' } },
+    ]
+    store.workflowRuns = [{
+      run_id: 'r-1', status: 'succeeded', events: [], node_states: nodeStates,
+      definition_snapshot: {
+        name: '股票投资', version: 1,
+        nodes: [{ id: 'debate', name: '多角色辩论', kind: 'agent_flow', meta: {
+          steps: [
+            { id: 'portfolio-manager', name: '组合经理终裁' },
+            { id: 'trader', name: '交易员' },
+          ],
+        } }],
+        edges: [],
+      },
+    }]
+    store.workflowRun = { run_id: 'r-1', status: 'succeeded', events: [], node_states: nodeStates }
+
+    const w = mount(WorkflowView)
+    await flushPromises()
+    await w.findAll('.wf-tab')[1].trigger('click')
+    await flushPromises()
+
+    const debateRow = w.findAll('.wf-node-row').find((row) => row.text().includes('debate'))
+    expect(debateRow.text()).toContain('产出')
+    await debateRow.trigger('click')
+    await flushPromises()
+
+    expect(w.find('.wf-output-panel').text()).toContain('交易员')
+    expect(w.find('.wf-output-panel').text()).toContain('买入提案正文')
+    expect(w.find('.wf-output-panel').text()).toContain('最终评级：买入')
+    expect(w.find('.wf-output-panel').text().indexOf('买入提案正文'))
+      .toBeLessThan(w.find('.wf-output-panel').text().indexOf('最终评级：买入'))
     w.unmount()
   })
 })

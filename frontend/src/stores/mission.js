@@ -1022,9 +1022,14 @@ export const useMissionStore = defineStore('mission', {
       return this.workflowRun
     },
     async continueWorkflowRun(workflowId, runId, note = '', payload = null) {
-      await MissionRepository.continueWorkflowRun(workflowId, runId)
-      await this.loadWorkflowRun(workflowId, runId)
-      return this.workflowRun
+      try {
+        await MissionRepository.continueWorkflowRun(workflowId, runId)
+        await this.loadWorkflowRun(workflowId, runId)
+        return this.workflowRun
+      } catch (e) {
+        this.workflowError = e.message
+        throw e
+      }
     },
     async rerunWorkflowNode(workflowId, runId, nodeId, payload = null) {
       try {
@@ -1041,12 +1046,17 @@ export const useMissionStore = defineStore('mission', {
       return { kind, targetId, roles }
     },
     async decideWorkflowGate(workflowId, runId, nodeId, decision, reason = '') {
-      if (reason) {
-        await MissionRepository.decideWorkflowGate(workflowId, runId, nodeId, decision, reason)
-      } else {
-        await MissionRepository.decideWorkflowGate(workflowId, runId, nodeId, decision)
+      try {
+        if (reason) {
+          await MissionRepository.decideWorkflowGate(workflowId, runId, nodeId, decision, reason)
+        } else {
+          await MissionRepository.decideWorkflowGate(workflowId, runId, nodeId, decision)
+        }
+        await this.loadWorkflowRun(workflowId, runId)
+      } catch (e) {
+        this.workflowError = e.message
+        throw e
       }
-      await this.loadWorkflowRun(workflowId, runId)
     },
     appendWorkflowChatMessages(workflowId, messages) {
       const list = Array.isArray(workflowId) ? workflowId : (Array.isArray(messages) ? messages : [])

@@ -346,12 +346,10 @@ async def advance(
                 card_posted = True
         return {"status": state.status, "advanced": False, "card_posted": bool(chat_source)}
     definition = await _definition_for_state(session, state)
-    # 聊天触发的 live 工作流由 launch() 直接以 mode="live" 启动，没有申请
-    # execution_approval_ref 的入口；与免票据重跑一致，按显式策略派生一次性
-    # live 授权，避免到 agent/agent_flow 节点才报「缺少绑定审批票据」。
-    unbound_live = bool(payload.get("rerun_unbound")) or (
-        bool(chat_source) and not bool(state.execution_approval_ref)
-    )
+    # live 启动已放开绑定票据门禁：聊天触发与画布/API 启动的无票据 live 运行
+    # 按显式策略派生一次性 live 授权，避免到 agent/agent_flow 节点才报
+    # 「缺少绑定审批票据」；显式携带 execution_approval_ref 的运行仍走绑定校验。
+    unbound_live = bool(payload.get("rerun_unbound")) or not bool(state.execution_approval_ref)
     try:
         state = await engine.run(
             session, definition, state, workflow_id=workflow_id,

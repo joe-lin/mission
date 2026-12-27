@@ -13,9 +13,6 @@
     </nav>
 
     <p v-if="store.workflowError" class="wf-error" role="alert">{{ store.workflowError }}</p>
-    <p v-if="page === 'manage' && failureDetail" class="wf-error wf-run-error" role="alert">
-      运行失败：{{ failureDetail.node ? `${failureDetail.node} · ` : '' }}{{ failureDetail.message }}
-    </p>
     <p v-if="page === 'manage' && starting" class="wf-run-starting" role="status">
       正在启动并推进运行… live 真实调用可能需要几十秒，完成后会自动显示最新运行状态。
     </p>
@@ -95,11 +92,16 @@
           </template>
         </aside>
         <div class="wf-canvas-wrap">
-          <WorkflowCanvas
-            :definition="definition" run-mode="dry_run" :run-state="store.workflowRun"
-            :decision-busy="deciding" :readonly="canvasReadonly" :rerun-nodes="rerunNodes"
-            @save="save" @decide="decideNode" @rerun-node="rerunNodeAt"
-          />
+          <div class="wf-canvas-host">
+            <WorkflowCanvas
+              :definition="definition" run-mode="dry_run" :run-state="store.workflowRun"
+              :decision-busy="deciding" :readonly="canvasReadonly" :rerun-nodes="rerunNodes"
+              @save="save" @decide="decideNode" @rerun-node="rerunNodeAt"
+            />
+          </div>
+          <p v-if="failureDetail" class="wf-error wf-run-error wf-canvas-error" role="alert">
+            运行失败：{{ failureDetail.node ? `${failureDetail.node} · ` : '' }}{{ failureDetail.message }}
+          </p>
         </div>
       </div>
       <div v-show="page === 'instances'" class="wf-instance-wrap">
@@ -196,13 +198,13 @@
                     <div class="wf-node-line">
                       <button
                         type="button" class="wf-node-row"
-                        :title="hasInputs(n) || n.output || n.error ? '点击查看该节点入参 / 出参' : null"
+                        :title="hasInputs(n) || n.output || n.error || composedArtifactOutput(n.node_id, r) ? '点击查看该节点入参 / 出参' : null"
                         @click="openRunOutput(r, n.node_id)"
                       >
                         <span class="wf-dot" :class="`s-${n.status}`" />
                         <span class="wf-node-label">{{ n.node_id }}</span>
                         <span v-if="hasInputs(n)" class="wf-output-mark">入参</span>
-                        <span v-if="n.output" class="wf-output-mark">产出</span>
+                        <span v-if="n.output || composedArtifactOutput(n.node_id, r)" class="wf-output-mark">产出</span>
                         <span class="wf-node-state">{{ n.status }}</span>
                       </button>
                       <template v-if="n.status === 'waiting'">
@@ -281,35 +283,6 @@
         <div class="wf-confirm-actions">
           <button type="button" class="wf-confirm-cancel" @click="runParamsOpen = false">取消</button>
           <button type="button" class="wf-confirm-next" @click="confirmRunParams">开始运行</button>
-        </div>
-      </div>
-    </div>
-
-    <div v-if="liveApproval" class="wf-confirm-backdrop" @click.self="cancelLiveApproval">
-      <div class="wf-confirm wf-live-approval" role="dialog" aria-modal="true" aria-label="live 运行审批">
-        <div class="wf-confirm-title">live 运行需要绑定审批票据</div>
-        <p class="wf-confirm-text">
-          live 模式真实调用 Agent / LLM，禁止 handler 自签 Authorization。请核对本次运行参数后批准，
-          批准结果将作为本次运行的绑定票据（{{ liveApproval.approval_id }}）。
-        </p>
-        <div class="wf-live-approval-args">
-          <div v-for="(val, key) in liveApproval.args" :key="key" class="wf-live-approval-row">
-            <span>{{ key }}</span><code>{{ val }}</code>
-          </div>
-        </div>
-        <label class="wf-live-approval-scope">
-          授权范围
-          <select v-model="liveApprovalScope" aria-label="审批授权范围">
-            <option value="once">仅本次</option>
-            <option value="session">本会话</option>
-          </select>
-        </label>
-        <div class="wf-confirm-actions">
-          <button type="button" class="wf-confirm-cancel" :disabled="liveApprovalBusy" @click="cancelLiveApproval">取消</button>
-          <button type="button" class="wf-confirm-danger" :disabled="liveApprovalBusy" @click="rejectLiveApproval">拒绝</button>
-          <button type="button" class="wf-confirm-next" :disabled="liveApprovalBusy" @click="approveAndStartLive">
-            {{ liveApprovalBusy ? '提交中…' : '通过并启动' }}
-          </button>
         </div>
       </div>
     </div>
@@ -404,6 +377,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import WorkflowCanvas from './WorkflowCanvas.vue'
 import { useMissionStore } from '@/stores/mission.js'
+import { MissionRepository } from '@/services/repository.js'
 import { markdownView } from '@/domain/flowArtifact.js'
 
 const store = useMissionStore()
@@ -431,6 +405,7 @@ const runId = ref('')
 const definition = ref({ version: 1, name: '', nodes: [], edges: [] })
 const expandedOutput = ref('')
 const expandedRun = ref('')
+const runArtifacts = ref([])
 const starting = ref(false)
 const refreshing = ref(false)
 const operating = ref(false)
@@ -443,9 +418,6 @@ let rerunPollTimer = null
 let rerunPollDeadline = 0
 const deleteTarget = ref(null)
 const deleting = ref(false)
-const liveApproval = ref(null)
-const liveApprovalScope = ref('once')
-const liveApprovalBusy = ref(false)
 let source = null
 let activeStreamKey = ''
 let loadSeq = 0  // 加载令牌：快速切换时旧响应不得覆盖新画布
@@ -552,13 +524,36 @@ const sortedEvents = computed(() => (store.workflowEvents || [])
   .map((x) => x.e)
 )
 const latestRunId = computed(() => runRecords.value[0]?.run_id || '')
+async function loadRunArtifacts(id) {
+  if (!id) { runArtifacts.value = []; return }
+  try {
+    runArtifacts.value = await MissionRepository.listWorkflowArtifacts(id)
+  } catch {
+    runArtifacts.value = []
+  }
+}
+// 历史定义快照未开启 compose_output 时，AgentFlow 节点 output 可能为空，
+// 但各 step 正文已逐条落为 workflow_artifact；按 step 顺序汇总兜底展示。
+function composedArtifactOutput(nodeId, run = null) {
+  const rid = run?.run_id || runId.value
+  if (!rid || !nodeId || !runArtifacts.value.length) return ''
+  const prefix = `art-${rid}-${nodeId}-`
+  const items = runArtifacts.value.filter(
+    (a) => String(a?.artifact_id || '').startsWith(prefix) && String(a?.content || '')
+  )
+  if (!items.length) return ''
+  const steps = (versionConfigOf(run)?.nodes || []).find((n) => n.id === nodeId)?.meta?.steps || []
+  const order = new Map(steps.map((s, i) => [String(s?.id || s?.name || ''), i]))
+  items.sort((a, b) => (order.get(a.node_id) ?? 999) - (order.get(b.node_id) ?? 999))
+  return items.map((a) => `## ${a.name || a.node_id}\n\n${a.content}`).join('\n\n---\n\n')
+}
 const activeOutput = computed(() => {
   const node = (store.workflowRun?.node_states || []).find(
     (n) => n.node_id === expandedOutput.value
-      && (hasInputs(n) || n.output || n.error)
+      && (hasInputs(n) || n.output || n.error || composedArtifactOutput(n.node_id))
   )
   if (!node) return null
-  const output = String(node.output || '')
+  const output = String(node.output || composedArtifactOutput(node.node_id) || '')
   return {
     ...node,
     inputs: node.inputs && typeof node.inputs === 'object' ? node.inputs : {},
@@ -1059,36 +1054,11 @@ async function start() {
   if (openRunParams()) return
   await doStart(null)
 }
-function stableJson(value) {
-  if (value === null || typeof value !== 'object') return JSON.stringify(value ?? '')
-  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`
-  return `{${Object.keys(value).sort().map((k) => `${JSON.stringify(k)}:${stableJson(value[k])}`).join(',')}}`
-}
-
-async function requestLiveTicket(payload) {
-  store.showToast('正在申请 live 审批票据…')
-  return store.requestApprovalTicket({
-    tool_name: 'workflow:live',
-    risk_level: 'high',
-    workflow_id: payload.workflow_id,
-    args: {
-      workflow_id: payload.workflow_id,
-      workflow_version: payload.workflow_version ?? 0,
-      mode: 'live',
-      inputs_hash: stableJson(payload.input || {}),
-      start_token: `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
-    },
-  })
-}
-
-async function startWithApproval(payload, approvalRef) {
+async function startRun(payload) {
   starting.value = true
   store.showToast('正在启动运行…')
   try {
-    const run = await store.startWorkflowRun({
-      ...payload,
-      ...(approvalRef ? { execution_approval_ref: approvalRef } : {}),
-    })
+    const run = await store.startWorkflowRun(payload)
     if (!run) {
       store.showToast(`启动失败：${store.workflowError || '未知错误'}`, 'error')
       return false
@@ -1114,62 +1084,9 @@ async function doStart(input) {
     ...(input ? { input } : {}),
   }
   resetRunSnapshot()  // 启动新运行时不再展示上一次运行的状态与失败原因
-  if (payload.mode === 'live') {
-    starting.value = true
-    let ticket
-    try {
-      ticket = await requestLiveTicket(payload)
-    } finally {
-      starting.value = false
-    }
-    if (!ticket) return
-    if (ticket.status === 'approved' && ticket.approval_id) {
-      await startWithApproval(payload, ticket.approval_id)
-      return
-    }
-    liveApproval.value = { ...ticket, startPayload: payload }
-    liveApprovalScope.value = 'once'
-    liveApprovalBusy.value = false
-    return
-  }
-  await startWithApproval(payload, '')
+  await startRun(payload)
 }
 
-function cancelLiveApproval() {
-  liveApproval.value = null
-}
-
-async function approveAndStartLive() {
-  const ticket = liveApproval.value
-  if (!ticket?.approval_id || liveApprovalBusy.value) return
-  liveApprovalBusy.value = true
-  try {
-    const result = await store.decideApprovalTicket(
-      ticket.approval_id, 'approve', '', liveApprovalScope.value
-    )
-    if (!result) return
-    liveApproval.value = null
-    await startWithApproval(ticket.startPayload, ticket.approval_id)
-  } finally {
-    liveApprovalBusy.value = false
-  }
-}
-
-async function rejectLiveApproval() {
-  const ticket = liveApproval.value
-  if (!ticket?.approval_id || liveApprovalBusy.value) return
-  liveApprovalBusy.value = true
-  try {
-    const result = await store.decideApprovalTicket(
-      ticket.approval_id, 'reject', '用户拒绝 live 运行', 'once'
-    )
-    if (!result) return
-    liveApproval.value = null
-    store.showToast('已拒绝本次 live 运行审批', 'info')
-  } finally {
-    liveApprovalBusy.value = false
-  }
-}
 async function cont() {
   if (runId.value) await store.continueWorkflowRun(workflowId.value, runId.value)
 }
@@ -1315,13 +1232,24 @@ async function decideNode({ nodeId, decision }) {
   deciding.value = true
   try {
     const reason = decision === 'reject' ? (window.prompt('驳回原因（可选，支持带原因重跑）') || '') : ''
-    if (reason) {
-      await store.decideWorkflowGate(workflowId.value, runId.value, nodeId, decision, reason)
-    } else {
-      await store.decideWorkflowGate(workflowId.value, runId.value, nodeId, decision)
+    try {
+      if (reason) {
+        await store.decideWorkflowGate(workflowId.value, runId.value, nodeId, decision, reason)
+      } else {
+        await store.decideWorkflowGate(workflowId.value, runId.value, nodeId, decision)
+      }
+    } catch (e) {
+      store.workflowError = e.message || store.workflowError || '未知错误'
+      store.showToast(`审批提交失败：${store.workflowError}`, 'error')
+      return
     }
     store.showToast(`${decision === 'approve' ? '已通过' : '已驳回'}节点「${nodeId}」`)
-    await cont()
+    try {
+      await cont()
+    } catch (e) {
+      store.workflowError = e.message || store.workflowError || '未知错误'
+      store.showToast(`审批已记录，但继续运行失败：${store.workflowError}`, 'error')
+    }
     patchRunRecord(runId.value)
     subscribe()
   } finally {
@@ -1389,6 +1317,10 @@ watch(() => store.workflowList, (list) => {
 })
 watch(wfSearch, () => { listPage.value = 1 })
 watch(listPageCount, (n) => { if (listPage.value > n) listPage.value = n })
+watch([runId, () => store.workflowRun?.status], ([id]) => {
+  if (id) loadRunArtifacts(id)
+  else runArtifacts.value = []
+})
 onMounted(() => {
   load()
   startAutoRefresh()
@@ -1451,6 +1383,9 @@ onUnmounted(() => {
 .wf-list-tools button.is-del:not(:disabled) { border-color: var(--bad); color: var(--bad); }
 .wf-list-tools button.is-del:disabled { opacity: .45; cursor: not-allowed; }
 .wf-canvas-wrap, .wf-instance-wrap { flex: 1; min-width: 0; display: flex; }
+.wf-canvas-wrap { flex-direction: column; }
+.wf-canvas-host { flex: 1; min-height: 0; display: flex; }
+.wf-canvas-error { flex: 0 0 auto; margin-top: 8px; }
 .wf-instance-wrap { flex-direction: column; }
 .wf-instance-bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 10px 12px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-md, 10px); font-size: var(--fs-11); color: var(--muted); }
 .wf-instance-bar label { display: inline-flex; align-items: center; gap: 6px; }
@@ -1530,12 +1465,6 @@ onUnmounted(() => {
 .wf-run-param-field em { color: var(--bad); font-style: normal; margin-left: 2px; }
 .wf-run-param-field input, .wf-run-param-field select, .wf-run-param-field textarea { width: 100%; box-sizing: border-box; padding: 6px 8px; border: 1px solid var(--line); border-radius: 5px; font-size: var(--fs-11); font-family: var(--sans); color: var(--ink); background: var(--surface); }
 .wf-run-param-field textarea { resize: vertical; }
-.wf-live-approval { width: min(540px, calc(100vw - 40px)); max-height: min(80vh, 720px); overflow: auto; }
-.wf-live-approval-args { margin-top: 12px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg, transparent); }
-.wf-live-approval-row { display: flex; gap: 10px; justify-content: space-between; padding: 3px 0; font-size: var(--fs-10); color: var(--muted); }
-.wf-live-approval-row code { color: var(--ink); word-break: break-all; text-align: right; }
-.wf-live-approval-scope { display: flex; align-items: center; gap: 8px; margin-top: 12px; font-size: var(--fs-10); color: var(--muted); }
-.wf-live-approval-scope select { padding: 5px 8px; border: 1px solid var(--line); border-radius: 5px; font-size: var(--fs-11); font-family: var(--sans); color: var(--ink); background: var(--surface); }
 .wf-output-backdrop { position: fixed; inset: 0; z-index: 900; background: rgba(0, 0, 0, .18); }
 .wf-output-panel { position: fixed; z-index: 901; right: 24px; top: 96px; width: min(680px, calc(100vw - 320px)); max-height: calc(100vh - 130px); display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--sh-md); }
 .wf-output-head { display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; border-bottom: 1px solid var(--line); }
