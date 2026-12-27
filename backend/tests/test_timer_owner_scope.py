@@ -15,7 +15,7 @@ async def db_session(migrated_engine):
         ids = (
             'timer-owner-a', 'timer-owner-b', 'timer-legacy',
             'timer-owner-prompt', 'timer-owner-advance',
-            'timer-owner-server', 'timer-owner-other',
+            'timer-owner-server', 'timer-owner-other', 'timer-pause-resume', 'timer-pause-api',
         )
         params = {f"p{i}": tid for i, tid in enumerate(ids)}
         placeholders = ','.join(f":p{i}" for i in range(len(ids)))
@@ -149,6 +149,62 @@ async def test_other_user_cannot_cancel(db_session):
         await timer_service.cancel_timer(
             db_session, timer_id="timer-owner-other", actor_ref="user:B"
         )
+
+
+@pytest.mark.asyncio
+async def test_pause_and_resume_keep_config_and_skip_due(db_session):
+    """取消（暂停）保留配置且不触发，恢复后按周期对齐到未来时间点。"""
+    await timer_service.set_timer(
+        db_session, timer_id="timer-pause-resume", kind="schedule",
+        due_at="2000-01-08 09:00:00", prompt="每日日报",
+        interval_s=86400, actor_ref="user:A",
+    )
+    await db_session.commit()
+    assert "timer-pause-resume" in {t["timer_id"] for t in await timer_service.due_timers(db_session)}
+
+    paused = await timer_service.pause_timer(db_session, timer_id="timer-pause-resume", actor_ref="user:A")
+    await db_session.commit()
+    assert paused["paused"] is True
+    mine = await timer_service.list_timers(db_session, actor_ref="user:A")
+    row = next(t for t in mine if t["timer_id"] == "timer-pause-resume")
+    assert row["paused"] is True and row["prompt"] == "每日日报" and row["interval_s"] == 86400
+    assert "timer-pause-resume" not in {t["timer_id"] for t in await timer_service.due_timers(db_session)}
+
+    resumed = await timer_service.resume_timer(db_session, timer_id="timer-pause-resume", actor_ref="user:A")
+    await db_session.commit()
+    assert resumed["paused"] is False
+    assert resumed["next_due_at"] > timer_service._now()
+    assert "timer-pause-resume" not in {t["timer_id"] for t in await timer_service.due_timers(db_session)}
+
+
+@pytest.mark.asyncio
+async def test_other_user_cannot_pause_or_resume(db_session):
+    """用户隔离：非创建者不能取消/恢复别人的任务。"""
+    await timer_service.set_timer(
+        db_session, timer_id="timer-pause-resume", kind="follow_up",
+        due_at="2099-01-01 09:00:00", prompt="别人的任务", actor_ref="user:A",
+    )
+    await db_session.commit()
+    with pytest.raises(ValueError, match="只能取消自己创建的"):
+        await timer_service.pause_timer(db_session, timer_id="timer-pause-resume", actor_ref="user:B")
+    with pytest.raises(ValueError, match="只能取消自己创建的"):
+        await timer_service.resume_timer(db_session, timer_id="timer-pause-resume", actor_ref="user:B")
+
+
+@pytest.mark.asyncio
+async def test_pause_resume_api(db_session, app_client):
+    """取消/恢复 API 端点可用，且返回 paused 状态。"""
+    await timer_service.set_timer(
+        db_session, timer_id="timer-pause-api", kind="follow_up",
+        due_at="2099-01-01 09:00:00", prompt="系统提醒", actor_ref="",
+    )
+    await db_session.commit()
+    r = await app_client.post("/api/v1/timers/timer-pause-api/cancel")
+    assert r.status_code == 200, r.text
+    assert r.json()["data"]["paused"] is True
+    r2 = await app_client.post("/api/v1/timers/timer-pause-api/resume")
+    assert r2.status_code == 200, r2.text
+    assert r2.json()["data"]["paused"] is False
 
 
 @pytest.mark.asyncio

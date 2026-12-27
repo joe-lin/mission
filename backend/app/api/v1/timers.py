@@ -58,6 +58,40 @@ async def list_timers(
     )})
 
 
+@router.post("/{timer_id}/cancel")
+async def pause_timer(
+    timer_id: str, request: Request, session: AsyncSession = Depends(get_session)
+):
+    """取消（暂停）定时任务：保留配置与历史，可恢复。"""
+    actor_ref, request_id = _ctx(request)
+    try:
+        out = await timer_service.pause_timer(
+            session, timer_id=timer_id, actor_ref=actor_ref, request_id=request_id,
+        )
+    except ValueError as exc:
+        raise ValidationError(str(exc))
+    await session.commit()
+    return success(out)
+
+
+@router.post("/{timer_id}/resume")
+async def resume_timer(
+    timer_id: str, request: Request, session: AsyncSession = Depends(get_session)
+):
+    """恢复已取消（暂停）的定时任务。"""
+    actor_ref, request_id = _ctx(request)
+    try:
+        out = await timer_service.resume_timer(
+            session, timer_id=timer_id, actor_ref=actor_ref, request_id=request_id,
+        )
+    except ValueError as exc:
+        raise ValidationError(str(exc))
+    await session.commit()
+    from app.services import event_worker
+    event_worker.notify()
+    return success(out)
+
+
 @router.delete("/{timer_id}")
 async def cancel_timer(
     timer_id: str, request: Request, session: AsyncSession = Depends(get_session)

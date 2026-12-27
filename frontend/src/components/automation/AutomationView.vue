@@ -37,7 +37,7 @@
         </div>
         <p v-if="!store.timers.length" class="auto-empty">还没有自动化，点右上角「新建」或从「全部」里选一个模板创建。</p>
         <div v-else class="card-grid">
-          <article v-for="t in store.timers" :key="t.timer_id" class="auto-card is-active">
+          <article v-for="t in store.timers" :key="t.timer_id" class="auto-card" :class="t.paused ? 'is-paused' : 'is-active'">
             <span class="card-icon" aria-hidden="true">{{ t.kind === 'schedule' ? '⟳' : '⏱' }}</span>
             <div class="card-main">
               <div class="card-title-row">
@@ -45,13 +45,24 @@
                 <span class="card-badge" :class="t.kind === 'schedule' ? 'is-schedule' : 'is-followup'">
                   {{ t.kind === 'schedule' ? '周期' : '一次性' }}
                 </span>
+                <span class="card-badge" :class="t.paused ? 'is-paused' : 'is-enabled'">
+                  {{ t.paused ? '已取消' : '启用' }}
+                </span>
               </div>
-              <p class="card-desc">{{ t.kind === 'schedule' ? `每 ${formatInterval(t.interval_s)} 触发` : '到点触发一次' }} · 下次 {{ formatDue(t.next_due_at || t.due_at) }}</p>
+              <p class="card-desc">{{ t.kind === 'schedule' ? `每 ${formatInterval(t.interval_s)} 触发` : '到点触发一次' }} · {{ t.paused ? '已取消触发，可恢复' : `下次 ${formatDue(t.next_due_at || t.due_at)}` }}</p>
               <p class="card-id mono">{{ t.timer_id }}</p>
             </div>
             <div class="card-foot card-actions">
-              <AppButton variant="ghost" size="sm" @click="onEdit(t)">修改</AppButton>
-              <AppButton variant="primary" size="sm" @click="onCancel(t)">删除</AppButton>
+              <AppButton variant="ghost" size="sm" :disabled="busyId === t.timer_id" @click="onEdit(t)">修改</AppButton>
+              <AppButton
+                v-if="t.paused" variant="accent" size="sm" :disabled="busyId === t.timer_id"
+                @click="onResume(t)"
+              >恢复</AppButton>
+              <AppButton
+                v-else variant="ghost" size="sm" :disabled="busyId === t.timer_id"
+                @click="onPause(t)"
+              >取消</AppButton>
+              <AppButton variant="primary" size="sm" :disabled="busyId === t.timer_id" @click="onCancel(t)">删除</AppButton>
             </div>
           </article>
         </div>
@@ -129,6 +140,7 @@ const submitting = ref(false)
 const selected = ref(null)
 const isEdit = ref(false)
 const editId = ref('')
+const busyId = ref('')
 
 const form = reactive({ kind: 'follow_up', dueAt: '', intervalMin: 60, prompt: '' })
 
@@ -237,9 +249,22 @@ async function submit() {
   }
 }
 
+async function onPause(t) {
+  if (store.authBlocked || busyId.value) return
+  busyId.value = t.timer_id
+  try { await store.pauseTimer(t.timer_id) } finally { busyId.value = '' }
+}
+
+async function onResume(t) {
+  if (store.authBlocked || busyId.value) return
+  busyId.value = t.timer_id
+  try { await store.resumeTimer(t.timer_id) } finally { busyId.value = '' }
+}
+
 async function onCancel(t) {
-  if (store.authBlocked) return
-  await store.removeTimer(t.timer_id)
+  if (store.authBlocked || busyId.value) return
+  busyId.value = t.timer_id
+  try { await store.removeTimer(t.timer_id) } finally { busyId.value = '' }
 }
 
 function formatInterval(seconds) {
@@ -280,6 +305,8 @@ function formatDue(value) {
 .card-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: var(--s3); }
 .auto-card { display: flex; gap: var(--s3); padding: var(--s4); border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--surface); box-shadow: var(--sh-sm); }
 .auto-card.is-active { border-color: #1f9d55; }
+.auto-card.is-paused { border-color: var(--line); opacity: .82; }
+.auto-card.is-paused .card-icon { background: rgba(127,127,127,.12); }
 .card-icon { flex: none; width: 36px; height: 36px; display: grid; place-items: center; border-radius: var(--r-md); background: rgba(31,157,85,.10); font-size: 18px; }
 .card-main { min-width: 0; flex: 1; }
 .card-title-row { display: flex; align-items: center; gap: var(--s2); }
@@ -287,6 +314,8 @@ function formatDue(value) {
 .card-badge { flex: none; font-size: 11px; padding: 2px 7px; border-radius: var(--r-full); }
 .card-badge.is-schedule { background: rgba(31,157,85,.12); color: #1f9d55; }
 .card-badge.is-followup { background: rgba(90,120,200,.12); color: #4a6fd4; }
+.card-badge.is-enabled { background: rgba(31,157,85,.12); color: #1f9d55; }
+.card-badge.is-paused { background: rgba(127,127,127,.16); color: var(--muted); }
 .card-desc { font-size: 12px; color: var(--muted); margin: 6px 0; line-height: 1.5; }
 .card-id { font-size: 11px; color: var(--muted); margin: 4px 0 0; overflow: hidden; text-overflow: ellipsis; }
 .tag { display: inline-block; font-size: 11px; padding: 2px 8px; border-radius: var(--r-full); background: var(--surface); border: 1px solid var(--line); color: var(--muted); }

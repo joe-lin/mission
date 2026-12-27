@@ -179,6 +179,8 @@ export const MissionRepository = {
   listTimers: () => list('/timers'),
   createTimer: (timer) => post('/timers', timer),
   deleteTimer: (id) => del(`/timers/${encodeURIComponent(id)}`),
+  pauseTimer: (id) => post(`/timers/${encodeURIComponent(id)}/cancel`, {}),
+  resumeTimer: (id) => post(`/timers/${encodeURIComponent(id)}/resume`, {}),
 
   // 全局记忆
   listGlobalMemory: () => list('/memory'),

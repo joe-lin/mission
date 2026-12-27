@@ -1103,6 +1103,30 @@ export const useMissionStore = defineStore('mission', {
         return false
       }
     },
+    async pauseTimer(id) {
+      try {
+        await MissionRepository.pauseTimer(id)
+        this.timersError = null
+        await this.loadTimers()
+        return true
+      } catch (e) {
+        this.timersError = e.message
+        await this.loadTimers()
+        return false
+      }
+    },
+    async resumeTimer(id) {
+      try {
+        await MissionRepository.resumeTimer(id)
+        this.timersError = null
+        await this.loadTimers()
+        return true
+      } catch (e) {
+        this.timersError = e.message
+        await this.loadTimers()
+        return false
+      }
+    },
 
     // ===== 全局记忆 =====
     async loadGlobalMemory() {

@@ -14,6 +14,8 @@ describe('我的自动化 tab 与 CRUD', () => {
     store.loadTimers = vi.fn(async () => {})
     store.createTimer = vi.fn(async (body) => body)
     store.removeTimer = vi.fn(async () => {})
+    store.pauseTimer = vi.fn(async () => true)
+    store.resumeTimer = vi.fn(async () => true)
     store.timers = timers
     store.timersLoading = false
     store.timersError = null
@@ -112,6 +114,47 @@ describe('我的自动化 tab 与 CRUD', () => {
     const body = store.createTimer.mock.calls[0][0]
     expect(body.prompt).toBe('每小时提醒喝水')
     expect(body.timer_id).toBeTruthy()
+    w.unmount()
+  })
+
+  it('启用中的自动化显示取消按钮并可取消', async () => {
+    const store = setup([{
+      timer_id: 'agent-timer-3', kind: 'schedule', interval_s: 86400,
+      due_at: '2026-12-21 01:00:00', next_due_at: '2026-12-21 01:00:00',
+      prompt: '每日日报',
+    }])
+    const w = mount(AutomationView)
+    await flushPromises()
+    await catButtons(w)[3].trigger('click')
+
+    expect(w.find('.auto-card').classes()).toContain('is-active')
+    expect(w.find('.card-badge.is-enabled').text()).toBe('启用')
+    const cancelBtn = w.findAll('.card-actions button').find(b => b.text() === '取消')
+    expect(cancelBtn).toBeTruthy()
+    await cancelBtn.trigger('click')
+    await flushPromises()
+    expect(store.pauseTimer).toHaveBeenCalledWith('agent-timer-3')
+    w.unmount()
+  })
+
+  it('已取消的自动化显示恢复按钮并可恢复', async () => {
+    const store = setup([{
+      timer_id: 'agent-timer-4', kind: 'schedule', interval_s: 86400,
+      due_at: '2026-12-21 01:00:00', next_due_at: '2026-12-21 01:00:00',
+      prompt: '每日日报', paused: true,
+    }])
+    const w = mount(AutomationView)
+    await flushPromises()
+    await catButtons(w)[3].trigger('click')
+
+    expect(w.find('.auto-card').classes()).toContain('is-paused')
+    expect(w.find('.card-badge.is-paused').text()).toBe('已取消')
+    expect(w.find('.card-desc').text()).toContain('已取消触发，可恢复')
+    const resumeBtn = w.findAll('.card-actions button').find(b => b.text() === '恢复')
+    expect(resumeBtn).toBeTruthy()
+    await resumeBtn.trigger('click')
+    await flushPromises()
+    expect(store.resumeTimer).toHaveBeenCalledWith('agent-timer-4')
     w.unmount()
   })
 })

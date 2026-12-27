@@ -1,8 +1,8 @@
 """定时器（Timers）：follow-up 一次性 / schedule 周期（零新增表）。
 
 事实源是 audit_log 的 append-only 投影（target_type='timer'）：
-- timer_set：新建/更新定时器（同 timer_id 后行覆盖前行）；
-- timer_cancel：取消（后行覆盖即视为不存在）；
+- timer_set：新建/更新/取消暂停/恢复（同 timer_id 后行覆盖前行；paused=true 表示已取消但保留配置）；
+- timer_cancel：删除（后行覆盖即视为不存在）；
 - timer_fired：一次性触发完成；周期触发时推进 next_due_at 写 timer_set 新行。
 
 到期调度由 event_worker 的 scheduler_loop 扫描：把到期 timer 转成 event_log
@@ -69,6 +69,7 @@ def _dump(row: AuditLog) -> dict[str, Any]:
         "at": str(data.get("at") or ""),
         "run_id": str(data.get("run_id") or ""),
         "workflow_id": str(data.get("workflow_id") or ""),
+        "paused": bool(data.get("paused", False)),
     }
 
 
@@ -99,6 +100,7 @@ async def set_timer(
         "interval_s": int(interval_s), "event_id": event_id,
         "prompt": str(prompt or "")[:2000], "at": _now(),
         "run_id": str(run_id or ""), "workflow_id": str(workflow_id or ""),
+        "paused": False,
     }
     await audit_repo.insert_audit(session, {
         "event_id": event_id,
@@ -130,6 +132,7 @@ async def advance_due_at(
         "at": _now(),
         "run_id": str(current.get("run_id") or ""),
         "workflow_id": str(current.get("workflow_id") or ""),
+        "paused": bool(current.get("paused", False)),
     }
     await audit_repo.insert_audit(session, {
         "event_id": after.get("event_id"),
@@ -157,25 +160,107 @@ async def latest_timer_set(session: AsyncSession, timer_id: str) -> dict | None:
     return _dump(row) if row is not None else None
 
 
+async def _check_owner(session: AsyncSession, timer_id: str, actor_ref: str) -> None:
+    """用户隔离：只要该用户曾创建/更新过这个 timer 就允许操作。
+
+    不能用最新一行的 created_by 判断——历史周期推进曾用 "server" 覆盖归属，
+    那之后连原创建者都删不掉（前端还静默失败）。老数据全为空归属则保持兼容放行。
+    """
+    # 未登录时为请求级 anon-<hash>，每次请求都不同，不作为归属约束。
+    if not actor_ref or actor_ref.startswith("anon-"):
+        return
+    rows = (await session.execute(
+        select(AuditLog.actor_ref).where(
+            AuditLog.target_type == TARGET_TYPE,
+            AuditLog.target_id == str(timer_id),
+            AuditLog.action == "timer_set",
+        )
+    )).scalars().all()
+    owners = {str(r or "") for r in rows}
+    if owners - {""} and actor_ref not in owners:
+        raise ValueError("只能取消自己创建的自动化任务")
+
+
+async def _set_paused(
+    session: AsyncSession, *, timer_id: str, paused: bool,
+    actor_ref: str = "", request_id: str = "",
+) -> dict:
+    """追加 timer_set 行切换取消/恢复状态，保留原有配置与归属。"""
+    await _check_owner(session, timer_id, actor_ref)
+    current = await latest_timer_set(session, timer_id)
+    if current is None:
+        raise ValueError("自动化任务不存在或已被删除")
+    due_at = str(current.get("due_at") or "")
+    next_due_at = str(current.get("next_due_at") or due_at)
+    if not paused and current.get("kind") == "schedule":
+        # 暂停期间错过的到期点不补触发，恢复后对齐到下一个未来周期。
+        interval_s = int(current.get("interval_s") or 0)
+        now = datetime.now(timezone.utc)
+        dt = _parse(next_due_at) or _parse(due_at)
+        if dt and interval_s > 0 and dt <= now:
+            step = timedelta(seconds=interval_s)
+            while dt <= now:
+                dt += step
+            next_due_at = dt.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    after = {
+        "kind": str(current.get("kind") or "follow_up"),
+        "due_at": due_at,
+        "next_due_at": next_due_at,
+        "interval_s": int(current.get("interval_s") or 0),
+        "event_id": current.get("event_id"),
+        "prompt": str(current.get("prompt") or ""),
+        "at": _now(),
+        "run_id": str(current.get("run_id") or ""),
+        "workflow_id": str(current.get("workflow_id") or ""),
+        "paused": paused,
+    }
+    await audit_repo.insert_audit(session, {
+        "event_id": after.get("event_id"),
+        "action": "timer_set",
+        "target_type": TARGET_TYPE,
+        "target_id": str(timer_id),
+        "occurred_at": _now(),
+        "before_json": json.dumps({"status": "paused" if current.get("paused") else "active"}, ensure_ascii=False),
+        "after_json": json.dumps(after, ensure_ascii=False),
+        "actor_ref": actor_ref or str(current.get("created_by") or ""),
+        "request_id": request_id,
+    })
+    return {
+        "timer_id": str(timer_id),
+        "status": "cancelled" if paused else "active",
+        "paused": paused,
+        **after,
+    }
+
+
+async def pause_timer(
+    session: AsyncSession, *, timer_id: str,
+    actor_ref: str = "", request_id: str = "",
+) -> dict:
+    """取消（暂停）定时任务：保留配置，到期扫描不再触发，可恢复。"""
+    return await _set_paused(
+        session, timer_id=timer_id, paused=True,
+        actor_ref=actor_ref, request_id=request_id,
+    )
+
+
+async def resume_timer(
+    session: AsyncSession, *, timer_id: str,
+    actor_ref: str = "", request_id: str = "",
+) -> dict:
+    """恢复已取消的定时任务。"""
+    return await _set_paused(
+        session, timer_id=timer_id, paused=False,
+        actor_ref=actor_ref, request_id=request_id,
+    )
+
+
 async def cancel_timer(
     session: AsyncSession, *, timer_id: str, event_id: int | None = None,
     actor_ref: str = "", request_id: str = "",
 ) -> dict:
-    """取消定时器（追加 cancel 行，后行覆盖即不再活跃）。"""
-    # 用户隔离：只要该用户曾创建/更新过这个 timer 就允许取消。
-    # 不能用最新一行的 created_by 判断——历史周期推进曾用 "server" 覆盖归属，
-    # 那之后连原创建者都删不掉（前端还静默失败）。老数据全为空归属则保持兼容放行。
-    if actor_ref:
-        rows = (await session.execute(
-            select(AuditLog.actor_ref).where(
-                AuditLog.target_type == TARGET_TYPE,
-                AuditLog.target_id == str(timer_id),
-                AuditLog.action == "timer_set",
-            )
-        )).scalars().all()
-        owners = {str(r or "") for r in rows}
-        if owners - {""} and actor_ref not in owners:
-            raise ValueError("只能取消自己创建的自动化任务")
+    """删除定时器（追加 cancel 行，后行覆盖即不再存在）。"""
+    await _check_owner(session, timer_id, actor_ref)
     await audit_repo.insert_audit(session, {
         "event_id": event_id,
         "action": "timer_cancel",
@@ -221,11 +306,12 @@ async def list_timers(
 
 
 async def due_timers(session: AsyncSession, *, now: datetime | None = None) -> list[dict]:
-    """扫描到期定时器（next_due_at <= now）。"""
+    """扫描到期定时器（next_due_at <= now，跳过已取消/暂停的任务）。"""
     now = now or datetime.now(timezone.utc)
     return [
         t for t in await list_timers(session)
-        if (d := _parse(t.get("next_due_at") or t.get("due_at"))) is not None and d <= now
+        if not t.get("paused")
+        and (d := _parse(t.get("next_due_at") or t.get("due_at"))) is not None and d <= now
     ]
 
 
