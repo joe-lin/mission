@@ -357,15 +357,27 @@ async function decideToolCard(index, decision) {
   } finally { toolBusy.value = -1 }
 }
 
-function refreshWorkflowCards() {
-  if (store.authBlocked) return
-  // 后端运行状态是唯一权威：终态卡也要重新对齐，避免因并发过期写回造成
-  // 「卡片已完成、实例页待审批」长期不一致。
+const TERMINAL_RUN_STATUSES = new Set(['succeeded', 'failed', 'cancelled', 'rejected'])
+let cardRefreshBusy = false
+let cardRefreshCursor = 0
+function refreshWorkflowCards(activeOnly = false) {
+  if (store.authBlocked || cardRefreshBusy) return
+  // 后端运行状态是唯一权威：首次进入对齐一次终态卡；定时轮询只跟活跃卡，
+  // 且每轮最多 8 条并轮转，避免历史卡片多时每 5 秒发出几十上百个请求拖垮页面。
+  const indices = []
   store.chatMessages.forEach((m, i) => {
     const card = m?.workflow_card
-    if (card?.workflow_id && card?.run_id) {
-      store.refreshWorkflowCard(i)
-    }
+    if (!card?.workflow_id || !card?.run_id) return
+    if (!activeOnly || !TERMINAL_RUN_STATUSES.has(String(card.status || ''))) indices.push(i)
+  })
+  if (!indices.length) return
+  const batch = indices.length > 8
+    ? Array.from({ length: 8 }, (_, k) => indices[(cardRefreshCursor + k) % indices.length])
+    : indices
+  cardRefreshCursor = (cardRefreshCursor + batch.length) % indices.length
+  cardRefreshBusy = true
+  Promise.all(batch.map((i) => store.refreshWorkflowCard(i))).finally(() => {
+    cardRefreshBusy = false
   })
 }
 
@@ -636,7 +648,7 @@ watch(
 onMounted(() => {
   nextTick(scrollToBottom)
   refreshWorkflowCards()
-  cardTimer = setInterval(refreshWorkflowCards, 5000)
+  cardTimer = setInterval(() => refreshWorkflowCards(true), 5000)
 })
 onUnmounted(() => {
   if (cardTimer) { clearInterval(cardTimer); cardTimer = null }
