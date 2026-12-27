@@ -1035,13 +1035,20 @@ async def _agent_flow_handler(inputs: dict, meta: dict) -> tuple[str, str]:
             )
     await session.commit()
 
+    final_output = str(result.get("output") or "")
+    if not final_output and (result.get("outputs") or {}):
+        # 兼容历史保存的定义快照：未开启 compose_output 时 flow.start() 的
+        # result["output"] 常为空，但各 step 正文已在 result["outputs"] 中，
+        # 兜底汇总，避免节点 succeeded 却「产出 0 字节」。
+        from agent.runtime.agentflow_executor import _compose_output
+        final_output = _compose_output(result.get("outputs") or {}, steps)
     emit = ctx.get("emit")
     if callable(emit):
         emit({
             "event": "agentflow_done", "node_id": meta.get("id", ""),
             "steps": [str(k) for k in (result.get("outputs") or {}).keys()],
         })
-    return str(result.get("output") or ""), ""
+    return final_output, ""
 
 
 engine = WorkflowEngine()

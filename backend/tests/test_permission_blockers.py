@@ -224,6 +224,26 @@ async def test_live_agent_handler_requires_bound_approval(db_session, monkeypatc
 
 
 @pytest.mark.asyncio
+async def test_agent_flow_handler_falls_back_to_step_outputs(db_session, monkeypatch):
+    """历史快照未开 compose_output 时，step 正文仍汇总为节点产出，避免 succeeded 但 0 字节。"""
+    from agent.runtime import agentflow_executor, workflow_engine
+
+    monkeypatch.setattr(agentflow_executor, "run_pipeline", lambda **kw: {
+        "output": "",
+        "outputs": {"bull": "买入论证", "portfolio-manager": "最终评级：持有"},
+    })
+    ctx = {"session": db_session, "mode": "dry_run", "run_id": "r-fallback", "event_id": ""}
+    steps = [
+        {"id": "bull", "name": "多头研究员", "template": ""},
+        {"id": "portfolio-manager", "name": "组合经理终裁", "template": ""},
+    ]
+    out, err = await workflow_engine._agent_flow_handler({}, {"_ctx": ctx, "steps": steps})
+    assert err == ""
+    assert "买入论证" in out and "最终评级：持有" in out
+    assert "多头研究员" in out and "组合经理终裁" in out
+
+
+@pytest.mark.asyncio
 async def test_claim_key_prevents_replay(db_session):
     from agent.runtime.contracts import Authorization, RunMode, RunSpec, SideEffect
     from app.services.permission_provider import provider
