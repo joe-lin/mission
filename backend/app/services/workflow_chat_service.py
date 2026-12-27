@@ -308,7 +308,7 @@ async def advance(
     session: AsyncSession, task: dict, *, actor_ref: str = "", request_id: str = "",
 ) -> dict:
     """消费 workflow_advance：推进一步并把最新状态回推聊天。"""
-    from app.api.v1.workflow import _resolve_definition
+    from app.api.v1.workflow import _definition_for_state
 
     payload = task.get("payload") if isinstance(task.get("payload"), dict) else {}
     run_id = str(payload.get("run_id") or "")
@@ -345,7 +345,7 @@ async def advance(
                                 actor_ref=effective_actor, request_id=request_id)
                 card_posted = True
         return {"status": state.status, "advanced": False, "card_posted": bool(chat_source)}
-    definition = await _resolve_definition(session, workflow_id, prefer_builtin=True)
+    definition = await _definition_for_state(session, state)
     try:
         state = await engine.run(
             session, definition, state, workflow_id=workflow_id,

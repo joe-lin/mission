@@ -126,6 +126,22 @@ async def _resolve_definition(
     return definition or builtin
 
 
+async def _definition_for_state(session, state) -> WorkflowDefinition:
+    """运行实例优先复用启动时落库的 definition_snapshot。
+
+    工作流后续编辑会生成新版本；若重跑/继续按 state.workflow_version 重新解析，
+    可能拿到不含该节点的旧版本，导致「未知节点: xxx」。实例自身快照才是该 run
+    的真实定义，缺失或不可解析时才回退按版本解析。
+    """
+    snap = getattr(state, "definition_snapshot", None) or {}
+    if isinstance(snap, dict) and isinstance(snap.get("nodes"), list) and snap["nodes"]:
+        try:
+            return _normalize_script_meta(WorkflowDefinition.model_validate(snap))
+        except (ValueError, TypeError):
+            pass
+    return await _resolve_definition(session, state.workflow_id, state.workflow_version)
+
+
 async def _persist_definition(
     session: AsyncSession, workflow_id: str, definition: WorkflowDefinition,
     *, actor_ref: str, request_id: str,
@@ -493,7 +509,7 @@ async def continue_run(
     if body.execution_approval_ref:
         state.execution_approval_ref = body.execution_approval_ref
     # 旧 run 无 workflow_version 时回落最新版，保证历史数据可用。
-    definition = await _resolve_definition(session, workflow_id, state.workflow_version)
+    definition = await _definition_for_state(session, state)
     try:
         state = await engine.run(
             session, definition, state, workflow_id=workflow_id,
@@ -548,7 +564,7 @@ async def rerun_workflow_node(
         state.approval_ref = body.approval_ref
     if body.execution_approval_ref:
         state.execution_approval_ref = body.execution_approval_ref
-    definition = await _resolve_definition(session, workflow_id, state.workflow_version)
+    definition = await _definition_for_state(session, state)
     try:
         if body.background:
             # 只重置 + 落库，LLM 推进交给 Worker：HTTP 不再等待整轮真实调用。
@@ -634,7 +650,7 @@ async def decide_gate(
         "context_id": f"{run_id}:{body.node_id}:{waiting_at or 'unknown'}",
         "actor_ref": actor_ref, "request_id": request_id,
     }
-    definition = await _resolve_definition(session, workflow_id, prefer_builtin=True)
+    definition = await _definition_for_state(session, state)
     try:
         state = await engine.approve(
             session, state, body.node_id, body.decision, workflow_id=workflow_id,

@@ -212,3 +212,37 @@ async def test_historical_live_run_continue_without_ticket_allowed(db_session, a
     assert bound_calls == []
     failed = [n for n in r.json()["data"].get("node_states", []) if n.get("status") == "failed"]
     assert all("缺少绑定审批票据" not in str(n.get("error", "")) for n in failed)
+
+
+@pytest.mark.asyncio
+async def test_node_rerun_uses_run_definition_snapshot(db_session, app_client):
+    """同版本定义后续被覆盖/缺节点时，重跑仍按实例启动时落库的 definition_snapshot 解析。"""
+    from agent.runtime.workflow_engine import engine
+    from app.api.v1 import workflow as workflow_api
+    from app.repositories import chat_repo
+
+    definition = workflow_api._builtin(DEFAULT_TASK_ID)
+    stale = definition.model_copy(update={
+        "version": 1,
+        "name": "旧版（无辩论节点）",
+        "nodes": [n for n in definition.nodes if n.id != "intent_execute"],
+    })
+    await chat_repo.insert_workflow(
+        db_session, DEFAULT_TASK_ID, stale.model_dump(mode="json"),
+        actor_ref="user:demo", request_id="r-stale-def",
+    )
+    run_def = definition.model_copy(update={"version": 1})
+    state = await engine.start(
+        db_session, run_def, DEFAULT_TASK_ID,
+        mode="live", actor_ref="user:demo", request_id="r-snap",
+    )
+
+    r = await app_client.post(
+        f"/api/v1/workflows/{DEFAULT_TASK_ID}/runs/{state.run_id}/nodes/intent_execute/rerun",
+        json={"background": True},
+    )
+    assert r.status_code == 200, r.text
+    data = r.json()["data"]
+    assert data["status"] == "running"
+    assert any(n["node_id"] == "intent_execute" for n in data["node_states"])
+    assert all("未知节点" not in str(n.get("error", "")) for n in data["node_states"])
