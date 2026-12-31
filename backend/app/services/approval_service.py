@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import json
+import re
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -222,6 +223,31 @@ def _check_approver(*, scope: str, owner_ref: str, actor_ref: str) -> None:
         raise PermissionError("缺少已验证的 Principal，无法校验审批人资格（fail-closed）")
 
 
+def _decision_category_for_tool(tool_name: str, args: dict | None) -> str:
+    """把高风险工具映射到 C 端决策清单类别；不在清单内的保持旧审批流。
+
+    优先按工具名与策略 scope 判定，避免正文参数里的「删除/支付」把外发类工具误分类。
+    """
+    name = str(tool_name or "").lower()
+    if re.search(r"pay|payment|支付|付款|checkout", name):
+        return "payment"
+    if re.search(r"delete|remove|unlink|删除|移除", name):
+        return "data:delete"
+    try:
+        spec = policy.resource_spec(str(tool_name or "")) or {}
+    except Exception:  # noqa: BLE001 - 策略不可用时保持旧审批流
+        spec = {}
+    for scope in (spec.get("scopes") or []):
+        if scope in ("data:delete", "outbound:send", "payment", "config:global"):
+            return str(scope)
+    text = " ".join(str(v) for v in (args or {}).values()).lower()
+    if re.search(r"pay|payment|支付|付款|订单|charge|checkout", text):
+        return "payment"
+    if re.search(r"delete|remove|unlink|删除|移除|清理", text):
+        return "data:delete"
+    return ""
+
+
 async def check_or_request(
     session: AsyncSession, *, tool_name: str, args: dict | None,
     risk_level: str = "high", actor_ref: str = "", request_id: str = "",
@@ -267,6 +293,42 @@ async def check_or_request(
         actor_ref=actor_ref, request_id=request_id,
     )
     await session.commit()
+
+    # C 端一句话决策通知流：高风险动作同步经用户绑定渠道发确认小卡；
+    # 确认后由 decision_service 写 once 票据，后续重试即可放行。
+    category = _decision_category_for_tool(tool_name, args)
+    try:
+        ask_categories = set((policy.load_permissions().get("decision_flow") or {}).get("ask_categories") or [])
+        if category and category in ask_categories and actor_ref:
+            from app.services import decision_service
+
+            out = await decision_service.request_decision(
+                session, owner_ref=str(actor_ref), category=category,
+                question=f"允许执行高风险操作「{tool_name}」？",
+                context=json.dumps(card["arguments"], ensure_ascii=False, default=str)[:1000],
+                suggestion="确认后仅放行本次调用",
+                options=[{"id": "A", "label": "同意（仅本次）", "recommended": True},
+                         {"id": "B", "label": "拒绝"}],
+                bound_hash=context_id, source="tool_approval",
+                actor_ref=actor_ref, request_id=request_id,
+                group_id=group_id, chat_session_id=chat_session_id,
+                extra={"kind": "tool_approval", "approval_id": approval_id,
+                       "context_id": context_id, "scope_key": scope_key,
+                       "tool_name": tool_name},
+            )
+            if out.get("status") == "decided" and (out.get("decision") or {}).get("approved"):
+                # 「定过了?」命中的长期决定：直接签发 once 票据，不必再等小卡点击
+                await decision_service.approve_tool_ticket(
+                    session, context_id=context_id, approval_id=approval_id,
+                    scope_key=scope_key, tool_name=tool_name,
+                    decision_id=str((out.get("decision") or {}).get("decision_id") or ""),
+                    option_label=str((out.get("decision") or {}).get("option_label") or ""),
+                    actor_ref=actor_ref, request_id=request_id,
+                )
+                return {"approved": True, "approval_id": approval_id,
+                        "context_id": context_id, "scope": "once"}
+    except Exception:  # noqa: BLE001 - 决策通知失败不破坏原有审批请求与 fail-closed 语义
+        logger.warning("tool decision notification failed: %s", tool_name, exc_info=True)
     return {"approved": False, "approval_id": approval_id, "context_id": context_id}
 
 

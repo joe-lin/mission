@@ -212,7 +212,7 @@ async def request_decision(
     options: list[dict] | None = None, bound_hash: str = "",
     source: str = "agent", actor_ref: str = "", request_id: str = "",
     require_decision: bool = False, standing: bool = False,
-    group_id: str = "", chat_session_id: str = "",
+    group_id: str = "", chat_session_id: str = "", extra: dict | None = None,
 ) -> dict:
     """按流程图判定是否需要向用户发决策小卡。"""
     owner = str(owner_ref or actor_ref or "").strip()
@@ -275,6 +275,7 @@ async def request_decision(
         "source": str(source or "agent"),
         "group_id": str(group_id or chat_session_id or "ungrouped"),
         "chat_session_id": str(chat_session_id or ""),
+        "extra": {k: v for k, v in (extra or {}).items() if isinstance(k, str)} or {},
     }
     await _append(session, REQUEST_ACTION, decision_id, {
         **card, "owner_ref": owner, "at": _fmt(_now()),
@@ -392,7 +393,135 @@ async def respond(
         actor_ref=actor_ref, request_id=request_id,
     )
     await session.commit()
+    try:
+        await _apply_business_effect(
+            session, req=req, record=record, actor_ref=actor_ref, request_id=request_id,
+        )
+    except Exception:  # noqa: BLE001 - 决定事实源与新事件已落库，业务副作用失败只告警
+        logger.warning("decision business effect failed: %s", decision_id, exc_info=True)
     return {"status": "decided", "decision": record, "card": card, "event_id": event_id}
+
+
+async def _append_approval(session: AsyncSession, data: dict, *, actor_ref: str,
+                           request_id: str) -> None:
+    await audit_repo.insert_audit(session, {
+        "event_id": None,
+        "action": "tool_approval_decision",
+        "target_type": "tool_approval",
+        "target_id": str(data.get("context_id") or ""),
+        "occurred_at": _fmt(_now()),
+        "before_json": "{}",
+        "after_json": json.dumps(data, ensure_ascii=False, default=str),
+        "actor_ref": actor_ref,
+        "request_id": request_id,
+    })
+
+
+async def approve_tool_ticket(
+    session: AsyncSession, *, context_id: str, approval_id: str = "",
+    scope_key: str = "", tool_name: str = "", decision_id: str = "",
+    option_label: str = "", actor_ref: str = "", request_id: str = "",
+) -> bool:
+    """按一句话决定写 once 审批票据，让高风险工具下一次调用可放行。
+
+    C 端用户只可自批 once；always 仍禁自批（由 approval_service._check_approver 管控），
+    因此这里固定落 once 票据，不因 standing 选项放宽为 always。
+    """
+    from models.audit_log import AuditLog
+
+    if not context_id:
+        return False
+    rows = (await session.execute(
+        select(AuditLog).where(
+            AuditLog.action == "tool_approval_decision",
+            AuditLog.target_type == "tool_approval",
+            AuditLog.target_id == context_id,
+        ).order_by(AuditLog.id.desc()).limit(50)
+    )).scalars().all()
+    for row in rows:
+        data = chat_repo.payload(row)
+        if decision_id and str(data.get("decision_id") or "") == decision_id:
+            return False
+    req_rows = (await session.execute(
+        select(AuditLog).where(
+            AuditLog.action == "tool_approval_request",
+            AuditLog.target_type == "tool_approval",
+            AuditLog.target_id == context_id,
+        ).order_by(AuditLog.id.desc()).limit(50)
+    )).scalars().all()
+    source = next(
+        (chat_repo.payload(r) for r in req_rows
+         if not approval_id or str(chat_repo.payload(r).get("approval_id") or "") == approval_id),
+        None,
+    )
+    if source is None and not tool_name:
+        return False
+    source = source or {}
+    await _append_approval(session, {
+        "approval_id": str(source.get("approval_id") or approval_id),
+        "context_id": context_id,
+        "tool_name": str(source.get("tool_name") or tool_name),
+        "decision": "approve",
+        "approved": True,
+        "reason": f"决策小卡确认：{option_label}" if option_label else "决策小卡确认",
+        "scope": "once",
+        "scope_key": str(source.get("scope_key") or scope_key),
+        "bff_sid": "",
+        "expires_at": "",
+        "decided_by": actor_ref,
+        "at": _fmt(_now()),
+        "request_id": request_id,
+        "decision_id": decision_id,
+    }, actor_ref=actor_ref, request_id=request_id)
+    await session.commit()
+    return True
+
+
+async def _apply_tool_approval(session: AsyncSession, *, req: dict, record: dict,
+                               actor_ref: str, request_id: str) -> None:
+    extra = req.get("extra") or {}
+    if extra.get("kind") != "tool_approval" or not record.get("approved"):
+        return
+    await approve_tool_ticket(
+        session,
+        context_id=str(extra.get("context_id") or req.get("bound_hash") or ""),
+        approval_id=str(extra.get("approval_id") or ""),
+        scope_key=str(extra.get("scope_key") or ""),
+        tool_name=str(extra.get("tool_name") or ""),
+        decision_id=record["decision_id"],
+        option_label=str(record.get("option_label") or ""),
+        actor_ref=actor_ref, request_id=request_id,
+    )
+
+
+async def _apply_human_gate(session: AsyncSession, *, req: dict, record: dict,
+                            actor_ref: str, request_id: str) -> None:
+    """一句话小卡确认 → 写入工作流闸门决策并推进后续节点。"""
+    extra = req.get("extra") or {}
+    if extra.get("kind") != "human_gate":
+        return
+    from app.services import workflow_chat_service
+
+    await workflow_chat_service.apply_gate_decision(
+        session,
+        workflow_id=str(extra.get("workflow_id") or ""),
+        run_id=str(extra.get("run_id") or ""),
+        node_id=str(extra.get("node_id") or ""),
+        decision="approve" if record.get("approved") else "reject",
+        reason=str(record.get("option_label") or ""),
+        actor_ref=actor_ref, request_id=request_id,
+        decision_id=record["decision_id"],
+    )
+
+
+async def _apply_business_effect(session: AsyncSession, *, req: dict, record: dict,
+                                 actor_ref: str, request_id: str) -> None:
+    await _apply_tool_approval(
+        session, req=req, record=record, actor_ref=actor_ref, request_id=request_id,
+    )
+    await _apply_human_gate(
+        session, req=req, record=record, actor_ref=actor_ref, request_id=request_id,
+    )
 
 
 async def revoke_standing(session: AsyncSession, *, bound_hash: str,

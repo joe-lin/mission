@@ -378,3 +378,73 @@ async def advance(
                 actor_ref=effective_actor, request_id=request_id, title=definition.name,
             )
     return {"status": state.status, "advanced": True, "card_posted": bool(chat_source)}
+
+
+async def apply_gate_decision(
+    session: AsyncSession, *, workflow_id: str, run_id: str, node_id: str,
+    decision: str, reason: str = "", actor_ref: str = "", request_id: str = "",
+    decision_id: str = "",
+) -> dict | None:
+    """一句话决策小卡驱动 human_gate：写闸门决策并入队推进后续节点。
+
+    与 /decision 端点共用 WorkflowEngine.approve() 与 definition_snapshot 解析，
+    只处理确实停在该闸门 waiting 的运行，重复点击由幂等键与状态检查挡住。
+    """
+    if not (workflow_id and run_id and node_id):
+        return None
+    from app.api.v1.workflow import _definition_for_state
+    from app.repositories import chat_repo
+    from app.services import outbox_service
+
+    row = await chat_repo.latest_workflow_run(session, run_id)
+    if row is None:
+        return None
+    data = chat_repo.payload(row)
+    try:
+        state = WorkflowRunState.model_validate(data.get("state") or {})
+    except (ValueError, TypeError):
+        return None
+    if state.workflow_id != workflow_id or state.status != "waiting":
+        return None
+    waiting_at = next(
+        (e.get("at", "") for e in reversed(state.events)
+         if e.get("event") == "gate_waiting" and e.get("node_id") == node_id),
+        "",
+    )
+    if not waiting_at:
+        return None
+    definition = await _definition_for_state(session, state)
+    receipt = {
+        "run_id": run_id, "workflow_id": workflow_id, "node_id": node_id,
+        "decision": decision, "reason": reason, "scope": "once",
+        "modified_args": {},
+        "context_id": f"{run_id}:{node_id}:{waiting_at}",
+        "actor_ref": actor_ref, "request_id": request_id,
+        "decision_id": decision_id,
+    }
+    state = await engine.approve(
+        session, state, node_id, decision, workflow_id=workflow_id,
+        definition=definition, reason=reason, scope="once",
+        actor_ref=actor_ref, request_id=request_id, expected_state_id=int(row.id),
+    )
+    await chat_repo.insert_workflow_decision_receipt(
+        session, run_id, workflow_id, receipt,
+        event_id=state.event_id, actor_ref=actor_ref, request_id=request_id,
+    )
+    token = uuid.uuid4().hex[:8]
+    await outbox_service.enqueue(
+        session, topic="workflow_advance",
+        task_id=f"decision-gate-{run_id}-{node_id}-{token}",
+        run_id=run_id,
+        payload_data={
+            "workflow_id": workflow_id, "run_id": run_id,
+            "mode": state.mode, "input": {},
+            "rerun_unbound": not bool(state.execution_approval_ref),
+            "approval_ref": state.approval_ref,
+            "execution_approval_ref": state.execution_approval_ref,
+        },
+        idempotency_key=f"decision-gate:{run_id}:{node_id}:{decision_id or token}",
+        event_id=state.event_id, actor_ref=actor_ref, request_id=request_id,
+    )
+    await session.commit()
+    return {"status": state.status, "state": state.model_dump(), "receipt": receipt}

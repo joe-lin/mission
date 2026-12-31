@@ -380,14 +380,35 @@ class WorkflowEngine:
                     state.transition("waiting", reason=f"gate_waiting:{node.id}", actor_ref=actor_ref, request_id=request_id)
                     if not was_waiting:
                         metrics.inc("workflow.gate_waiting")
+                        preview = str(outputs.get(_review_target(definition, node)) or "")[:4000]
                         state.events.append({
                             "at": _now(), "event": "gate_waiting", "node_id": node.id,
                             "review": {
                                 **review,
                                 "rerun_node": _review_target(definition, node),
-                                "preview": str(outputs.get(_review_target(definition, node)) or "")[:4000],
+                                "preview": preview,
                             },
                         })
+                        # C 端一句话决策小卡：经用户自建通知渠道确认后直接推进该闸门
+                        if actor_ref and not str(actor_ref).startswith("sys:"):
+                            try:
+                                from app.services import decision_service
+
+                                await decision_service.request_decision(
+                                    session, owner_ref=str(actor_ref), category="human_gate",
+                                    question=review.get("prompt") or f"工作流「{workflow_id}」需要你决策：{node.name or node.id}",
+                                    context=preview[:1000], suggestion="确认后继续工作流",
+                                    options=[{"id": "approve", "label": "通过（推荐）", "recommended": True},
+                                             {"id": "reject", "label": "拒绝"}],
+                                    bound_hash=f"human_gate:{state.run_id}:{node.id}",
+                                    source="human_gate", actor_ref=actor_ref, request_id=request_id,
+                                    group_id=str(state.inputs.get("group_id") or ""),
+                                    chat_session_id=str(state.inputs.get("chat_session_id") or ""),
+                                    extra={"kind": "human_gate", "workflow_id": workflow_id,
+                                           "run_id": state.run_id, "node_id": node.id},
+                                )
+                            except Exception:  # noqa: BLE001 - 决策通知失败不影响画布原有 human_gate 审批卡
+                                logger.warning("human_gate decision notify failed: %s/%s", state.run_id, node.id, exc_info=True)
                     return await finish()
 
                 real_agent = node.kind == "agent" and (

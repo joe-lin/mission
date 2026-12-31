@@ -140,6 +140,17 @@ async def run_once(session: AsyncSession, *, limit: int = 5) -> int:
             p_token = principal_scope.bind(worker_principal)
             ext = rule_extensions.match(row.source, row.type)
             defaults = rule_extensions.defaults()
+            # 决策小卡结果已在 decision_service.respond() 同步驱动业务副作用；
+            # 中台只做确定性消费，不再派给 Agent 重复执行高风险动作。
+            if str(row.source or "") == "decision":
+                await event_repo.set_status(session, event_id, "done")
+                await event_action_repo.record(
+                    session, event_id=event_id, action="decision_resolved",
+                    status="succeeded", detail={"type": row.type},
+                )
+                await session.commit()
+                processed += 1
+                continue
             blocked = await _gate(session, row, ext, defaults)
             if blocked:
                 status = "waiting" if blocked == "waiting_approval" else "done"

@@ -15,6 +15,9 @@ os.environ["ALEMBIC_DB_URL"] = ""
 # 测试全程 dry_run，绝不发起外部请求；注入占位 key 让工厂模块可以安全导入。
 for _key in ("EMBEDDING_API_KEY", "CHAT_API_KEY", "PRAISON_API_KEY"):
     os.environ[_key] = "test-placeholder"
+# 决策小卡确认 token 用 HMAC 签名；CI 无 .env，注入 ≥32 字节测试占位密钥。
+# 生产仍保持 fail-closed：未配置真实 AUTH_SESSION_SECRET 时拒绝签发确认 token。
+os.environ.setdefault("AUTH_SESSION_SECRET", "test-auth-session-secret-for-ci-only-32bytes")
 for _key, _value in (
     ("EMBEDDING_MODEL", "text-embedding-3-small"),
     ("CHAT_MODEL", "gpt-4o-mini"),
@@ -68,6 +71,23 @@ def _isolate_runtime(monkeypatch):
             "repos": {"joe-lin/agentic-rag": 26, "acme/mission": 7},
         },
     })
+
+
+@pytest.fixture(autouse=True)
+def _clean_notify_events(migrated_engine):
+    """站内通知投递会在 event 表写 source=notify 的副作用事件；测试前后清理避免跨用例污染空收件箱断言。"""
+    from sqlalchemy import text
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    async def _purge():
+        Session = async_sessionmaker(migrated_engine, expire_on_commit=False)
+        async with Session() as s:
+            await s.execute(text("DELETE FROM event WHERE source = 'notify'"))
+            await s.commit()
+
+    asyncio.run(_purge())
+    yield
+    asyncio.run(_purge())
 
 
 @pytest.fixture

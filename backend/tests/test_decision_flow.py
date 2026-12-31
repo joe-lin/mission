@@ -218,3 +218,149 @@ async def test_decisions_api_end_to_end(app_client, monkeypatch, db_session):
         assert resp.json()["data"]["decision"]["option"] == "A"
     finally:
         settings.AUTH_ENABLED = old
+
+
+@pytest.mark.asyncio
+async def test_tool_approval_decision_card_grants_once_ticket(db_session):
+    """高风险工具审批 → 一句话小卡 → 本人确认后放行一次（他人点击无效）。"""
+    from app.repositories import chat_repo
+    from app.services import approval_service
+
+    common = dict(
+        tool_name="mcp__fs__delete_file", args={"path": "old-report.csv"},
+        risk_level="high", actor_ref=OWNER, chat_session_id="chat-1",
+    )
+    asked = await approval_service.check_or_request(db_session, request_id="r-tool-1", **common)
+    assert asked["approved"] is False
+
+    rows = (await db_session.execute(
+        select(AuditLog).where(AuditLog.action == decision_service.REQUEST_ACTION)
+    )).scalars().all()
+    req = next(
+        (chat_repo.payload(r) for r in rows
+         if chat_repo.payload(r).get("category") == "data:delete"
+         and (chat_repo.payload(r).get("extra") or {}).get("kind") == "tool_approval"),
+        None,
+    )
+    assert req is not None
+    did, token = req["decision_id"], req["confirm_token"]
+
+    ignored = await decision_service.respond(
+        db_session, decision_id=did, option="A", token=token, actor_ref="user:other",
+    )
+    assert ignored["status"] == "ignored"
+    assert (await approval_service.check_or_request(db_session, request_id="r-tool-2", **common))["approved"] is False
+
+    decided = await decision_service.respond(
+        db_session, decision_id=did, option="A", token=token,
+        actor_ref=OWNER, request_id="r-tool-click",
+    )
+    assert decided["status"] == "decided"
+    assert (await approval_service.check_or_request(db_session, request_id="r-tool-3", **common))["approved"] is True
+    # once 票据消费后，下一次调用需重新确认（fail-closed）
+    again = await approval_service.check_or_request(db_session, request_id="r-tool-4", **common)
+    assert again["approved"] is False
+    assert again["approval_id"] != asked["approval_id"]
+
+
+@pytest.mark.asyncio
+async def test_standing_decision_preauthorizes_high_risk_tool(db_session):
+    """「定过了?」命中的长期决定直接签发 once 票据，不再重复发卡。"""
+    from app.core import approval_args
+    from app.services import approval_service
+
+    args = {"amount": "128", "order_id": "ord-1"}
+    bound = approval_args.canonicalize_args(
+        "tool:call", "pay_tool", args, owner_ref=OWNER, risk_level="high",
+    ).bound_hash
+    asked = await decision_service.request_decision(
+        db_session, owner_ref=OWNER, category="payment", question="支付 128 元订单？",
+        bound_hash=bound, actor_ref=OWNER, request_id="r-pay-ask",
+    )
+    assert asked["status"] == "waiting"
+    await decision_service.respond(
+        db_session, decision_id=asked["decision_id"], option="A",
+        token=asked["card"]["confirm_token"], actor_ref=OWNER, standing=True,
+    )
+    ok = await approval_service.check_or_request(
+        db_session, tool_name="pay_tool", args=args, risk_level="high",
+        actor_ref=OWNER, request_id="r-pay-call",
+    )
+    assert ok["approved"] is True
+    assert ok["scope"] == "once"
+
+
+@pytest.mark.asyncio
+async def test_human_gate_decision_card_advances_workflow(db_session):
+    """human_gate 等待时发一句话小卡，本人通过后写入闸门决策并推进工作流。"""
+    from agent.runtime.workflow_engine import WorkflowEngine
+    from app.repositories import chat_repo
+    from app.schemas.workflow import WorkflowDefinition, WorkflowNode
+
+    definition = WorkflowDefinition(
+        version=1, name="决策小卡审批",
+        nodes=[
+            WorkflowNode(id="draft", kind="agent", meta={"template": "初稿内容"}),
+            WorkflowNode(
+                id="review", kind="human_gate", depends_on=["draft"],
+                meta={"human_review": {"prompt": "是否通过初稿？", "risk_level": "high"}},
+            ),
+        ],
+    )
+    engine = WorkflowEngine()
+    state = await engine.start(
+        db_session, definition, "decision-wf", inputs={"input": "主题"},
+        mode="dry_run", run_id="decision-run-1", actor_ref=OWNER,
+    )
+    state = await engine.run(
+        db_session, definition, state, workflow_id="decision-wf", actor_ref=OWNER,
+    )
+    assert state.status == "waiting"
+
+    rows = (await db_session.execute(
+        select(AuditLog).where(AuditLog.action == decision_service.REQUEST_ACTION)
+    )).scalars().all()
+    req = next(
+        (chat_repo.payload(r) for r in rows
+         if (chat_repo.payload(r).get("extra") or {}).get("kind") == "human_gate"),
+        None,
+    )
+    assert req is not None and req["decision_id"]
+
+    decided = await decision_service.respond(
+        db_session, decision_id=req["decision_id"], option="approve",
+        token=req["confirm_token"], actor_ref=OWNER, request_id="r-gate-click",
+    )
+    assert decided["status"] == "decided"
+    row = await chat_repo.latest_workflow_run(db_session, "decision-run-1")
+    after = chat_repo.payload(row)["state"]
+    assert after["status"] == "running"
+    assert "review" in (after.get("approved") or [])
+    rows = (await db_session.execute(
+        select(AuditLog).where(AuditLog.action == "workflow_gate_decision")
+    )).scalars().all()
+    assert any(req["decision_id"] in str(r.after_json or "") for r in rows)
+
+
+@pytest.mark.asyncio
+async def test_decision_resolved_event_consumed_without_agent(db_session):
+    """decision.resolved 事件由中台确定性消费，不再次派给 Agent 重复执行动作。"""
+    from app.repositories import event_action_repo
+    from app.services import event_worker
+
+    asked = await decision_service.request_decision(
+        db_session, owner_ref=OWNER, category="payment", question="支付 128 元订单？",
+        bound_hash="bh-worker-pay", actor_ref=OWNER, request_id="r-worker-ask",
+    )
+    await decision_service.respond(
+        db_session, decision_id=asked["decision_id"], option="A",
+        token=asked["card"]["confirm_token"], actor_ref=OWNER,
+    )
+    assert await event_worker.run_once(db_session, limit=10) >= 1
+    ev = (await db_session.execute(
+        select(Event).where(Event.event_id == f"decision:{asked['decision_id']}")
+    )).scalars().first()
+    assert ev is not None and ev.status == "done"
+    actions = await event_action_repo.timeline(db_session, ev.event_id)
+    assert any(a["action"] == "decision_resolved" for a in actions)
+    assert not any(a["action"] == "agent_run" for a in actions)
