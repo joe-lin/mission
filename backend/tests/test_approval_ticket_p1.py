@@ -247,3 +247,27 @@ async def test_node_rerun_uses_run_definition_snapshot(db_session, app_client):
     assert data["status"] == "running"
     assert any(n["node_id"] == "intent_execute" for n in data["node_states"])
     assert all("未知节点" not in str(n.get("error", "")) for n in data["node_states"])
+
+
+@pytest.mark.asyncio
+async def test_definition_for_state_falls_back_on_corrupted_snapshot(db_session):
+    """历史快照被 "[max_depth]" 截断时，重跑/继续回退按版本解析，避免 AgentFlow 空步骤。"""
+    from app.api.v1 import workflow as workflow_api
+    from app.schemas.workflow import WorkflowRunState
+    from app.workflows import stock_investment_workflow
+
+    builtin = stock_investment_workflow()
+    broken = builtin.model_dump(mode="json")
+    for n in broken["nodes"]:
+        if n["id"] == "debate":
+            for s in n["meta"]["steps"]:
+                for k in s:
+                    s[k] = "[max_depth]"
+    state = WorkflowRunState(
+        run_id="r-corrupt", workflow_id="stock-investment", definition_snapshot=broken,
+    )
+    resolved = await workflow_api._definition_for_state(db_session, state)
+    expected = [s["id"] for s in next(n for n in builtin.nodes if n.id == "debate").meta["steps"]]
+    actual = [s["id"] for s in next(n for n in resolved.nodes if n.id == "debate").meta["steps"]]
+    assert actual == expected
+    assert "[max_depth]" not in str(resolved.model_dump())

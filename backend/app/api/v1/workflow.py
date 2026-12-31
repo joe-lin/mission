@@ -188,15 +188,32 @@ async def _resolve_definition(
     return definition or builtin
 
 
+def _snapshot_steps_intact(snap: dict) -> bool:
+    """历史快照曾被写库脱敏 max_depth=8 截断成 "[max_depth]"，这类快照不可用于重跑。"""
+    for node in snap.get("nodes") or []:
+        if not isinstance(node, dict) or node.get("kind") != "agent_flow":
+            continue
+        steps = ((node.get("meta") or {}).get("steps") or []) if isinstance(node.get("meta"), dict) else []
+        if not isinstance(steps, list) or not steps:
+            continue
+        for step in steps:
+            if not isinstance(step, dict) or any(str(v) == "[max_depth]" for v in step.values()):
+                return False
+    return True
+
+
 async def _definition_for_state(session, state) -> WorkflowDefinition:
     """运行实例优先复用启动时落库的 definition_snapshot。
 
     工作流后续编辑会生成新版本；若重跑/继续按 state.workflow_version 重新解析，
     可能拿到不含该节点的旧版本，导致「未知节点: xxx」。实例自身快照才是该 run
-    的真实定义，缺失或不可解析时才回退按版本解析。
+    的真实定义，缺失、不可解析或含历史脱敏占位符时回退按版本解析。
     """
     snap = getattr(state, "definition_snapshot", None) or {}
-    if isinstance(snap, dict) and isinstance(snap.get("nodes"), list) and snap["nodes"]:
+    if (
+        isinstance(snap, dict) and isinstance(snap.get("nodes"), list) and snap["nodes"]
+        and _snapshot_steps_intact(snap)
+    ):
         try:
             return _normalize_script_meta(WorkflowDefinition.model_validate(snap))
         except (ValueError, TypeError):

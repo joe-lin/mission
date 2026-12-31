@@ -428,6 +428,9 @@ async def insert_workflow_run(
     from app.repositories import audit_repo
 
     sid = str(session_id or state.get("session_id") or "") if isinstance(state, dict) else str(session_id or "")
+    # 运行状态是执行事实源（definition_snapshot 会被重跑/继续直接复用）：
+    # 保留完整嵌套层级与长文本，只做凭证/base64 脱敏；深度上限靠循环检测兜底，
+    # 避免默认 max_depth=8 把 definition_snapshot.meta.steps 变成 "[max_depth]"。
     return await audit_repo.insert_audit(session, {
         "event_id": event_id,
         "action": "workflow_run_state",
@@ -442,7 +445,7 @@ async def insert_workflow_run(
         ),
         "actor_ref": actor_ref,
         "request_id": request_id,
-    })
+    }, max_depth=64, max_str=0)
 
 
 async def latest_catalog_snapshot(
@@ -586,7 +589,7 @@ async def save_artifact(
         "after_json": json.dumps(record, ensure_ascii=False),
         "actor_ref": actor_ref,
         "request_id": request_id,
-    })
+    }, max_depth=64, max_str=0)
     await session.commit()
     return record
 

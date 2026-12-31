@@ -69,6 +69,45 @@ async def test_insert_audit_redacts_chat_body_attachment_tool_args_and_outbox(db
     assert '"title": "ok"' in raw
 
 
+@pytest.mark.asyncio
+async def test_workflow_run_state_preserves_deep_definition_snapshot_and_long_output(db_session):
+    """运行状态是重跑/继续的事实源：definition_snapshot 深层 steps 与长正文不得被截断成 [max_depth]。"""
+    from app.repositories import chat_repo
+
+    long_text = "多头分析正文" * 900  # > 4000 字符
+    steps = [
+        {"id": f"step-{i}", "name": f"角色{i}", "role": f"role_{i}",
+         "prompt": f"分析第 {i} 步", "template": f"{{{{input}}}} 第 {i} 步"}
+        for i in range(8)
+    ]
+    state = {
+        "run_id": "r-deep", "workflow_id": "wf-deep", "status": "succeeded",
+        "inputs": {"api_key": "sk-secret12345678", "request": long_text},
+        "definition_snapshot": {
+            "version": 1, "name": "deep",
+            "nodes": [{"id": "debate", "kind": "agent_flow", "meta": {
+                "steps": steps, "prompt": long_text,
+            }}],
+            "edges": [],
+        },
+        "node_states": [{"node_id": "debate", "status": "succeeded", "output": long_text}],
+    }
+    await chat_repo.insert_workflow_run(db_session, "r-deep", "wf-deep", state)
+    await db_session.commit()
+
+    row = await chat_repo.latest_workflow_run(db_session, "r-deep")
+    raw = row.after_json or ""
+    assert "[max_depth]" not in raw
+    assert "[truncated]" not in raw
+    assert "sk-secret12345678" not in raw
+    assert "<redacted>" in raw
+    saved = chat_repo.payload(row)["state"]
+    assert [s["id"] for s in saved["definition_snapshot"]["nodes"][0]["meta"]["steps"]] == [
+        f"step-{i}" for i in range(8)
+    ]
+    assert saved["node_states"][0]["output"] == long_text
+
+
 def test_approval_canonical_hash_keeps_long_content_exact():
     long_a = "a" * 5000
     long_b = "b" * 5000

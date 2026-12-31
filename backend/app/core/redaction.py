@@ -67,7 +67,7 @@ def redact_payload(value: Any, *, max_depth: int = 8, max_str: int = 0, _seen: s
     return value
 
 
-def redact_json(raw: Any, *, max_str: int = 0) -> Any:
+def redact_json(raw: Any, *, max_depth: int = 8, max_str: int = 0) -> Any:
     """对已是 JSON 字符串或 dict 的 before_json/after_json 做统一脱敏，返回脱敏后的 JSON 字符串。"""
     import json
 
@@ -80,4 +80,7 @@ def redact_json(raw: Any, *, max_str: int = 0) -> Any:
             return redact_text(raw, max_str=max_str)
     else:
         data = raw
-    return json.dumps(redact_payload(data, max_str=max_str), ensure_ascii=False, default=str)
+    return json.dumps(
+        redact_payload(data, max_depth=max_depth, max_str=max_str),
+        ensure_ascii=False, default=str,
+    )

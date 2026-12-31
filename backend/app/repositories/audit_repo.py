@@ -19,7 +19,9 @@ def _payload(row: AuditLog) -> dict:
     return value if isinstance(value, dict) else {}
 
 
-async def insert_audit(session: AsyncSession, data: dict) -> AuditLog:
+async def insert_audit(
+    session: AsyncSession, data: dict, *, max_depth: int = 8, max_str: int = 4000,
+) -> AuditLog:
     from app.core.ownership import LEGACY_UNOWNED, owner_ref_for
     from app.core.principal import principal_scope
     from app.core.redaction import redact_json
@@ -40,8 +42,8 @@ async def insert_audit(session: AsyncSession, data: dict) -> AuditLog:
         "target_type": data["target_type"],
         "occurred_at": data["occurred_at"],
         "target_id": data.get("target_id"),
-        "before_json": redact_json(data.get("before_json"), max_str=4000),
-        "after_json": redact_json(data.get("after_json"), max_str=4000),
+        "before_json": redact_json(data.get("before_json"), max_depth=max_depth, max_str=max_str),
+        "after_json": redact_json(data.get("after_json"), max_depth=max_depth, max_str=max_str),
         "actor_ref": data.get("actor_ref"),
         "request_id": data.get("request_id"),
         "owner_ref": owner_ref or LEGACY_UNOWNED,
