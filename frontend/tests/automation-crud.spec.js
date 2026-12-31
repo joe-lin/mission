@@ -128,7 +128,9 @@ describe('我的自动化 tab 与 CRUD', () => {
     await catButtons(w)[3].trigger('click')
 
     expect(w.find('.auto-card').classes()).toContain('is-active')
-    expect(w.find('.card-badge.is-enabled').text()).toBe('启用')
+    expect(w.find('.card-head .card-name').text()).toBe('每日日报')
+    expect(w.find('.card-meta .card-badge.is-enabled').text()).toBe('启用')
+    expect(w.find('.auto-card .card-foot').exists()).toBe(true)
     const cancelBtn = w.findAll('.card-actions button').find(b => b.text() === '取消')
     expect(cancelBtn).toBeTruthy()
     await cancelBtn.trigger('click')
