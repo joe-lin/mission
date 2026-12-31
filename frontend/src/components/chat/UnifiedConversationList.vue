@@ -13,16 +13,33 @@
           <span class="conv-avatar" :class="item.kind">{{ avatarText(item) }}</span>
           <div class="conv-body">
             <div class="conv-line1">
-              <span class="conv-name">{{ item.name }}</span>
+              <span class="conv-name" :title="item.kind === 'assistant' ? '双击可重命名' : item.name" @dblclick.stop="openRename(item)">{{ item.name }}</span>
               <time class="conv-date">{{ formatDate(item.at) }}</time>
             </div>
             <div class="conv-preview">{{ item.active && store.chatLoading && item.kind === 'assistant' ? '正在回复...' : (item.preview || '你们已经是好友了') }}</div>
           </div>
-          <button type="button" class="conv-del" title="删除会话" @click.stop="confirmDelete(item)">×</button>
+          <div class="conv-actions">
+            <button v-if="item.kind === 'assistant'" type="button" class="conv-rename" title="重命名会话" @click.stop="openRename(item)">✎</button>
+            <button type="button" class="conv-del" title="删除会话" @click.stop="confirmDelete(item)">×</button>
+          </div>
         </div>
         <div v-if="!items.length" class="conv-empty">还没有会话，点 ＋ 新建</div>
       </div>
     </template>
+
+    <div v-if="renameFor" class="conv-mask" @click.self="closeRename">
+      <div class="conv-dialog">
+        <div class="conv-dialog-title">重命名会话</div>
+        <input
+          ref="renameInput" v-model="renameDraft" class="rename-input" maxlength="40"
+          placeholder="请输入会话名称" @keyup.enter="confirmRename"
+        />
+        <div class="conv-dialog-actions">
+          <button type="button" class="dialog-cancel" @click="closeRename">取消</button>
+          <button type="button" class="dialog-primary" :disabled="!renameDraft.trim()" @click="confirmRename">确定</button>
+        </div>
+      </div>
+    </div>
 
     <div v-if="pendingDelete" class="conv-mask" @click.self="pendingDelete = null">
       <div class="conv-dialog">
@@ -55,7 +72,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useMissionStore } from '@/stores/mission.js'
 
 const props = defineProps({
@@ -119,6 +136,23 @@ function onNew() {
   store.setChatScope('assistant')
   store.newChatSession()
   emit('new')
+}
+
+const renameFor = ref(null)
+const renameDraft = ref('')
+const renameInput = ref(null)
+function openRename(item) {
+  if (item.kind !== 'assistant') return
+  renameFor.value = item.id
+  renameDraft.value = item.name || ''
+  nextTick(() => renameInput.value?.select?.())
+}
+function closeRename() { renameFor.value = null }
+function confirmRename() {
+  const name = String(renameDraft.value || '').trim()
+  if (!name) { store.showToast?.('名称不能为空'); return }
+  if (renameFor.value) store.renameChatSession(renameFor.value, name)
+  closeRename()
 }
 
 const pendingDelete = ref(null)
@@ -195,11 +229,22 @@ async function saveMemory() {
 .conv-name { flex: 1; min-width: 0; font-size: 12px; font-weight: 700; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .conv-date { flex: 0 0 auto; font-size: 10px; color: var(--muted); }
 .conv-preview { margin-top: 3px; font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.conv-del {
+.conv-actions { flex: 0 0 auto; display: flex; align-items: center; gap: 2px; }
+.conv-rename, .conv-del {
   flex: 0 0 auto; width: 20px; height: 20px; border: none; border-radius: 5px;
-  background: transparent; color: var(--muted); cursor: pointer; font-size: 16px; line-height: 1; padding: 0;
+  background: transparent; color: var(--muted); cursor: pointer; line-height: 1; padding: 0;
 }
+.conv-del { font-size: 16px; }
 .conv-del:hover { background: #FBE9E9; color: #D45454; }
+.conv-rename { font-size: 13px; opacity: 0; transition: opacity .15s ease; }
+.conv-row:hover .conv-rename, .conv-row.active .conv-rename { opacity: 1; }
+.conv-rename:hover { background: #EAF5EF; color: var(--conv-strong); }
+.rename-input {
+  width: 100%; box-sizing: border-box; margin-top: 12px; padding: 8px 10px;
+  border: 1px solid var(--conv-line); border-radius: 8px; background: #FCFDFC; color: var(--ink);
+  font-family: var(--sans); font-size: 13px; line-height: 1.5;
+}
+.rename-input:focus { outline: none; border-color: var(--conv-strong); }
 .conv-empty { padding: 32px 14px; text-align: center; color: var(--muted); font-size: 11px; }
 .conv-mask {
   position: absolute; inset: 0; z-index: 20; display: flex; align-items: center; justify-content: center;

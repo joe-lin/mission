@@ -21,11 +21,12 @@ async def db_session(migrated_engine):
         yield s
 
 
-async def _insert_turn(session, group_id, role, text, *, agent_name="Mission", at="2026-12-10 10:00:00"):
+async def _insert_turn(session, group_id, role, text, *, agent_name="Mission", at="2026-12-10 10:00:00", session_id=""):
     after = {
         "at": at, "group_id": group_id,
         "agent_id": "" if role == "user" else "analyst",
         "agent_name": agent_name, "role": role, "text": text,
+        "session_id": session_id,
     }
     row = await audit_repo.insert_audit(session, {
         "event_id": None,
@@ -116,6 +117,22 @@ async def test_assistant_restate_never_rendered_as_user(app_client, db_session):
     assert [m["role"] for m in msgs] == ["user", "assistant", "assistant"]
     assert msgs[1]["text"].startswith("我需要调用")  # 文本保留
     assert msgs[1]["role"] == "assistant"  # 但绝不当成用户原文
+
+
+@pytest.mark.asyncio
+async def test_api_session_filter_applied_before_limit(app_client, db_session):
+    """会话隔离必须先下推到 SQL 再 limit，否则共享 ungrouped 桶里的其它会话/卡片会挤掉本会话消息。"""
+    await _insert_turn(db_session, "ungrouped", "user", "目标会话提问", session_id="chat-target")
+    for i in range(6):
+        await _insert_turn(db_session, "ungrouped", "user", f"其它会话{i}", session_id="chat-other")
+    await _insert_turn(db_session, "ungrouped", "user", "无会话提问", session_id="")
+
+    r = await app_client.get("/api/v1/agents/chat/history", params={
+        "group_id": "ungrouped", "chat_session_id": "chat-target", "limit": 2,
+    })
+    assert r.status_code == 200, r.text
+    out = r.json()["data"]
+    assert [m["text"] for m in out["messages"]] == ["目标会话提问"]
 
 
 @pytest.mark.asyncio

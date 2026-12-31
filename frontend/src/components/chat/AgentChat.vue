@@ -262,7 +262,6 @@
           role="textbox"
           aria-multiline="true"
           :data-placeholder="agentMode ? '与该智能体一对一对话…（可直接粘贴图片）' : '输入消息，或用技能按钮在光标处插入技能；Enter 发送'"
-          :class="{ disabled: store.chatLoading }"
           @input="draft = onInput()"
           @click="onEditorClickWrap"
           @keydown="onKeydown"
@@ -283,12 +282,15 @@
             </button>
           </div>
           <div class="gm-input-actions-right">
+            <span v-if="store.pendingChatSends.length" class="pending-send-count" title="待当前回复完成后依次发送">
+              待发送 {{ store.pendingChatSends.length }}
+            </span>
             <span class="word-limit">{{ draft.length }} / 2000</span>
             <button
               type="button"
               class="send-btn"
               title="发送"
-              :disabled="(!draft.trim() && !hasAttachmentChips) || store.chatLoading"
+              :disabled="!draft.trim() && !hasAttachmentChips"
               @click="submit()"
             >
               <svg viewBox="0 0 1024 1024" width="16" height="16" aria-hidden="true">
@@ -626,9 +628,8 @@ function onPaste(e) {
 
 let submitting = false
 async function submit() {
-  // 同步锁：chatLoading 在 sendChat 内部异步置位，快速双击会绕过它导致重复发送。
-  if (submitting || store.chatLoading) return
-  submitting = true
+  // 同步锁只防同一次点击重复触发；chatLoading 在途时改为排队，不再静默丢弃用户消息。
+  if (submitting) return
   // 以富文本 DOM 实时值为准：正文含 chip 的技能名，结构化 skills 单独提取。
   const raw = editorText()
   let text = raw
@@ -656,6 +657,13 @@ async function submit() {
   }
   clearEditor(); draft.value = ''; syncAttachState()
   closeToolMenus()
+  // LLM 限流等长回复期间，用户继续发送的消息进入 store 队列，回复结束后按序发出。
+  if (store.chatLoading) {
+    store.enqueueChatSend({ ...lastPayload, sessionId: store.currentChatSessionId || '' })
+    store.showToast?.('已加入发送队列，等待当前回复完成后依次发送', 'info')
+    return
+  }
+  submitting = true
   abortController = new AbortController()
   // store.sendChat 会同步把用户消息与回复写入 chatMessages，这里无需本地乐观副本。
   try {
@@ -663,6 +671,7 @@ async function submit() {
     nextTick(scrollToBottom)
   } finally {
     submitting = false
+    store.flushPendingChatSends()
   }
 }
 
@@ -681,8 +690,14 @@ function retry() {
     if (m.role === 'user' && m.text === payload.message) { msgs.splice(i, 1); break }
   }
   store.chatError = null
+  if (store.chatLoading) {
+    store.enqueueChatSend({ ...payload, sessionId: store.currentChatSessionId || '' })
+    store.showToast?.('已加入发送队列，等待当前回复完成后依次发送', 'info')
+    return
+  }
   abortController = new AbortController()
-  store.sendChat(payload.message, payload.image, abortController.signal, payload.skill, payload.file)
+  Promise.resolve(store.sendChat(payload.message, payload.image, abortController.signal, payload.skill, payload.file))
+    .finally(() => store.flushPendingChatSends())
 }
 
 // 消息列表变更后滚到底部：deep 覆盖历史异步替换、工作流卡片原位更新（长度不变），
@@ -696,6 +711,7 @@ watch(
 onMounted(() => {
   nextTick(scrollToBottom)
   refreshWorkflowCards()
+  store.flushPendingChatSends()
   cardTimer = setInterval(() => refreshWorkflowCards(true), 5000)
 })
 onUnmounted(() => {
@@ -949,6 +965,7 @@ onUnmounted(() => {
 .skill-btn, .connect-btn { background: var(--paper-2); color: var(--chat-brand-strong, #6F9C82); }
 .skill-btn:hover, .skill-btn.open, .connect-btn:hover, .connect-btn.open { background: var(--chat-brand, #8DB89E); color: #fff; }
 .word-limit { flex: 0 0 auto; font-size: var(--fs-11); color: var(--muted); align-self: center; }
+.pending-send-count { flex: 0 0 auto; font-size: var(--fs-11); color: var(--accent-strong); background: var(--accent-wash); border-radius: 999px; padding: 2px 8px; align-self: center; }
 .send-btn {
   flex: 0 0 auto; width: 36px; height: 36px; border: none; border-radius: var(--r-full);
   display: flex; align-items: center; justify-content: center; cursor: pointer;

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import json
-from sqlalchemy import or_, select
+from sqlalchemy import String, cast, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.audit_log import AuditLog
@@ -80,13 +80,15 @@ async def list_by_action(
 
 async def list_group_chat_history(
     session: AsyncSession, group_id: str, *, limit: int = 500,
-    actor_ref: str = "",
+    actor_ref: str = "", chat_session_id: str = "",
 ) -> list[AuditLog]:
     """按群读回主聊天历史（最近 limit 条，按时间正序）。
 
     写入侧约定见 agent_chat_service.chat：action=group_chat_turn、
     target_type=group_chat、target_id=group_id or 'ungrouped'。
     主聊天（ungrouped）传 actor_ref 时只返回该用户的消息；群聊保持共享。
+    chat_session_id 非空时在 SQL 侧先按 after_json.session_id 过滤再 limit，
+    避免共享 ungrouped 桶里其它会话/卡片先占满 limit 导致本会话消息被截断。
     """
     stmt = (
         select(AuditLog)
@@ -102,6 +104,14 @@ async def list_group_chat_history(
             AuditLog.actor_ref == "",
             AuditLog.actor_ref.is_(None),
         ))
+    if chat_session_id:
+        # after_json 是 TEXT，写入侧一律 json.dumps 默认分隔（'"session_id": "xxx"'）。
+        # 用带 JSON 引号与冒号的精确片段做参数化 contains，SQLite / PostgreSQL 同口径，
+        # 避免 SQLAlchemy cast(JSON) 在 SQLite 下生成不带 '$.' 前缀的 json_extract 路径。
+        fragment = '"session_id": ' + json.dumps(chat_session_id, ensure_ascii=False)
+        # cast 到 String 是必要的：after_json 的 JSONText 类型会对绑定参数做 JSON 合法性校验，
+        # 直接 contains(片段) 会把片段当成待写入 JSON 而抛错。
+        stmt = stmt.where(cast(AuditLog.after_json, String).contains(fragment, autoescape=True))
     stmt = stmt.order_by(AuditLog.id.desc()).limit(limit)
     rows = (await session.execute(stmt)).scalars().all()
     return list(reversed(rows))

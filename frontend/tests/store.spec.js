@@ -107,6 +107,46 @@ describe('事件工作台 store', () => {
     store.chatLoading = false
   })
 
+  it('loadChatHistory 不因重复文本误杀在途用户消息，且保留全部在途提问', async () => {
+    const history = vi.spyOn(MissionRepository, 'getAgentChatHistory')
+    // 后端历史里已有 14:50 的旧提问，15:48 的新提问尚未出现在历史响应中（并发时序）
+    history.mockResolvedValue({
+      messages: [
+        { role: 'user', text: 'NVDA股票分析', at: '2026-12-31 06:50:17.674' },
+        { role: 'assistant', text: '已帮你启动…', at: '2026-12-31 06:50:17.674' },
+      ],
+    })
+    const store = useMissionStore()
+    store.chatLoading = true
+    store.chatMessages = [
+      { role: 'user', text: 'NVDA股票分析', at: '2026-12-31 06:50:17.674' },
+      { role: 'assistant', text: '已帮你启动…', at: '2026-12-31 06:50:17.674' },
+      { role: 'user', text: 'NVDA股票分析', at: new Date('2026-12-31T07:48:29.633Z').toISOString(), _localId: 'local-1' },
+      { role: 'user', text: 'NVDA股票分析', at: new Date('2026-12-31T07:56:44.201Z').toISOString(), _localId: 'local-2' },
+    ]
+    await store.loadChatHistory('ungrouped', '')
+    expect(store.chatMessages.map(m => m.text)).toEqual([
+      'NVDA股票分析', '已帮你启动…', 'NVDA股票分析', 'NVDA股票分析',
+    ])
+    expect(store.chatMessages.slice(2).map(m => m._localId)).toEqual(['local-1', 'local-2'])
+
+    // 后端已落账 15:48 那条（同文本、相近时刻）后，本地副本应被去重，不重复渲染
+    history.mockResolvedValue({
+      messages: [
+        { role: 'user', text: 'NVDA股票分析', at: '2026-12-31 06:50:17.674' },
+        { role: 'assistant', text: '已帮你启动…', at: '2026-12-31 06:50:17.674' },
+        { role: 'user', text: 'NVDA股票分析', at: '2026-12-31 07:48:29.633' },
+      ],
+    })
+    await store.loadChatHistory('ungrouped', '')
+    expect(store.chatMessages.map(m => m.text)).toEqual([
+      'NVDA股票分析', '已帮你启动…', 'NVDA股票分析', 'NVDA股票分析',
+    ])
+    expect(store.chatMessages[2]._localId).toBeUndefined()
+    expect(store.chatMessages[3]._localId).toBe('local-2')
+    store.chatLoading = false
+  })
+
   it('fetchEvents 从仓库加载事件列表', async () => {
     vi.spyOn(MissionRepository, 'listEvents').mockResolvedValue({
       items: [{ key: 'e1', status: 'pending' }], total: 1, pages: 1,

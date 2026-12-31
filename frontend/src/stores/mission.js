@@ -3,11 +3,22 @@ import { defineStore } from 'pinia'
 import MissionRepository, { setUnauthorizedHandler } from '../services/repository'
 
 const uid = () => Math.random().toString(36).slice(2, 10)
+// 本地 ISO（new Date().toISOString()）与后端 UTC 空格串（YYYY-MM-DD HH:MM:SS.mmm）统一为毫秒时间戳。
+function parseChatStamp(ts) {
+  if (!ts) return NaN
+  const s = String(ts).trim()
+  const iso = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d{1,6})?$/.test(s)
+    ? `${s.replace(' ', 'T')}Z` : s
+  const t = Date.parse(iso)
+  return Number.isNaN(t) ? NaN : t
+}
 let toastTimer = null
 // 事件列表 in-flight 去重：bootstrap 与 EventInboxView.onMounted 首屏都会调用，
 // 相同参数的并发调用共享一个请求，避免首屏重复拉取同一份大列表。
 let eventsInflight = null
 let eventsInflightKey = ''
+// 聊天发送队列串行消费锁：sendChat 的 finally 与组件 onMounted 都会触发 flush，避免并发重复消费。
+let flushingChatQueue = false
 
 // BFF 会话续期：4h 短 TTL 内每 30 分钟主动 refresh；并发 401 合并为单次 refresh rotation。
 const AUTH_RENEW_INTERVAL_MS = 30 * 60 * 1000
@@ -81,6 +92,7 @@ export const useMissionStore = defineStore('mission', {
     chatScope: 'main',
     chatPhase: 'idle',
     chatLoading: false,
+    pendingChatSends: [], // 回复在途时排队的消息：切页/限流期间不静默丢失，按顺序补发
     chatError: null, historyError: null,
     chatSessions: [],
     currentChatSessionId: '',
@@ -482,9 +494,28 @@ export const useMissionStore = defineStore('mission', {
       this.topView = 'chat'
     },
     setChatScope(scope) { this.chatScope = scope },
-    async sendChat(text, image = '', signal = null, skill = '', file = null) {
+    enqueueChatSend(payload) {
+      this.pendingChatSends.push({ ...payload })
+      return this.pendingChatSends.length
+    },
+    async flushPendingChatSends() {
+      if (flushingChatQueue || this.chatLoading || !this.pendingChatSends.length) return
+      flushingChatQueue = true
+      try {
+        while (this.pendingChatSends.length && !this.chatLoading) {
+          const p = this.pendingChatSends.shift()
+          await this.sendChat(
+            p.message, p.image || '', null, p.skill || '', p.file || null, p.sessionId || ''
+          )
+        }
+      } finally {
+        flushingChatQueue = false
+      }
+    },
+    async sendChat(text, image = '', signal = null, skill = '', file = null, sessionId = '') {
       if (!text) return null
-      const session = this.aiSessions.find(s => s.id === this.currentChatSessionId)
+      const sid = sessionId || this.currentChatSessionId || ''
+      const session = this.aiSessions.find(s => s.id === sid)
       const agentId = session?.agent_id || ''
       const window = (this.chatMessages || []).slice(-12).map(m => ({
         role: m.role === 'assistant' ? 'assistant' : 'user', text: m.text || '',
@@ -493,6 +524,7 @@ export const useMissionStore = defineStore('mission', {
       // 也保证请求返回（或失败）后用户消息不会从界面消失。
       const userMsg = {
         role: 'user', text, at: new Date().toISOString(),
+        _localId: uid(), // 在途消息唯一标识：历史重载按身份+时刻判重，不再按纯文本误杀重复提问
         ...(image ? { image } : {}),
         ...(file ? { file } : {}),
       }
@@ -506,7 +538,7 @@ export const useMissionStore = defineStore('mission', {
       try {
         const out = await MissionRepository.agentChat({
           message: text, agent_id: agentId, window, mode: 'live',
-          session_id: this.currentChatSessionId || '',
+          session_id: sid,
           image: image || null, file: file || null, skill: skill || '',
           client_id: this.traceClientId(),
         })
@@ -526,9 +558,7 @@ export const useMissionStore = defineStore('mission', {
           // 只从后端历史补充工作流卡片；绝不用历史整份覆盖本地消息。
           // 本地刚入列的用户原文 / 回复是权威值，历史仅用于补异步落账的卡片，
           // 否则LLM 复述文本可能借历史重载被显示到用户气泡，表现为「发出内容被改写」。
-          await this.pullWorkflowCardsFromHistory(
-            this.currentGroupId || 'ungrouped', this.currentChatSessionId || ''
-          )
+          await this.pullWorkflowCardsFromHistory(this.currentGroupId || 'ungrouped', sid)
         }
         return { ...(out || {}), reply, agent_id: out?.agent_id || agentId }
       } catch (e) {
@@ -538,7 +568,11 @@ export const useMissionStore = defineStore('mission', {
         }
         this.showToast(this.chatError, 'error')
         return null
-      } finally { this.chatLoading = false }
+      } finally {
+        this.chatLoading = false
+        // 当前回复结束（含失败）后继续消费排队消息，不静默丢弃限流期间用户发送的内容。
+        this.flushPendingChatSends()
+      }
     },
     async retryFailedMessage() { this.showToast('已重试') },
     async retryAllFailedMessages() { this.showToast('已重试全部') },
@@ -596,18 +630,30 @@ export const useMissionStore = defineStore('mission', {
         const g = this.groupSessions.find(x => x.id === gid)
         if (g) g.messages = normalized
         else {
-          // 有在途请求时保留本地尚未落账的用户提问：后端已改成请求到达即落 user 行，
-          // 正常情况历史里会有同文本消息；若因网络/重挂载时序尚未出现，则补回本地那一条，
-          // 避免整份覆盖造成「切页回来问题消失」。
-          let merged = normalized
-          if (this.chatLoading) {
-            const have = new Set(normalized.map(m => `${m.role}:${m.text}`))
-            const pending = (this.chatMessages || []).filter(
-              m => m.role === 'user' && !have.has(`user:${m.text}`)
-            )
-            if (pending.length) merged = [...normalized, ...pending.slice(-1)]
+          // 保留本地尚未落账的用户提问：后端已改成请求到达即落 user 行，
+          // 但历史请求与发送可能并发（切页/重挂载），导致响应里暂时缺这条。
+          // 判重不能只用 role:text —— 用户连续发相同文本（如再次「NVDA股票分析」）时
+          // 旧逻辑会把新提问误判成旧记录而丢弃；改为按本地 _localId + 时间窗匹配，
+          // 并保留全部在途消息而非仅最后一条。
+          const serverUsers = normalized.filter(m => m.role === 'user')
+          const inWindow = (localAt, serverAt, ms = 5000) => {
+            const a = Number.isNaN(localAt) || Number.isNaN(serverAt)
+            return a ? false : Math.abs(localAt - serverAt) <= ms
           }
-          this.chatMessages = merged
+          const pending = (this.chatMessages || []).filter(m => {
+            if (m.role !== 'user') return false
+            if (!m._localId && !this.chatLoading) return false
+            const localAt = parseChatStamp(m.at)
+            if (m._localId) {
+              // 带 _localId 的在途消息：只有后端出现「同文本 + 相近时刻」的 user 行才算已落账。
+              return !serverUsers.some(s =>
+                s.text === m.text && inWindow(localAt, parseChatStamp(s.at))
+              )
+            }
+            // 兼容历史/测试里没有 _localId 的本地副本：沿用文本判重，仅在 chatLoading 时补回。
+            return !serverUsers.some(s => s.text === m.text)
+          })
+          this.chatMessages = pending.length ? [...normalized, ...pending] : normalized
         }
         return normalized
       } catch (e) {

@@ -923,6 +923,7 @@ async def get_history(
     size = max(1, min(int(limit or 500), 1000))
     rows = await audit_repo.list_group_chat_history(
         session, gid, limit=size, actor_ref=actor_ref,
+        chat_session_id=str(chat_session_id or ""),
     )
     messages: list[AgentChatMessageOut] = []
     # 同一 run 的卡片会随状态推进多次 append（待审批→进行中→完成）；

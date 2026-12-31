@@ -4,6 +4,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { useMissionStore } from '../src/stores/mission'
 import MissionRepository from '../src/services/repository'
 import AppSidebar from '../src/components/layout/AppSidebar.vue'
+import UnifiedConversationList from '../src/components/chat/UnifiedConversationList.vue'
 
 function mockLocation() {
   const assign = vi.fn()
@@ -144,6 +145,48 @@ describe('AppSidebar 用户菜单（收拢到单个头像按钮）', () => {
     expect(w.find('.side-user-trigger').exists()).toBe(true)
     await w.find('.side-user-trigger').trigger('click')
     expect(w.find('.user-popover').exists()).toBe(true)
+    w.unmount()
+  })
+})
+
+describe('UnifiedConversationList 会话重命名', () => {
+  beforeEach(() => setActivePinia(createPinia()))
+
+  it('新建会话可重命名并同步到列表，空名称不可提交', async () => {
+    const store = useMissionStore()
+    store.loadChatSessions = vi.fn(async () => {})
+    store.loadGroupSessions = vi.fn(async () => {})
+    await store.newChatSession()
+    const w = mount(UnifiedConversationList)
+    expect(w.find('.conv-name').text()).toBe('新会话')
+
+    await w.find('.conv-rename').trigger('click')
+    expect(w.find('.rename-input').exists()).toBe(true)
+    await w.find('.rename-input').setValue('   ')
+    expect(w.find('.dialog-primary').attributes('disabled')).toBeDefined()
+
+    await w.find('.rename-input').setValue('NVDA 股票分析')
+    await w.find('.dialog-primary').trigger('click')
+    expect(store.aiSessions[0].name).toBe('NVDA 股票分析')
+    expect(store.aiSessions[0].title).toBe('NVDA 股票分析')
+    expect(w.find('.conv-name').text()).toBe('NVDA 股票分析')
+    expect(w.find('.rename-input').exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('双击会话名称可打开重命名弹窗，取消不修改名称', async () => {
+    const store = useMissionStore()
+    store.loadChatSessions = vi.fn(async () => {})
+    store.loadGroupSessions = vi.fn(async () => {})
+    await store.newChatSession()
+    const w = mount(UnifiedConversationList)
+
+    await w.find('.conv-name').trigger('dblclick')
+    expect(w.find('.rename-input').exists()).toBe(true)
+    await w.find('.rename-input').setValue('临时名称')
+    await w.find('.dialog-cancel').trigger('click')
+    expect(store.aiSessions[0].name).toBe('新会话')
+    expect(w.find('.rename-input').exists()).toBe(false)
     w.unmount()
   })
 })
