@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import hashlib
+from typing import Optional
 
 from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, Field
@@ -28,6 +29,131 @@ router = APIRouter(prefix="/agents", tags=["agents"])
 
 def _ctx(request: Request) -> tuple[str, str]:
     return server_actor_ref(request), request.headers.get("x-request-id", "")
+
+
+def _require_owner(request: Request, owner_ref: str, *, actor_ref: str) -> None:
+    """资源归属校验：不一致返回 404（不泄露他人会话存在性）。"""
+    import settings
+
+    principal = getattr(request.state, "principal", None)
+    if principal is not None and "config:global" in principal.scopes:
+        return
+    if principal is None and not settings.AUTH_ENABLED:
+        return
+    expected = principal.owner_ref if principal else actor_ref
+    owner = str(owner_ref or "")
+    if expected and owner and owner != expected:
+        raise NotFoundError()
+
+
+# ── 聊天窗口会话目录（零新增表，按登录用户隔离） ──────────────────────────────
+
+class ChatSessionIn(BaseModel):
+    session_id: str = Field(min_length=1, max_length=128)
+    name: str = Field(default="新会话", max_length=80)
+    agent_id: str = Field(default="", max_length=128)
+    agent_name: str = Field(default="", max_length=128)
+    pinned: bool = False
+    preview: str = Field(default="", max_length=200)
+    created_at: int = Field(default=0, ge=0)
+    updated_at: int = Field(default=0, ge=0)
+
+    model_config = {"extra": "forbid"}
+
+
+class ChatSessionPatchIn(BaseModel):
+    name: Optional[str] = Field(default=None, max_length=80)
+    agent_id: Optional[str] = Field(default=None, max_length=128)
+    agent_name: Optional[str] = Field(default=None, max_length=128)
+    pinned: Optional[bool] = None
+    preview: Optional[str] = Field(default=None, max_length=200)
+    updated_at: Optional[int] = Field(default=None, ge=0)
+
+    model_config = {"extra": "forbid"}
+
+
+@router.get("/chat/sessions")
+async def list_chat_sessions(
+    request: Request, session: AsyncSession = Depends(get_session)
+):
+    """读取当前用户的聊天窗口会话目录（元数据；消息事实源仍为 audit_log.group_chat_turn）。"""
+    from app.repositories import chat_repo
+
+    actor_ref, _ = _ctx(request)
+    sessions = await chat_repo.list_chat_sessions(session, actor_ref=actor_ref)
+    return success({"sessions": sessions})
+
+
+@router.post("/chat/sessions")
+async def create_chat_session(
+    body: ChatSessionIn,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+):
+    """追加会话目录快照（append-only；同 session_id 重复提交视为 upsert）。"""
+    from app.repositories import chat_repo
+
+    actor_ref, request_id = _ctx(request)
+    out = await chat_repo.save_chat_session(
+        session, session_id=body.session_id, name=body.name,
+        agent_id=body.agent_id, agent_name=body.agent_name,
+        pinned=body.pinned, preview=body.preview,
+        created_at=body.created_at, updated_at=body.updated_at,
+        actor_ref=actor_ref, request_id=request_id,
+    )
+    return success({"session": out})
+
+
+@router.put("/chat/sessions/{chat_session_id}")
+async def update_chat_session(
+    chat_session_id: str,
+    body: ChatSessionPatchIn,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+):
+    """更新会话目录（追加新行；重命名/置顶/预览变更均留痕）。"""
+    from app.repositories import chat_repo
+
+    actor_ref, request_id = _ctx(request)
+    existing = await chat_repo.get_chat_session(
+        session, chat_session_id, actor_ref=actor_ref
+    )
+    if existing is None:
+        raise NotFoundError()
+    _require_owner(request, existing["owner_ref"], actor_ref=actor_ref)
+    fields = body.model_dump(exclude_unset=True)
+    merged = {**existing, **fields}
+    out = await chat_repo.save_chat_session(
+        session, session_id=chat_session_id,
+        name=merged["name"], agent_id=merged["agent_id"],
+        agent_name=merged["agent_name"], pinned=merged["pinned"],
+        preview=merged["preview"], created_at=merged["created_at"],
+        updated_at=merged["updated_at"] or None,
+        actor_ref=actor_ref, request_id=request_id,
+    )
+    return success({"session": out})
+
+
+@router.delete("/chat/sessions/{chat_session_id}")
+async def remove_chat_session(
+    chat_session_id: str,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+):
+    """删除会话目录（追加墓碑，同时解绑钉钉会话由前端联动）。"""
+    from app.repositories import chat_repo
+
+    actor_ref, request_id = _ctx(request)
+    existing = await chat_repo.get_chat_session(
+        session, chat_session_id, actor_ref=actor_ref
+    )
+    if existing is None:
+        raise NotFoundError()
+    _require_owner(request, existing["owner_ref"], actor_ref=actor_ref)
+    await chat_repo.delete_chat_session(
+        session, chat_session_id, actor_ref=actor_ref, request_id=request_id
+    )
+    return success({"deleted": True, "session_id": chat_session_id})
 
 
 # ── 智能体目录 ──────────────────────────────────────────────────────────────

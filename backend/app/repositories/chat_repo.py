@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import time
 from datetime import datetime, timezone
 
 from sqlalchemy import and_, or_, select
@@ -933,3 +934,382 @@ async def save_dingtalk_allowlist(
     )
     await session.commit()
     return data
+
+
+# ---------------------------------------------------------------------------
+# 聊天窗口 session ↔ 钉钉会话绑定（零新增表，app_config 双向 append-only 投影）
+# ---------------------------------------------------------------------------
+
+_BINDING_MODES = ("relay", "assist")
+
+
+def _binding_forward_target(session_id: str) -> str:
+    return f"dingtalk_chat_binding:{session_id}"
+
+
+def _binding_reverse_target(conversation_id: str) -> str:
+    return f"dingtalk_conversation_binding:{conversation_id}"
+
+
+def _normalize_conversation_id(value: str) -> str:
+    cid = str(value or "").strip()
+    if cid.startswith("dingtalk:"):
+        cid = cid[len("dingtalk:"):].strip()
+    return cid
+
+
+def _binding_view(data: dict, owner_ref: str = "") -> dict:
+    cid = str(data.get("conversation_id") or "")
+    mode = str(data.get("mode") or "relay")
+    return {
+        "session_id": str(data.get("session_id") or ""),
+        "conversation_id": cid,
+        "channel": str(data.get("channel") or (f"dingtalk:{cid}" if cid else "")),
+        "bot_id": str(data.get("bot_id") or ""),
+        "mode": mode if mode in _BINDING_MODES else "relay",
+        "status": str(data.get("status") or "active"),
+        "owner_ref": str(owner_ref or data.get("owner_ref") or ""),
+        "bound_at": str(data.get("bound_at") or data.get("at") or ""),
+    }
+
+
+async def get_dingtalk_chat_binding(
+    session: AsyncSession, session_id: str, *, actor_ref: str | None = None,
+) -> dict | None:
+    """按前端 chat session_id 读取 active 绑定；未绑定/已解绑返回 None。"""
+    sid = str(session_id or "").strip()
+    if not sid:
+        return None
+    row = await latest_app_config(
+        session, _binding_forward_target(sid), actor_ref=actor_ref
+    )
+    if row is None:
+        return None
+    data = payload(row)
+    if data.get("status") != "active":
+        return None
+    return _binding_view(data, str(row.owner_ref or ""))
+
+
+async def get_dingtalk_chat_binding_by_conversation(
+    session: AsyncSession, conversation_id: str,
+) -> dict | None:
+    """按钉钉 conversationId 反查 active 绑定（Stream 侧无登录态，不按 actor_ref 过滤）。"""
+    cid = _normalize_conversation_id(conversation_id)
+    if not cid:
+        return None
+    row = await latest_app_config(session, _binding_reverse_target(cid), actor_ref=None)
+    if row is None:
+        return None
+    data = payload(row)
+    if data.get("status") != "active":
+        return None
+    return _binding_view(data, str(row.owner_ref or ""))
+
+
+async def bind_dingtalk_chat_session(
+    session: AsyncSession,
+    *,
+    session_id: str,
+    conversation_id: str,
+    bot_id: str = "",
+    mode: str = "relay",
+    actor_ref: str = "",
+    request_id: str = "",
+) -> dict:
+    """追加正反向绑定投影（同一事务、后行覆盖前行，不修改历史）。
+
+    一个 session 至多一个 active 绑定；一个 conversationId 至多被一个 session 占用，
+    避免多窗口串台或重复自动回复。重复提交同绑定幂等返回现有值。
+    """
+    sid = str(session_id or "").strip()
+    cid = _normalize_conversation_id(conversation_id)
+    if not sid or not cid or len(sid) > 128 or len(cid) > 128:
+        raise ValueError("invalid_binding_target")
+    mode = mode if mode in _BINDING_MODES else "relay"
+    btid = str(bot_id or "").strip()[:128]
+
+    existing = await get_dingtalk_chat_binding(session, sid, actor_ref=actor_ref)
+    if (
+        existing
+        and existing["conversation_id"] == cid
+        and existing["mode"] == mode
+        and existing["bot_id"] == btid
+    ):
+        return existing
+    if not actor_ref and existing:
+        # 匿名态只允许多次幂等提交，禁止无主会话静默改绑他人会话。
+        raise ValueError("conversation_already_bound")
+    reverse = await get_dingtalk_chat_binding_by_conversation(session, cid)
+    if reverse is not None and reverse["session_id"] != sid:
+        raise ValueError("conversation_already_bound")
+
+    now = _now()
+    forward = {
+        "action": "dingtalk_chat_binding",
+        "session_id": sid,
+        "conversation_id": cid,
+        "channel": f"dingtalk:{cid}",
+        "bot_id": btid,
+        "mode": mode,
+        "status": "active",
+        "bound_by": "user",
+        "bound_at": now,
+        "at": now,
+    }
+    fwd_row = await insert_app_config(
+        session, _binding_forward_target(sid), forward,
+        actor_ref=actor_ref, request_id=request_id,
+    )
+    owner = str(fwd_row.owner_ref or actor_ref or "")
+    backward = {
+        "action": "dingtalk_conversation_binding",
+        "session_id": sid,
+        "conversation_id": cid,
+        "channel": f"dingtalk:{cid}",
+        "bot_id": btid,
+        "mode": mode,
+        "status": "active",
+        "owner_ref": owner,
+        "bound_at": now,
+        "at": now,
+    }
+    await insert_app_config(
+        session, _binding_reverse_target(cid), backward,
+        actor_ref=actor_ref, request_id=request_id,
+    )
+    await session.commit()
+    return _binding_view(forward, owner)
+
+
+async def unbind_dingtalk_chat_session(
+    session: AsyncSession, session_id: str, *,
+    actor_ref: str = "", request_id: str = "",
+) -> bool:
+    """追加解绑墓碑（正反向同事务）；无 active 绑定返回 False。"""
+    binding = await get_dingtalk_chat_binding(session, session_id, actor_ref=actor_ref)
+    if binding is None:
+        return False
+    now = _now()
+    owner = binding["owner_ref"] or actor_ref
+    await insert_app_config(
+        session, _binding_forward_target(binding["session_id"]),
+        {
+            "action": "dingtalk_chat_binding",
+            "session_id": binding["session_id"],
+            "conversation_id": binding["conversation_id"],
+            "status": "unbound",
+            "owner_ref": owner,
+            "at": now,
+        },
+        actor_ref=owner or actor_ref, request_id=request_id,
+    )
+    await insert_app_config(
+        session, _binding_reverse_target(binding["conversation_id"]),
+        {
+            "action": "dingtalk_conversation_binding",
+            "session_id": binding["session_id"],
+            "conversation_id": binding["conversation_id"],
+            "status": "unbound",
+            "owner_ref": owner,
+            "at": now,
+        },
+        actor_ref=owner or actor_ref, request_id=request_id,
+    )
+    await session.commit()
+    return True
+
+
+async def list_dingtalk_chat_bindings(
+    session: AsyncSession, actor_ref: str | None = None, *,
+    session_id: str = "", limit: int = 200,
+) -> list[dict]:
+    """列出本人 active 绑定（倒序扫描每个 target_id 取最新一行，墓碑即跳过）。"""
+    actor = _scope(actor_ref)
+    stmt = (
+        select(AuditLog)
+        .where(
+            AuditLog.event_id.is_(None),
+            AuditLog.target_type == "app_config",
+            AuditLog.action == "dingtalk_chat_binding",
+            AuditLog.target_id.like("dingtalk_chat_binding:%"),
+        )
+        .order_by(AuditLog.id.desc())
+        .limit(max(1, min(int(limit or 200), 1000)))
+    )
+    rows = (await session.execute(_scoped_stmt(stmt, actor))).scalars().all()
+    seen: set[str] = set()
+    out: list[dict] = []
+    for row in rows:
+        key = str(row.target_id or "")
+        if key in seen:
+            continue
+        seen.add(key)
+        data = payload(row)
+        if data.get("status") != "active":
+            continue
+        view = _binding_view(data, str(row.owner_ref or ""))
+        if session_id and view["session_id"] != session_id:
+            continue
+        out.append(view)
+    return out
+
+
+async def list_recent_dingtalk_channels(
+    session: AsyncSession, *, limit: int = 20,
+) -> list[dict]:
+    """基于已见过的 sessionWebhook 返回候选钉钉会话（脱敏，不返回 webhook URL）。"""
+    webhooks = await get_dingtalk_session_webhooks(session)
+    cap = max(1, min(int(limit or 20), 50))
+    bindings = await list_dingtalk_chat_bindings(session, actor_ref=None, limit=500)
+    by_cid = {b["conversation_id"]: b for b in bindings}
+    # 最近一次保存的会话排在前面；webhook 字典按首次写入保序，故反转取新。
+    out: list[dict] = []
+    for cid in list(reversed(list(webhooks.keys())))[:cap]:
+        binding = by_cid.get(cid)
+        out.append({
+            "conversation_id": cid,
+            "channel": f"dingtalk:{cid}",
+            "last_seen_at": "",
+            "bound": binding is not None,
+            "bound_session_id": binding["session_id"] if binding else "",
+        })
+    return out
+
+
+# ---------------------------------------------------------------------------
+# 聊天窗口会话目录（零新增表，app_config 按用户隔离 append-only 投影）
+# 只存会话元数据；消息事实源仍为 audit_log.group_chat_turn，绑定事实源仍为绑定投影。
+# ---------------------------------------------------------------------------
+
+def _chat_session_target(session_id: str) -> str:
+    return f"chat_session:{session_id}"
+
+
+def _session_view(data: dict, owner_ref: str = "") -> dict:
+    return {
+        "session_id": str(data.get("session_id") or ""),
+        "name": str(data.get("name") or "新会话"),
+        "agent_id": str(data.get("agent_id") or ""),
+        "agent_name": str(data.get("agent_name") or ""),
+        "pinned": bool(data.get("pinned", False)),
+        "preview": str(data.get("preview") or ""),
+        "created_at": int(data.get("created_at") or 0),
+        "updated_at": int(data.get("updated_at") or 0),
+        "status": str(data.get("status") or "active"),
+        "owner_ref": str(owner_ref or data.get("owner_ref") or ""),
+    }
+
+
+async def get_chat_session(
+    session: AsyncSession, session_id: str, *, actor_ref: str | None = None,
+) -> dict | None:
+    """读取单个 active 会话元数据；不存在/已删除返回 None。"""
+    sid = str(session_id or "").strip()
+    if not sid:
+        return None
+    row = await latest_app_config(session, _chat_session_target(sid), actor_ref=actor_ref)
+    if row is None or str(row.action or "") != "chat_session_catalog":
+        return None
+    data = payload(row)
+    if data.get("status") != "active":
+        return None
+    return _session_view(data, str(row.owner_ref or ""))
+
+
+async def save_chat_session(
+    session: AsyncSession,
+    *,
+    session_id: str,
+    name: str = "新会话",
+    agent_id: str = "",
+    agent_name: str = "",
+    pinned: bool = False,
+    preview: str = "",
+    created_at: int = 0,
+    updated_at: int = 0,
+    actor_ref: str = "",
+    request_id: str = "",
+) -> dict:
+    """追加一条会话目录快照（只 INSERT，不改历史；后行覆盖前行）。"""
+    sid = str(session_id or "").strip()
+    if not sid or len(sid) > 128:
+        raise ValueError("invalid_chat_session_id")
+    now_ms = int(time.time() * 1000)
+    record = {
+        "action": "chat_session_catalog",
+        "session_id": sid,
+        "name": (str(name or "新会话").strip()[:80] or "新会话"),
+        "agent_id": str(agent_id or "")[:128],
+        "agent_name": str(agent_name or "")[:128],
+        "pinned": bool(pinned),
+        "preview": str(preview or "")[:200],
+        "created_at": int(created_at or now_ms),
+        "updated_at": int(updated_at or now_ms),
+        "status": "active",
+        "at": _now(),
+    }
+    row = await insert_app_config(
+        session, _chat_session_target(sid), record,
+        actor_ref=actor_ref, request_id=request_id,
+    )
+    await session.commit()
+    return _session_view(record, str(row.owner_ref or actor_ref or ""))
+
+
+async def delete_chat_session(
+    session: AsyncSession, session_id: str, *,
+    actor_ref: str = "", request_id: str = "",
+) -> bool:
+    """追加删除墓碑（不物理删历史）；无 active 会话返回 False。"""
+    existing = await get_chat_session(session, session_id, actor_ref=actor_ref)
+    if existing is None:
+        return False
+    await insert_app_config(
+        session, _chat_session_target(existing["session_id"]),
+        {
+            "action": "chat_session_catalog",
+            "session_id": existing["session_id"],
+            "name": existing["name"],
+            "status": "deleted",
+            "created_at": existing["created_at"],
+            "updated_at": int(time.time() * 1000),
+            "at": _now(),
+        },
+        actor_ref=actor_ref or existing["owner_ref"],
+        request_id=request_id,
+    )
+    await session.commit()
+    return True
+
+
+async def list_chat_sessions(
+    session: AsyncSession, actor_ref: str | None = None, *, limit: int = 200,
+) -> list[dict]:
+    """列出本人的 active 会话目录（每个 session_id 取最新一行，墓碑跳过）。"""
+    actor = _scope(actor_ref)
+    stmt = (
+        select(AuditLog)
+        .where(
+            AuditLog.event_id.is_(None),
+            AuditLog.target_type == "app_config",
+            AuditLog.action == "chat_session_catalog",
+            AuditLog.target_id.like("chat_session:%"),
+        )
+        .order_by(AuditLog.id.desc())
+        .limit(max(1, min(int(limit or 200), 1000)))
+    )
+    rows = (await session.execute(_scoped_stmt(stmt, actor))).scalars().all()
+    seen: set[str] = set()
+    out: list[dict] = []
+    for row in rows:
+        key = str(row.target_id or "")
+        if key in seen:
+            continue
+        seen.add(key)
+        data = payload(row)
+        if data.get("status") != "active":
+            continue
+        out.append(_session_view(data, str(row.owner_ref or "")))
+    out.sort(key=lambda s: (s["pinned"], s["updated_at"]), reverse=True)
+    return out

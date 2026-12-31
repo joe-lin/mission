@@ -353,7 +353,62 @@ class DingtalkStreamClient:
             return await self._decide_gate(token.group(1), event.text, request_id)
         if str(getattr(settings, "dingtalk_stream_mode", "chat")) == "inbox":
             return await self._route_inbox(event, request_id)
+        binding = await self._binding_for(event)
+        if binding is not None:
+            return await self._route_bound(event, binding, request_id)
         return await self._route_chat(event, request_id)
+
+    async def _binding_for(self, event: InboundEvent) -> dict | None:
+        """按钉钉 conversationId 反查前端 chat session 绑定；无主绑定不代持身份。"""
+        from app.repositories import chat_repo
+
+        async with AsyncSessionFactory() as s:
+            binding = await chat_repo.get_dingtalk_chat_binding_by_conversation(
+                s, event.chat_id
+            )
+        if binding is None or not binding.get("owner_ref") or not binding.get("session_id"):
+            return None
+        return binding
+
+    async def _route_bound(
+        self, event: InboundEvent, binding: dict, request_id: str,
+    ) -> str:
+        """已绑定会话的入站：relay 仅落聊天窗口；assist 额外触发 Agent 并由 _reply 回帖钉钉。"""
+        from app.schemas.agent_catalog import AgentChatIn
+        from app.services import agent_chat_service, chat_core
+
+        sid = str(binding["session_id"])
+        owner = str(binding["owner_ref"])
+        mode = str(binding.get("mode") or "relay")
+        async with AsyncSessionFactory() as session:
+            if mode != "assist":
+                # 监控信息只汇聚到绑定的聊天窗口，不自动调用 LLM、不回帖钉钉（避免刷屏）。
+                await chat_core.record_user_turn(
+                    session, group_id="ungrouped", event_id=None,
+                    actor_ref=owner, request_id=request_id,
+                    user_text=event.text, session_id=sid,
+                    user_extra={
+                        "source": "dingtalk",
+                        "source_conversation_id": str(event.chat_id or ""),
+                        "source_user_name": str(event.user_name or ""),
+                    },
+                )
+                return ""
+            body = AgentChatIn(
+                message=event.text,
+                group_id="ungrouped",
+                session_id=sid,
+                mode="live" if settings.agent_live_enabled else "dry_run",
+                actor_ref=owner,
+                request_id=request_id,
+                source="dingtalk",
+                source_conversation_id=str(event.chat_id or ""),
+                source_user_name=str(event.user_name or ""),
+            )
+            out = await agent_chat_service.chat(
+                session, body, actor_ref=owner, request_id=request_id
+            )
+        return out.reply or ""
 
     async def _answer_ask(self, ask_id: str, text: str, request_id: str) -> str:
         """用户回答需澄清问题 → 标记 answered → 重新 enqueue event_dispatch 续跑。"""

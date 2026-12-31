@@ -106,7 +106,11 @@ export const MissionRepository = {
   markTraceCase: (traceId, body) => put(`/trace/chains/${encodeURIComponent(traceId)}/case`, body),
 
   // 单聊 / 群聊统一走 /agents/chat（无状态单轮 + window）
-  listChatSessions: async () => [],
+  // 会话目录元数据落后端 app_config；消息事实源仍为 audit_log.group_chat_turn
+  listChatSessions: () => list('/agents/chat/sessions').then(r => r?.sessions || []),
+  createChatSession: (session) => post('/agents/chat/sessions', session),
+  updateChatSession: (id, patch) => put(`/agents/chat/sessions/${encodeURIComponent(id)}`, patch),
+  deleteChatSession: (id) => del(`/agents/chat/sessions/${encodeURIComponent(id)}`),
   getChat: (groupId, limit, sessionId) => MissionRepository.getAgentChatHistory(groupId, limit, sessionId),
   getAgentChatHistory: (groupId = 'ungrouped', limit = 500, sessionId = '') =>
     list(`/agents/chat/history?group_id=${encodeURIComponent(groupId)}&limit=${limit}`
@@ -114,6 +118,14 @@ export const MissionRepository = {
   // 聊天可能走 codebuddy CLI（后端 adapter 超时上限 600s），须用长超时，不能被写请求默认 15s 掐断
   agentChat: (body) => post('/agents/chat', body, 600000),
   postChat: (eventId, body) => post('/agents/chat', body),
+
+  // 聊天窗口 session ↔ 钉钉会话绑定（状态与候选列表脱敏，不含 webhook）
+  listDingtalkRecentChannels: (limit = 20) => list(`/runtime/dingtalk/recent-channels?limit=${limit}`),
+  listDingtalkChatBindings: (sessionId = '') =>
+    list(`/runtime/dingtalk/chat-bindings${sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : ''}`),
+  getDingtalkChatBinding: (sessionId) => list(`/runtime/dingtalk/chat-bindings/${encodeURIComponent(sessionId)}`),
+  bindDingtalkChatSession: (body) => post('/runtime/dingtalk/chat-bindings', body),
+  unbindDingtalkChatSession: (sessionId) => del(`/runtime/dingtalk/chat-bindings/${encodeURIComponent(sessionId)}`),
 
   // 群聊会话列表（本地状态）
   listGroupSessions: async () => [],

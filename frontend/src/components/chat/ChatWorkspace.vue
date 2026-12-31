@@ -11,14 +11,69 @@
 
     <!-- 聊天主区 -->
     <main class="chat-main" :class="{ 'with-expand': embedded ? listCollapsed : standaloneCollapsed }">
-      <div class="chat-crumb">{{ embedded ? currentSessionName : '首页 / AI 助手' }}</div>
+      <div class="chat-crumb">
+        <span>{{ embedded ? currentSessionName : '首页 / AI 助手' }}</span>
+        <span v-if="binding" class="dt-badge" :title="`钉钉会话 ${binding.conversation_id}`">
+          钉钉已绑定 · {{ binding.mode === 'assist' ? '监听+回复' : '仅监听' }}
+        </span>
+        <button v-if="store.currentChatSessionId" type="button" class="dt-bind-btn" @click="openBind">
+          {{ binding ? '管理钉钉绑定' : '绑定钉钉会话' }}
+        </button>
+      </div>
       <AgentChat workspace />
+
+      <!-- 聊天窗口 session ↔ 钉钉会话绑定弹窗 -->
+      <div v-if="bindOpen" class="confirm-mask" @click.self="closeBind">
+        <div class="confirm-box dt-bind-box">
+          <div class="confirm-title">{{ binding ? '钉钉会话绑定' : '绑定钉钉会话' }}</div>
+          <div class="confirm-text">
+            绑定后，该钉钉会话的消息会同步到本聊天窗口；聊天回复也会回投到同一钉钉会话。
+          </div>
+          <template v-if="!binding">
+            <div class="dt-field">
+              <label for="dt-recent">最近钉钉会话</label>
+              <select id="dt-recent" v-model="selectedChannel" class="dt-input" @change="onSelectChannel">
+                <option value="">手动输入会话 ID</option>
+                <option v-for="c in store.dingtalkRecentChannels" :key="c.conversation_id" :value="c.conversation_id">
+                  {{ c.conversation_id }}{{ c.bound ? '（已绑定）' : '' }}
+                </option>
+              </select>
+            </div>
+            <div class="dt-field">
+              <label for="dt-cid">conversationId</label>
+              <input id="dt-cid" v-model.trim="conversationId" class="dt-input" placeholder="例如 cidXXXXXX" maxlength="160" />
+            </div>
+            <div class="dt-field">
+              <label for="dt-bot">Bot 标识（可选）</label>
+              <input id="dt-bot" v-model.trim="botId" class="dt-input" placeholder="用于区分不同机器人" maxlength="128" />
+            </div>
+            <div class="dt-field">
+              <label>入站模式</label>
+              <div class="dt-modes">
+                <label><input v-model="mode" type="radio" value="relay" /> 仅监听消息（监控场景）</label>
+                <label><input v-model="mode" type="radio" value="assist" /> 监听并由 AI 回复</label>
+              </div>
+            </div>
+          </template>
+          <div v-else class="dt-current">
+            当前绑定：<b>{{ binding.channel }}</b><br />
+            模式：{{ binding.mode === 'assist' ? '监听并由 AI 回复' : '仅监听消息' }}
+            <span v-if="binding.bot_id"> · Bot：{{ binding.bot_id }}</span>
+          </div>
+          <div v-if="store.dingtalkBindingError" class="memory-error">{{ store.dingtalkBindingError }}</div>
+          <div class="confirm-actions">
+            <button type="button" class="confirm-cancel" @click="closeBind">关闭</button>
+            <button v-if="binding" type="button" class="confirm-ok" :disabled="store.dingtalkBindingBusy" @click="unbind">解绑</button>
+            <button v-else type="button" class="rename-ok" :disabled="store.dingtalkBindingBusy || !conversationId" @click="submitBind">绑定</button>
+          </div>
+        </div>
+      </div>
     </main>
   </div>
 </template>
 
 <script setup>
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import AgentChat from '@/components/chat/AgentChat.vue'
 import ConversationList from '@/components/chat/ConversationList.vue'
 import { useMissionStore } from '@/stores/mission.js'
@@ -32,16 +87,64 @@ const standaloneCollapsed = ref(false)
 const currentSessionName = computed(() => (
   store.aiSessions.find((s) => s.id === store.currentChatSessionId)?.name || 'AI 助手'
 ))
+const binding = computed(() => store.dingtalkBinding)
+const bindOpen = ref(false)
+const selectedChannel = ref('')
+const conversationId = ref('')
+const botId = ref('')
+const mode = ref('relay')
 
-onMounted(() => {
-  if (!store.aiSessions.length) store.loadChatSessions()
+watch(() => store.currentChatSessionId, () => { bindOpen.value = false })
+
+onMounted(async () => {
+  if (!store.aiSessions.length) {
+    // 刷新/首屏：从持久化目录恢复会话、当前会话历史与钉钉绑定
+    await store.loadChatSessions()
+    return
+  }
   // 重挂载时先用内存会话历史兜底：后端历史查询偶发超时，避免切回来瞬间闪空
   const cur = store.aiSessions.find(s => s.id === store.currentChatSessionId)
   if (cur?.messages?.length && !store.chatMessages.length) {
     store.chatMessages = cur.messages.slice()
   }
   store.loadChatHistory('ungrouped', store.currentChatSessionId || '')
+  if (store.currentChatSessionId) void store.loadDingtalkChatBinding(store.currentChatSessionId)
 })
+
+async function openBind() {
+  bindOpen.value = true
+  store.dingtalkBindingError = ''
+  selectedChannel.value = ''
+  conversationId.value = binding.value?.conversation_id || ''
+  botId.value = binding.value?.bot_id || ''
+  mode.value = binding.value?.mode || 'relay'
+  await store.loadDingtalkChatBinding(store.currentChatSessionId || '')
+  await store.loadDingtalkRecentChannels()
+  if (binding.value) {
+    conversationId.value = binding.value.conversation_id
+    botId.value = binding.value.bot_id || ''
+    mode.value = binding.value.mode || 'relay'
+  }
+}
+function closeBind() { bindOpen.value = false; store.dingtalkBindingError = '' }
+function onSelectChannel() { if (selectedChannel.value) conversationId.value = selectedChannel.value }
+async function submitBind() {
+  try {
+    await store.bindDingtalkChatSession({
+      sessionId: store.currentChatSessionId || '',
+      conversationId: conversationId.value,
+      botId: botId.value,
+      mode: mode.value,
+    })
+    closeBind()
+  } catch { /* 错误已写入 store.dingtalkBindingError，在弹窗内展示 */ }
+}
+async function unbind() {
+  try {
+    await store.unbindDingtalkChatSession(store.currentChatSessionId || '')
+    closeBind()
+  } catch { /* 错误已写入 store.dingtalkBindingError */ }
+}
 
 function focusInput() {
   nextTick(() => document.querySelector('.chat-main .chat-input')?.focus())
@@ -172,6 +275,16 @@ function focusInput() {
 .session-menu .menu-ico { display: inline-block; width: 16px; text-align: center; margin-right: 4px; }
 
 .chat-main { flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--chat-bg); }
-.chat-crumb { flex: 0 0 auto; padding: 12px 24px; font-size: 11px; color: var(--muted); background: #fff; border-bottom: 1px solid var(--chat-line); }
+.chat-crumb { flex: 0 0 auto; display: flex; align-items: center; gap: 10px; padding: 12px 24px; font-size: 11px; color: var(--muted); background: #fff; border-bottom: 1px solid var(--chat-line); }
 .chat-main.with-expand .chat-crumb { padding-left: 44px; }
+.dt-badge { font-size: 10px; padding: 2px 7px; border: 1px solid var(--chat-brand); border-radius: 99px; color: var(--chat-brand-strong); }
+.dt-bind-btn { margin-left: auto; border: 1px solid var(--chat-line); border-radius: 6px; background: transparent; color: var(--chat-brand-strong); cursor: pointer; font-size: 11px; font-family: var(--sans); padding: 4px 10px; }
+.dt-bind-btn:hover { border-color: var(--chat-brand); }
+.dt-bind-box { width: min(440px, calc(100% - 40px)); }
+.dt-field { margin-top: 10px; font-size: 12px; color: var(--ink); }
+.dt-field > label { display: block; margin-bottom: 4px; font-weight: 600; }
+.dt-input { width: 100%; box-sizing: border-box; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; font-size: 12px; font-family: var(--sans); color: var(--ink); background: transparent; }
+.dt-input:focus { outline: none; border-color: var(--chat-brand); }
+.dt-modes { display: flex; flex-direction: column; gap: 6px; }
+.dt-current { margin-top: 10px; font-size: 12px; line-height: 1.6; color: var(--muted); word-break: break-all; }
 </style>

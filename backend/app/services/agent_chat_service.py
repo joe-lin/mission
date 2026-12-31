@@ -255,6 +255,11 @@ async def chat(
         user_extra={
             "image": body.image,
             "file": body.file.model_dump() if body.file else None,
+            **({
+                "source": body.source,
+                "source_conversation_id": body.source_conversation_id,
+                "source_user_name": body.source_user_name,
+            } if body.source else {}),
         },
         at=turn_at,
     )
@@ -893,6 +898,13 @@ async def chat(
         from app.core.logging import get_logger
         get_logger().warning("chain trace write failed: %s: %s", type(exc).__name__, exc)
 
+    # 绑定会话的出站同步：登录用户主动在聊天窗口发起的回复，视为同源授权，
+    # 仅向该 session 绑定的钉钉会话精确投递，不进入全局 OutboundPolicy 审批流
+    # （避免每次聊天回复触发审批死锁）；工作流/自动化外发仍走原策略。
+    dingtalk_delivery = await _deliver_bound_dingtalk(
+        session, body=body, reply=reply, actor_ref=actor_ref, request_id=request_id
+    )
+
     await session.commit()
     return AgentChatOut(
         reply=reply, agent_id=body.agent_id, agent_name=agent_name, token_usage=usage,
@@ -904,7 +916,66 @@ async def chat(
             "risk_level": intent.risk_level,
             "phase": "active" if intent_active else "shadow",
         },
+        dingtalk_delivery=dingtalk_delivery,
     )
+
+
+async def _deliver_bound_dingtalk(
+    session, *, body, reply: str, actor_ref: str, request_id: str,
+) -> dict:
+    """把聊天窗口回复同步投递到已绑定的钉钉会话；未命中/失败均降级不阻断聊天。"""
+    sid = str(body.session_id or "")
+    if not sid or str(body.source or "") == "dingtalk" or not (reply or "").strip():
+        return {}
+    try:
+        from app.channels.base import ChannelMessage
+        from app.channels.dingtalk import channel as dingtalk_channel
+        from app.repositories import audit_repo, chat_repo
+
+        binding = await chat_repo.get_dingtalk_chat_binding(
+            session, sid, actor_ref=actor_ref
+        )
+        if binding is None:
+            return {}
+        cid = str(binding["conversation_id"] or "")
+        saved = await chat_repo.get_dingtalk_session_webhooks(session)
+        webhook = saved.get(cid, "")
+        if not webhook:
+            result = None
+            delivered, error = False, "no_session_webhook"
+        else:
+            result = await dingtalk_channel.send(
+                ChannelMessage(text=reply, session_id=cid),
+                options={"webhook": webhook},
+                session=session, actor_ref=actor_ref, request_id=request_id,
+            )
+            delivered, error = bool(result.delivered), str(result.error or "")
+        out = {
+            "conversation_id": cid, "mode": binding["mode"],
+            "delivered": delivered, "error": error,
+        }
+        await audit_repo.insert_audit(
+            session,
+            {
+                "event_id": None,
+                "action": "dingtalk_chat_delivery",
+                "target_type": "app_config",
+                "target_id": cid,
+                "occurred_at": _now(),
+                "before_json": json.dumps({}, ensure_ascii=False),
+                "after_json": json.dumps(
+                    {**out, "session_id": sid, "at": _now()}, ensure_ascii=False
+                ),
+                "actor_ref": actor_ref,
+                "request_id": request_id,
+            },
+        )
+        return out
+    except Exception as exc:  # noqa: BLE001 - 钉钉同步失败绝不影响主聊天
+        from app.core.logging import get_logger
+
+        get_logger().warning("dingtalk bound delivery failed: %s: %s", type(exc).__name__, exc)
+        return {"delivered": False, "error": f"{type(exc).__name__}: {exc}"}
 
 
 async def get_history(
@@ -950,6 +1021,9 @@ async def get_history(
             file=raw.get("file") if is_user else None,
             workflow_card=card,
             approval_card=approval,
+            source=str(raw.get("source") or ""),
+            source_conversation_id=str(raw.get("source_conversation_id") or ""),
+            source_user_name=str(raw.get("source_user_name") or ""),
         )
         run_id = str((card or {}).get("run_id") or "")
         approval_id = str((approval or {}).get("approval_id") or "")

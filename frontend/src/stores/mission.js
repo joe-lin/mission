@@ -97,6 +97,11 @@ export const useMissionStore = defineStore('mission', {
     chatSessions: [],
     currentChatSessionId: '',
     aiSessions: [],
+    // 聊天窗口 session ↔ 钉钉会话绑定（当前会话维度；不含 webhook 明文）
+    dingtalkBinding: null,
+    dingtalkRecentChannels: [],
+    dingtalkBindingBusy: false,
+    dingtalkBindingError: '',
     adapterBindings: {},
     // ===== 群聊 =====
     groupSessions: [],
@@ -454,9 +459,62 @@ export const useMissionStore = defineStore('mission', {
     },
 
     // ===== 聊天 =====
+    _persistChatSession(session) {
+      if (!session?.id) return Promise.resolve()
+      return MissionRepository.createChatSession({
+        session_id: session.id,
+        name: session.name || '新会话',
+        agent_id: session.agent_id || '',
+        agent_name: session.agentName || '',
+        pinned: !!session.pinned,
+        preview: session.preview || '',
+        created_at: session.createdAt || Date.now(),
+        updated_at: session.updatedAt || Date.now(),
+      }).catch(() => {})
+    },
     async loadChatSessions() {
-      try { this.chatSessions = await MissionRepository.listChatSessions() }
-      catch (e) { this.chatError = e.message }
+      try {
+        const rows = await MissionRepository.listChatSessions()
+        const sessions = (Array.isArray(rows) ? rows : []).map((r) => ({
+          id: r.session_id,
+          name: r.name || '新会话',
+          title: r.name || '新会话',
+          agent_id: r.agent_id || '',
+          agentName: r.agent_name || '',
+          pinned: !!r.pinned,
+          preview: r.preview || '',
+          createdAt: r.created_at || Date.now(),
+          updatedAt: r.updated_at || Date.now(),
+          messages: [],
+        }))
+        // 合并内存已有会话（在途消息/本地副本不丢），目录顺序由后端按置顶+更新时间给出
+        const byId = new Map(this.aiSessions.map(s => [s.id, s]))
+        for (const s of sessions) {
+          const local = byId.get(s.id)
+          byId.set(s.id, local ? {
+            ...s,
+            messages: local.messages || [],
+            dingtalkBinding: local.dingtalkBinding || null,
+            failedTurn: local.failedTurn,
+          } : s)
+        }
+        this.aiSessions = [...byId.values()].sort((a, b) => {
+          if (!!b.pinned !== !!a.pinned) return b.pinned ? 1 : -1
+          return (b.updatedAt || 0) - (a.updatedAt || 0)
+        })
+        this.chatSessions = sessions
+        // 刷新/首屏恢复：回到最近一个会话并读回历史与钉钉绑定
+        if (!this.currentChatSessionId && sessions.length) {
+          await this.switchChatSession(sessions[0].id)
+        } else if (this.currentChatSessionId) {
+          void this.loadDingtalkChatBinding(this.currentChatSessionId)
+        }
+        return sessions
+      } catch (e) {
+        // 目录加载失败不写 chatError（会被渲染成「发送失败」）
+        this.historyError = e.message || '加载会话目录失败'
+        return []
+      }
     },
     async newChatSession() {
       const id = `chat-${uid()}`
@@ -470,6 +528,9 @@ export const useMissionStore = defineStore('mission', {
       this.chatSessions.unshift(session)
       this.currentChatSessionId = id
       this.chatMessages = []
+      this.dingtalkBinding = null
+      this.dingtalkBindingError = ''
+      void this._persistChatSession(session)
       return session
     },
     async switchChatSession(id) {
@@ -478,6 +539,73 @@ export const useMissionStore = defineStore('mission', {
       this.chatMessages = s ? (s.messages || []) : []
       // 从审计读回该 session 自己的历史（含其工作流卡片），避免跨 session 串台。
       if (id) await this.loadChatHistory('ungrouped', id)
+      this.dingtalkBinding = s?.dingtalkBinding || null
+      if (id) void this.loadDingtalkChatBinding(id)
+    },
+    async loadDingtalkRecentChannels() {
+      try {
+        const out = await MissionRepository.listDingtalkRecentChannels()
+        this.dingtalkRecentChannels = Array.isArray(out?.channels) ? out.channels : []
+        return this.dingtalkRecentChannels
+      } catch (e) {
+        this.dingtalkBindingError = e.message || '加载钉钉会话列表失败'
+        return []
+      }
+    },
+    async loadDingtalkChatBinding(sessionId = '') {
+      const sid = sessionId || this.currentChatSessionId || ''
+      this.dingtalkBindingError = ''
+      if (!sid) { this.dingtalkBinding = null; return null }
+      try {
+        const out = await MissionRepository.getDingtalkChatBinding(sid)
+        this.dingtalkBinding = out?.binding || null
+        return this.dingtalkBinding
+      } catch (e) {
+        if (/不存在|404/.test(e.message || '')) { this.dingtalkBinding = null; return null }
+        this.dingtalkBindingError = e.message || '读取钉钉绑定失败'
+        return null
+      }
+    },
+    async bindDingtalkChatSession({ sessionId = '', conversationId = '', botId = '', mode = 'relay' } = {}) {
+      const sid = sessionId || this.currentChatSessionId || ''
+      const cid = String(conversationId || '').trim()
+      if (!sid || !cid) throw new Error('请选择要绑定的钉钉会话')
+      this.dingtalkBindingBusy = true
+      this.dingtalkBindingError = ''
+      try {
+        const out = await MissionRepository.bindDingtalkChatSession({
+          session_id: sid, conversation_id: cid, bot_id: botId, mode,
+        })
+        this.dingtalkBinding = out?.binding || null
+        const s = this.aiSessions.find(x => x.id === sid)
+        if (s) s.dingtalkBinding = this.dingtalkBinding
+        this.showToast?.('已绑定钉钉会话', 'success')
+        return this.dingtalkBinding
+      } catch (e) {
+        this.dingtalkBindingError = e.message || '绑定钉钉会话失败'
+        throw e
+      } finally {
+        this.dingtalkBindingBusy = false
+      }
+    },
+    async unbindDingtalkChatSession(sessionId = '') {
+      const sid = sessionId || this.currentChatSessionId || ''
+      if (!sid) return false
+      this.dingtalkBindingBusy = true
+      this.dingtalkBindingError = ''
+      try {
+        const out = await MissionRepository.unbindDingtalkChatSession(sid)
+        this.dingtalkBinding = null
+        const s = this.aiSessions.find(x => x.id === sid)
+        if (s) s.dingtalkBinding = null
+        this.showToast?.('已解绑钉钉会话', 'info')
+        return !!out?.unbound
+      } catch (e) {
+        this.dingtalkBindingError = e.message || '解绑钉钉会话失败'
+        throw e
+      } finally {
+        this.dingtalkBindingBusy = false
+      }
     },
     async startAgentChat(agent) {
       const isObj = typeof agent === 'object' && agent !== null
@@ -489,6 +617,7 @@ export const useMissionStore = defineStore('mission', {
       // 消息气泡旁显示的是 agent 名称本身，而不是会话标题「与 X 对话」。
       session.agentName = name
       session.agent_id = id
+      void this._persistChatSession(session)
       this.topic = id
       this.chatScope = 'assistant'
       this.topView = 'chat'
@@ -533,6 +662,7 @@ export const useMissionStore = defineStore('mission', {
         session.messages = this.chatMessages.slice()
         session.preview = String(text).slice(0, 80)
         session.updatedAt = Date.now()
+        void this._persistChatSession(session)
       }
       this.chatLoading = true; this.chatError = null
       try {
@@ -548,11 +678,22 @@ export const useMissionStore = defineStore('mission', {
           agent_id: out?.agent_id || agentId,
           agent_name: out?.agent_name || 'Mission',
           agentName: out?.agent_name || 'Mission',
+          ...(out?.dingtalk_delivery && Object.keys(out.dingtalk_delivery).length
+            ? { dingtalk_delivery: out.dingtalk_delivery } : {}),
         })
+        if (out?.dingtalk_delivery && out.dingtalk_delivery.delivered === false) {
+          this.showToast?.(
+            out.dingtalk_delivery.error === 'no_session_webhook'
+              ? '钉钉未送达：需在钉钉 @bot 刷新会话地址'
+              : `钉钉未送达：${out.dingtalk_delivery.error || '投递失败'}`,
+            'info'
+          )
+        }
         if (session) {
           session.messages = this.chatMessages.slice()
           session.preview = String(reply || text).slice(0, 80)
           session.updatedAt = Date.now()
+          void this._persistChatSession(session)
         }
         if (Array.isArray(out?.workflow_starts) && out.workflow_starts.length) {
           // 只从后端历史补充工作流卡片；绝不用历史整份覆盖本地消息。
@@ -581,14 +722,24 @@ export const useMissionStore = defineStore('mission', {
         const s = list.find(x => x.id === id)
         if (s) { s.name = title; s.title = title; s.updatedAt = Date.now() }
       }
+      void MissionRepository.updateChatSession(id, {
+        name: title, updated_at: Date.now(),
+      }).catch(() => {})
     },
     async deleteChatSession(id) {
+      const hadBinding = !!this.aiSessions.find(x => x.id === id)?.dingtalkBinding
+        || !!this.dingtalkBinding && this.currentChatSessionId === id
       this.aiSessions = this.aiSessions.filter(x => x.id !== id)
       this.chatSessions = this.chatSessions.filter(x => x.id !== id)
       if (this.currentChatSessionId === id) {
         this.currentChatSessionId = ''
         this.chatMessages = []
+        this.dingtalkBinding = null
       }
+      if (hadBinding) {
+        void MissionRepository.unbindDingtalkChatSession(id).catch(() => {})
+      }
+      void MissionRepository.deleteChatSession(id).catch(() => {})
     },
     async togglePinChatSession(id) {
       const current = this.aiSessions.find(x => x.id === id) || this.chatSessions.find(x => x.id === id)
@@ -598,6 +749,9 @@ export const useMissionStore = defineStore('mission', {
         const s = list.find(x => x.id === id)
         if (s) s.pinned = pinned
       }
+      void MissionRepository.updateChatSession(id, {
+        pinned, updated_at: Date.now(),
+      }).catch(() => {})
     },
 
     // ===== 群聊 =====
@@ -626,6 +780,11 @@ export const useMissionStore = defineStore('mission', {
           ...(m.approval_card ? { approval_card: m.approval_card } : {}),
           ...(m.decision_card ? { decision_card: m.decision_card } : {}),
           ...(m.workflow_result_for ? { workflow_result_for: m.workflow_result_for } : {}),
+          ...(m.source ? {
+            source: m.source,
+            source_conversation_id: m.source_conversation_id || '',
+            source_user_name: m.source_user_name || '',
+          } : {}),
         }))
         const g = this.groupSessions.find(x => x.id === gid)
         if (g) g.messages = normalized

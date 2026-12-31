@@ -42,6 +42,7 @@
             <div class="msg-content-wrap">
               <div class="msg-meta">
                 <span>{{ m.role === 'user' ? '我' : (displayAgentName(m.agentName || '') || agentName) }}</span>
+                <span v-if="m.source === 'dingtalk'" class="msg-source">来自钉钉{{ m.source_user_name ? ' · ' + m.source_user_name : '' }}</span>
                 <time v-if="m.at" class="msg-time">{{ formatTime(m.at) }}</time>
               </div>
               <div class="bubble left-bubble" :class="{ 'has-card': !!(m.workflow_card || m.approval_card || m.decision_card) }">
@@ -165,6 +166,9 @@
                         </tr>
                       </tbody>
                     </table>
+                    <div v-if="m.dingtalk_delivery && m.dingtalk_delivery.delivered === false" class="msg-delivery-hint">
+                      钉钉未送达：{{ m.dingtalk_delivery.error === 'no_session_webhook' ? '需在钉钉 @bot 刷新会话地址' : (m.dingtalk_delivery.error || '投递失败') }}
+                    </div>
                 </div>
               </div>
             </div>
@@ -853,6 +857,8 @@ onUnmounted(() => {
 .msg-meta { font-size: var(--fs-10); color: var(--muted); margin-bottom: 3px; display: flex; align-items: baseline; gap: 6px; }
 .msg-meta.is-right { justify-content: flex-end; }
 .msg-time { font-size: var(--fs-10); color: var(--muted); opacity: .75; font-variant-numeric: tabular-nums; }
+.msg-source { font-size: var(--fs-10); color: var(--chat-brand-strong); }
+.msg-delivery-hint { margin-top: 6px; font-size: var(--fs-10); color: var(--bad); }
 .msg-content-wrap { max-width: calc(100% - 40px); min-width: 0; }
 .bubble {
   padding: 8px 12px;

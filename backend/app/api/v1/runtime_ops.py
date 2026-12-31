@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from agent.runtime import metrics
 from app.core.actor_ref import server_actor_ref
-from app.core.errors import AppError, NotFoundError
+from app.core.errors import AppError, ConflictError, NotFoundError, ValidationError
 from app.core.principal import principal_scope
 from app.core.responses import success
 from app.repositories import chat_repo
@@ -184,10 +184,14 @@ class DingtalkAllowlistIn(BaseModel):
 
 
 @router.get("/dingtalk/status")
-async def dingtalk_status():
-    """钉钉 Stream 运行时状态：连接态、入站计数、最后会话、错误信息。"""
+async def dingtalk_status(session: AsyncSession = Depends(get_session)):
+    """钉钉 Stream 运行时状态：连接态、入站计数、最后会话、active 绑定数（脱敏）。"""
     from app.services import dingtalk_stream
-    return success(dingtalk_stream.client.status)
+    snap = dict(dingtalk_stream.client.status)
+    snap["active_bindings"] = len(
+        await chat_repo.list_dingtalk_chat_bindings(session, actor_ref=None, limit=500)
+    )
+    return success(snap)
 
 
 @router.get("/dingtalk/allowlist")
@@ -218,6 +222,105 @@ async def put_dingtalk_allowlist(
         "user_ids": body.user_ids, "chat_ids": body.chat_ids, "allow_all": body.allow_all,
     })
     return success({**cfg, "env_allow_all": app_settings.dingtalk_allow_all_users})
+
+
+# ---------------------------------------------------------------------------
+# 聊天窗口 session ↔ 钉钉会话绑定（零新增表，用户级配置）
+# ---------------------------------------------------------------------------
+
+class DingtalkChatBindingIn(BaseModel):
+    session_id: str = Field(min_length=1, max_length=128)
+    conversation_id: str = Field(min_length=1, max_length=160)
+    bot_id: str = Field(default="", max_length=128)
+    mode: str = Field(default="relay")
+
+    model_config = {"extra": "forbid"}
+
+
+@router.get("/dingtalk/recent-channels")
+async def list_recent_dingtalk_channels(
+    limit: int = 20, session: AsyncSession = Depends(get_session),
+):
+    """最近见过的钉钉会话候选（脱敏，不返回 sessionWebhook）。"""
+    channels = await chat_repo.list_recent_dingtalk_channels(session, limit=limit)
+    return success({"channels": channels})
+
+
+@router.get("/dingtalk/chat-bindings")
+async def list_dingtalk_chat_bindings(
+    request: Request, session_id: str = "",
+    session: AsyncSession = Depends(get_session),
+):
+    """列出当前用户主动创建的 active 绑定。"""
+    actor_ref, _ = _ctx(request)
+    bindings = await chat_repo.list_dingtalk_chat_bindings(
+        session, actor_ref=actor_ref, session_id=session_id
+    )
+    return success({"bindings": bindings})
+
+
+@router.get("/dingtalk/chat-bindings/{chat_session_id}")
+async def get_dingtalk_chat_binding(
+    chat_session_id: str, request: Request,
+    session: AsyncSession = Depends(get_session),
+):
+    """读取单个聊天会话的绑定；非本人绑定返回 404。"""
+    actor_ref, _ = _ctx(request)
+    binding = await chat_repo.get_dingtalk_chat_binding(
+        session, chat_session_id, actor_ref=actor_ref
+    )
+    if binding is None:
+        raise NotFoundError()
+    _require_owner(request, binding["owner_ref"], actor_ref=actor_ref)
+    return success({"binding": binding})
+
+
+@router.post("/dingtalk/chat-bindings")
+async def put_dingtalk_chat_binding(
+    body: DingtalkChatBindingIn,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+):
+    """为聊天窗口 session 绑定钉钉会话（独占；重复提交幂等）。"""
+    from app.core.principal_invalidation import enforce_principal_freshness
+
+    await enforce_principal_freshness(request)
+    if body.mode not in ("relay", "assist"):
+        raise ValidationError("mode 仅支持 relay 或 assist")
+    actor_ref, request_id = _ctx(request)
+    try:
+        binding = await chat_repo.bind_dingtalk_chat_session(
+            session, session_id=body.session_id, conversation_id=body.conversation_id,
+            bot_id=body.bot_id, mode=body.mode,
+            actor_ref=actor_ref, request_id=request_id,
+        )
+    except ValueError as exc:
+        if str(exc) == "conversation_already_bound":
+            raise ConflictError("该钉钉会话已绑定到其他聊天窗口")
+        raise ValidationError("绑定参数不合法")
+    return success({"binding": binding})
+
+
+@router.delete("/dingtalk/chat-bindings/{chat_session_id}")
+async def delete_dingtalk_chat_binding(
+    chat_session_id: str, request: Request,
+    session: AsyncSession = Depends(get_session),
+):
+    """解绑聊天会话（追加墓碑，保留审计历史）；非本人绑定返回 404。"""
+    from app.core.principal_invalidation import enforce_principal_freshness
+
+    await enforce_principal_freshness(request)
+    actor_ref, request_id = _ctx(request)
+    binding = await chat_repo.get_dingtalk_chat_binding(
+        session, chat_session_id, actor_ref=actor_ref
+    )
+    if binding is None:
+        raise NotFoundError()
+    _require_owner(request, binding["owner_ref"], actor_ref=actor_ref)
+    await chat_repo.unbind_dingtalk_chat_session(
+        session, chat_session_id, actor_ref=actor_ref, request_id=request_id
+    )
+    return success({"unbound": True, "session_id": chat_session_id})
 
 
 @router.get("/artifacts/{artifact_id}")

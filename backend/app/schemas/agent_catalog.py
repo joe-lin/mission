@@ -151,6 +151,10 @@ class AgentChatIn(BaseModel):
     # 未登录时用前端持久化 client_id 派生稳定的链路埋点 actor_ref，
     # 使案例分析列表（按 client_id 查询）能回读本次聊天的链路。
     client_id: str = Field(default="", max_length=128)
+    # 入站来源标记：钉钉 assist 路由传 "dingtalk"，避免出站同步钩子重复回帖。
+    source: str = Field(default="", max_length=32)
+    source_conversation_id: str = Field(default="", max_length=128)
+    source_user_name: str = Field(default="", max_length=128)
 
 
 class AgentChatOut(BaseModel):
@@ -161,6 +165,8 @@ class AgentChatOut(BaseModel):
     workflow_starts: list[dict] = Field(default_factory=list)
     # 阶段一新增可选字段：统一意图摘要（旧字段不动，前端可忽略）。
     intent: dict = Field(default_factory=dict)
+    # 绑定会话的出站同步结果（未绑定为空 dict）；不含 webhook 明文。
+    dingtalk_delivery: dict = Field(default_factory=dict)
 
 
 class AgentChatMessageOut(BaseModel):
@@ -174,6 +180,9 @@ class AgentChatMessageOut(BaseModel):
     file: Optional[dict] = None
     workflow_card: Optional[dict] = None   # 工作流进度/终态/审批卡片
     approval_card: Optional[dict] = None   # 工具调用人工审批卡片
+    source: str = ""                       # 入站来源（如 dingtalk）
+    source_conversation_id: str = ""
+    source_user_name: str = ""
 
 
 class AgentChatHistoryOut(BaseModel):
