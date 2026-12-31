@@ -571,10 +571,14 @@ async def dispatch(
         return {"topic": topic, "notified": True}
 
     if topic == "memory_dreaming":
+        # owner 归属：worker drain 时不带调用方上下文，从 task 自身透传 actor_ref，
+        # 否则记忆会写到匿名名下、水位也会全局串行（U05）。
         return {
             "topic": topic,
             **await memory_dreaming_handler(
-                session, payload, actor_ref=actor_ref, request_id=request_id,
+                session, payload,
+                actor_ref=actor_ref or str(task.get("actor_ref") or ""),
+                request_id=request_id,
             ),
         }
 
@@ -630,28 +634,87 @@ async def memory_dreaming_handler(
     session: AsyncSession, data: dict | None = None, *,
     actor_ref: str = "", request_id: str = "",
 ) -> dict:
-    """记忆整理：确定性 rebuild（不调 LLM），失败不影响主链路。
+    """记忆整理编排（Unified v2）：LIVE 走「LLM 抽取 → reconcile 纠错 → 确定性整理 → 保存 → 推进水位」。
 
-    live 模式的 LLM 抽取由注入式 extractor 提供时才启用；当前无 L1 直读适配器，
-    统一走确定性整理，保证 /memory/dream 与 outbox 调用不会抛 AttributeError。
+    - dry_run 不联网，退化为确定性整理，行为与旧版逐字一致；
+    - 抽取失败（LLM 异常 / JSON 非法）不推进水位，下轮重试；确定性整理照常执行；
+    - 水位按 owner 隔离（target_id 携带 actor_ref）；
+    - LLM 为同步调用，放线程池避免阻塞事件循环。
     """
-    from app.services import memory_dreaming, memory_service
+    import asyncio
+
+    from agent.llm.service import llm_service
+    from agent.runtime.contracts import RunMode
+    from app.repositories import chat_repo
+    from app.services import memory_dreaming, memory_extract, memory_recall, memory_service
 
     data = data or {}
+    mode = str(data.get("mode") or "dry_run")
+    force = bool(data.get("force"))
+    limit = max(1, min(int(data.get("limit") or 200), 1000))
+    stats: dict = {
+        # mode 键保持旧契约：dry_run 恒为 deterministic，live 才是 live（既有测试依赖）。
+        "mode": "live" if mode == "live" else "deterministic",
+        "extracted": 0, "dropped": 0,
+        "reconcile_dropped": 0, "reconcile_corrected": 0,
+        "merged": 0, "retired": 0, "extract_error": "", "watermark": 0,
+    }
+
     current = await memory_service.get_memory(session, actor_ref)
-    out = memory_dreaming.dream(
-        [e.model_dump() for e in current.entries],
-        now=None,
-    )
+    entries = [e.model_dump() for e in current.entries]
+    text = current.text
+
+    rows: list[dict] = []
+    extracted: list[dict] = []
+    if mode == "live":
+        watermark = 0 if force else await chat_repo.get_dreaming_watermark(session, actor_ref)
+        rows = await chat_repo.list_dreaming_source_rows(
+            session, since_id=watermark, limit=limit
+        )
+    if rows:
+        from app.services.memory_service import DEFAULT_DREAMING_INSTRUCTION
+        instruction = await chat_repo.get_dreaming_instruction(
+            session, DEFAULT_DREAMING_INSTRUCTION
+        )
+        try:
+            extracted, dropped, _usage = await asyncio.to_thread(
+                memory_extract.extract_entries,
+                rows, instruction, llm_service.invoke_with_usage, RunMode.LIVE,
+            )
+            stats["extracted"] = len(extracted)
+            stats["dropped"] = int(dropped or 0)
+        except Exception as exc:  # noqa: BLE001 - 抽取失败不推进水位，不阻断整理
+            extracted = []
+            stats["extract_error"] = f"{type(exc).__name__}: {exc}"
+        if extracted:
+            rec = memory_dreaming.reconcile(extracted, rows, entries)
+            stats["reconcile_dropped"] = int(rec.get("dropped") or 0)
+            stats["reconcile_corrected"] = int(rec.get("corrected") or 0)
+            merged: dict[str, dict] = {str(e.get("id") or ""): e for e in entries}
+            for cand in rec.get("entries") or []:
+                sup = str(cand.get("supersedes") or "")
+                if sup:
+                    merged.pop(sup, None)  # 被更新条目移除，append-only 快照只体现为新版
+                merged[str(cand.get("id") or "")] = cand
+            entries = list(merged.values())
+            # 单一投影：条目变化后 text 重投影为 flatten，保持 GET 展示一致（U01）。
+            text = memory_recall.flatten(entries)
+
+    out = memory_dreaming.dream(entries)
+    stats["merged"] = int(out.get("merged") or 0)
+    stats["retired"] = int(out.get("retired") or 0)
     saved = await memory_service.save_memory(
-        session, current.text, entries=out.get("entries") or [],
+        session, text, entries=out.get("entries") or [],
         index=str(out.get("index") or ""), actor_ref=actor_ref, request_id=request_id,
     )
-    await session.commit()
-    return {
-        "version": saved.version, "merged": out.get("merged", 0),
-        "retired": out.get("retired", 0), "mode": "deterministic",
-    }
+    if mode == "live" and rows and not stats["extract_error"]:
+        last_id = int(rows[-1].get("audit_id") or 0)
+        await chat_repo.save_dreaming_watermark(
+            session, last_id, actor_ref=actor_ref, request_id=request_id
+        )
+        stats["watermark"] = last_id
+    stats["version"] = saved.version
+    return stats
 
 
 async def scheduler_loop(interval_s: float = 10.0) -> None:

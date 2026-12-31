@@ -98,6 +98,22 @@ def parse_due_at(due_at: str = "", due_at_text: str = "") -> tuple[str, int]:
     return due_local.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"), interval
 
 
+def format_due_at_local(due_at: str) -> str:
+    """把 UTC 存储的 due_at 转成服务本地时区的显示串；解析失败原样返回。
+
+    存储/调度统一按 UTC（见 parse_due_at），但确认回复等直接面向用户的
+    文本必须转回本地时区，否则「每天9点」会显示成 UTC 的凌晨 1 点。
+    """
+    raw = str(due_at or "").strip()
+    try:
+        dt = datetime.fromisoformat(raw.replace("Z", "+00:00").replace(" ", "T"))
+    except ValueError:
+        return raw
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(_local_tzinfo()).strftime("%Y-%m-%d %H:%M:%S")
+
+
 def create_timer(
     prompt: str,
     due_at: str = "",

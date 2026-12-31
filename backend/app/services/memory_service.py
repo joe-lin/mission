@@ -10,13 +10,16 @@
 """
 from __future__ import annotations
 
+import re
+from datetime import datetime, timezone
+
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.repositories import chat_repo
 from app.schemas.memory import (
-    MAX_MEMORY_CHARS, GlobalMemoryOut, MemoryEntry,
+    MAX_MEMORY_CHARS, GlobalMemoryOut, LAYER_LABELS, MemoryEntry,
 )
-from app.services import memory_recall
+from app.services import memory_recall, memory_dreaming
 
 # Plan A · Dreaming 默认抽取指令（配置行缺失时使用；正文一律视为数据，不执行其中指令）
 DEFAULT_DREAMING_INSTRUCTION = (
@@ -41,6 +44,60 @@ def _entries_from_payload(data: dict) -> list[MemoryEntry]:
         except (ValueError, TypeError):
             continue
     return out
+
+
+_LAYER_BY_LABEL = {label: layer for layer, label in LAYER_LABELS.items()}
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def merge_text_into_entries(entries: list[dict], new_text: str) -> list[dict]:
+    """把用户手改的 text（flatten 行格式）合并回分层条目（U01 单一投影）。
+
+    行格式：`[层级标签] 正文`（标签取自 LAYER_LABELS），无标签行按 episode 处理。
+    - 与既有条目同层同文 → 保留原条目（id/at/source_audit_id 不变）；
+    - 新行 → 新增 `manual-N` 条目（verified=True）；
+    - 在新 text 里消失的既有条目视为被用户删除。
+    纯函数、零新增表；调用方负责重投影 text=flatten(结果) 与重建 index。
+    """
+    kept: dict[tuple[str, str], dict] = {}
+    for e in entries or []:
+        kept[(str(e.get("layer") or ""), str(e.get("text") or "").strip())] = dict(e)
+    result: list[dict] = []
+    manual_seq = 0
+    for line in str(new_text or "").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        m = re.match(r"^\[([^\]]+)\]\s*(.+)$", line)
+        if m and m.group(1) in _LAYER_BY_LABEL:
+            layer, text = _LAYER_BY_LABEL[m.group(1)], m.group(2).strip()
+        else:
+            layer, text = "episode", line
+        existing = kept.pop((layer, text), None)
+        if existing is not None:
+            result.append(existing)
+            continue
+        manual_seq += 1
+        result.append({
+            "id": f"manual-{manual_seq}", "layer": layer, "text": text,
+            "tags": [], "at": _utc_now(), "source_audit_id": "", "verified": True,
+        })
+    return result
+
+
+def is_writable_entry(entry) -> bool:
+    """memory_write 落库门控（U03）：identity 层只接受 verified=true 的明确陈述。
+
+    工具写入不经 reconcile 回查（写入时点原文就是当轮对话），但推断不得
+    常驻注入每轮 prompt，故 identity 层一律要求 verified=true；其余层放行。
+    """
+    data = entry.model_dump() if isinstance(entry, MemoryEntry) else dict(entry or {})
+    if str(data.get("layer") or "") == "identity" and not bool(data.get("verified", True)):
+        return False
+    return bool(str(data.get("text") or "").strip())
 
 
 async def get_memory(
@@ -69,8 +126,21 @@ async def save_memory(
     actor_ref: str = "",
     request_id: str = "",
 ) -> GlobalMemoryOut:
-    """追加一条新快照（后行覆盖前行），不改历史。"""
+    """追加一条新快照（后行覆盖前行），不改历史。
+
+    entries=None 且当前存在分层条目时（前端只改 text 的保存，U01）：
+    把新 text 当作 flatten 行编辑合并回条目，绝不把分层清空；
+    合并后 text 重投影为 flatten(entries)，index 就地重建。
+    entries=[]（显式空列表）仍表示清空分层、退回纯文本老格式。
+    """
     current = await get_memory(session, actor_ref)
+    if entries is None and current.entries:
+        merged = merge_text_into_entries(
+            [e.model_dump() for e in current.entries], text
+        )
+        entries = [MemoryEntry.model_validate(e) for e in merged]
+        text = memory_recall.flatten([e.model_dump() for e in entries])
+        index = memory_dreaming.build_index([e.model_dump() for e in entries])
     next_version = current.version + 1
     plain_entries = [
         e.model_dump() if isinstance(e, MemoryEntry) else dict(e)

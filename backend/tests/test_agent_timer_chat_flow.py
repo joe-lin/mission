@@ -69,7 +69,9 @@ async def test_timer_request_preempts_misdispatched_workflow(db_session, monkeyp
     data = json.loads(timer_row[2])
     assert data["kind"] == "schedule"
     assert data["interval_s"] == 86400
-    assert "09:00:00" in data["due_at"]
+    # 存储约定：due_at 落 UTC（561c5fe 起）；本地时区转回后应命中「9点」。
+    from tools.timer_tool import format_due_at_local
+    assert "09:00:00" in format_due_at_local(data["due_at"])
 
 
 async def _fake_run_plain(prompt, mode, **kwargs):

@@ -448,11 +448,20 @@ async def chat(
     pending_writes = usage.get("memory_writes") or []
     if pending_writes:
         from app.schemas.memory import MemoryEntry
+        from app.services import memory_service
         for raw in pending_writes:
             try:
                 entry = MemoryEntry.model_validate({
                     **raw, "at": (raw.get("at") or _now()),
                 })
+                # U03 门控：identity 层只接受 verified=true，推断不得常驻注入每轮 prompt。
+                if not memory_service.is_writable_entry(entry):
+                    from app.core.logging import get_logger
+                    get_logger().warning(
+                        "memory_write rejected by gate: layer=%s verified=%s id=%s",
+                        entry.layer, entry.verified, entry.id,
+                    )
+                    continue
                 await get_memory_provider().upsert_entry(
                     session, entry, actor_ref=actor_ref, request_id=request_id,
                 )
@@ -725,8 +734,10 @@ async def chat(
         from app.services import event_worker
         event_worker.notify()
         if timer_fallback_created:
+            from tools.timer_tool import format_due_at_local
+
             first = timer_starts[0]
-            when = str(first.get("due_at") or "")
+            when = format_due_at_local(str(first.get("due_at") or ""))
             kind_label = "周期任务" if first.get("kind") == "schedule" else "一次性任务"
             reply = f"已为你创建{kind_label}，首次触发时间 {when}。任务内容：{str(first.get('prompt') or '')[:60]}"
 

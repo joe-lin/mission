@@ -1,11 +1,21 @@
 # Mission
 
-**单议题、多角色、受控执行的决策控制台**：用户通过对话或表单向导明确需求，多个角色 Agent 议事形成共识，编译为可执行计划，经人工闸门授权后调用真实 Agent / LLM 执行，最后投影出可交付成果。
+**面向 C 端用户的事件驱动决策控制台**：用户登录后通过对话、通用工作流 DAG、自动化任务与事件收件箱驱动 Agent 执行；高风险动作（删文件、支付、外发、人工闸门）经用户自建通知渠道发送一句话决策小卡，本人确认后放行。`audit_log` 是唯一业务事实源（event-centric、append-only、零新增表演进）。
 
-除主流程外，还提供 Mission 对话（单聊/群聊）、智能体与 AI 团队目录、自研画布的通用工作流 DAG（运行/审批/重试）、历史议题归档与审计回看。
+主要能力：
+
+- **登录与隔离**：Logto BFF（HttpOnly Cookie，前端不接触 token），`member / operator / admin` 角色与 scopes，Principal 归属隔离（会话快照投影 `audit_log`，不建用户表）。
+- **聊天（默认首页）**：单聊 / 群聊、会话目录持久化（刷新后恢复标题、置顶、预览与当前会话）、在途发送队列；聊天窗口 session 可**绑定钉钉会话**（`relay` 仅监听消息入库 / `assist` 监听并由 AI 回复），聊天回复按绑定精确回投钉钉、严禁跨会话回落。
+- **智能体目录**：Agent / 专家团 / 技能 / 工具四 Tab，自定义创建与配置；多角色协作（PraisonAI AgentTeam）。
+- **工作流**：自研画布的通用 DAG（定义 CRUD、运行实例、审批门禁、SSE 反馈、画布错误定位、重试/重跑），聊天可桥接启动工作流并回推进度卡片。
+- **自动化**：模板 + 「我的自动化」，创建 / 修改 / 暂停 / 恢复 / 删除，定时任务驱动。
+- **事件箱**：入站事件验签与分流规则、Agent 诊断、人工闸门、事件案例库、全链路 timeline 回放与 Token 用量。
+- **连接器与通知**：内置 / MCP 连接器；用户自建通知渠道（`local_event / webhook / dingtalk`）+ 一句话决策小卡确认流 + 高风险工具审批票据（once/session/always）。
+- **钉钉 Stream 双向通道**：allowlist fail-closed、`sessionWebhook` 随入站刷新、ask / Gate / followup / inbox 多路由。
+- **可审计**：审计哈希链与 WORM、隐私导出/删除、全局记忆与 dreaming、部署冒烟与指标。
 
 - 示例地址：`https://mission.example.com`（实际部署域名按环境配置）
-- 上游需求与设计：`docs/prd.md`、`docs/design.md`；现行架构：`docs/arch.md`（v2.0）
+- 上游需求与设计：`docs/prd.md`、`docs/design.md`；现行架构：`docs/arch.md`（v3.0 event-centric）
 
 ---
 
@@ -15,10 +25,10 @@
 | --- | --- |
 | 前端 | Vite 8 + Vue 3 (`<script setup>`) + Pinia + Element Plus + Sass；无 vue-router、无图表库（画布自研 DOM + SVG） |
 | 后端 | FastAPI + SQLAlchemy (async) + Alembic + Pydantic；开发 SQLite(WAL) / 生产 PostgreSQL (psycopg3) |
-| 运行时 | Python ≥ 3.12（镜像 `python:3.12-slim`）、Node ≥ 20（CI 用 22） |
+| 运行时 | Python ≥ 3.12（镜像 `python:3.12-slim`）、Node ≥ 20（`.nvmrc` = 24，CI 用 22） |
 | LLM / RAG | praisonaiagents[llm] + LangChain + Chroma + OpenAI 兼容接口 |
 | 鉴权 | Logto BFF（HttpOnly Cookie，前端不接触 token） |
-| 测试 | 后端 pytest + pytest-asyncio；前端 Vitest + @vue/test-utils + jsdom |
+| 测试 | 后端 pytest + pytest-asyncio（85 个测试文件 / 约 530 例）；前端 Vitest + @vue/test-utils + jsdom（18 个 spec / 166 例） |
 | 部署 | Docker 单阶段镜像 → GHCR → SSH 调用 `deploy.sh` → docker compose（mission + logto + postgres） |
 
 ---
@@ -28,18 +38,20 @@
 ```
 mission/
 ├── backend/               # FastAPI 服务、Agent 运行时、RAG、审计与事件内核
-│   ├── app/               # API(v1)、服务层、仓储层、schema、中间件
+│   ├── app/               # API(v1，16 组路由 / 110 端点)、服务层、仓储层、schema、中间件
 │   ├── agent/             # Agent / LLM / 工具 / 工作流运行时
+│   ├── logwatch/          # Linux 日志采集器（纯标准库，systemd 托管）
 │   ├── models/            # SQLAlchemy 模型
+│   ├── policy/            # OutboundPolicy / permissions.yaml
 │   ├── scripts/           # deploy_smoke.py 等运维脚本
 │   ├── tests/             # 后端测试（pytest）
 │   ├── pyproject.toml     # 依赖清单唯一事实源（extras 分组）
 │   └── .env.example       # 环境变量模板
-├── frontend/              # Vue 3 控制台
+├── frontend/              # Vue 3 控制台（21 个 .vue）
 │   ├── src/               # 组件 / 视图 / store / 服务封装
 │   ├── tests/             # 前端测试（Vitest）
 │   └── package.json
-├── docs/                  # PRD / 架构 / ADR / 评审与签字文档（不入库，见下）
+├── docs/                  # PRD / 架构 / 方案 / ADR / 评审文档（不入库，见下）
 ├── .github/workflows/main.yml  # CI：测试门禁 + 构建推 GHCR + 部署
 ├── Dockerfile             # 生产镜像（构建上下文为仓库根）
 ├── docker-compose.yml     # 生产编排（部署机本地维护，被 .gitignore 忽略）
@@ -71,7 +83,7 @@ python -m pytest -q                           # 后端测试（临时 SQLite，�
 
 | extra | 用途 |
 | --- | --- |
-| `v2` | FastAPI、SQLAlchemy、PG 驱动、Alembic、Logto、测试框架 |
+| `v2` | FastAPI、SQLAlchemy、PG 驱动、Alembic、Logto、mcp、测试框架 |
 | `rag` | LLM / RAG 链（praisonaiagents、langchain、chromadb、transformers），重依赖 |
 | `market` | AKShare + pandas（工作流行情节点） |
 | `dingtalk` | 钉钉 Stream SDK（缺它日志报 `dingtalk-stream SDK not installed`） |
@@ -85,7 +97,7 @@ python -m pytest -q                           # 后端测试（临时 SQLite，�
 cd frontend
 npm install
 npm test              # Vitest
-npm run check:tokens  # 设计 Token 校验
+npm run check:tokens  # 设计 Token 校验（当前已知基线 PASS=72 FAIL=2）
 ```
 
 ### 3. 一键启动 / 停止
@@ -127,7 +139,7 @@ docker build -t mission:local -f Dockerfile .
 # 后端
 cd backend && python -m pytest -q                    # 测试
 cd backend && python scripts/deploy_smoke.py         # 部署冒烟
-cd backend && alembic upgrade head                   # 数据库迁移
+cd backend && alembic upgrade head                   # 数据库迁移（head a9f3e2d1c4b5）
 
 # 前端
 cd frontend && npm test                              # 测试
@@ -163,6 +175,17 @@ python -m logwatch.run --service nginx --source journal --unit nginx \
 - 配置：`.env` 的 `EVENT_SOURCES` JSON 设 `github.secret`（HMAC）、`github.repos`（仓库→mission_id 映射）、`github_token`（回写用）；Webhook 指向 `/api/v1/sources/github/ingest`。
 - HMAC 用**原始 body 字节**计算 `sha256=`，`hmac.compare_digest` timing-safe；未映射仓库直接 400。
 
+### 链路三：聊天窗口 session 绑定钉钉会话（监控信息收发）
+
+参考 OpenWorker 的订阅模型：聊天窗口的 `chat-${uid()}` 会话可与钉钉 `conversationId` 建立独占绑定（`app_config` 正反向 append-only 投影，零新增表）：
+
+- **relay（默认）**：钉钉群 / bot 监控消息经 allowlist 后只写入绑定会话的聊天历史，前端刷新即可见，不触发 LLM、不回帖刷屏；
+- **assist**：同步消息并由 Agent 回复，回复经 `sessionWebhook` 回帖同一钉钉会话；
+- **出站**：聊天窗口回复按绑定精确投递（用户同源授权，不走全局 OutboundPolicy 审批流），webhook 缺失返回 `no_session_webhook`，严禁跨会话回落；
+- 会话目录（标题 / 置顶 / 预览）持久化到 `app_config`，刷新后自动恢复最近会话并读回历史与钉钉绑定。
+
+设计与契约见 `docs/dingtalk-chat-session-binding-plan.md`。
+
 ### 值得复用的工程实践
 
 | 实践 | 做法 |
@@ -175,7 +198,7 @@ python -m logwatch.run --service nginx --source journal --unit nginx \
 | 显式失败而非静默 | 未实现的 outbox topic 抛 `ValueError` 走 dead-letter；sender 指数退避重试、4xx 不重试；live 默认 `dry_run` + 总闸 fail-fast |
 | 测试策略 | 从「mock 全绿」升级为**真实 `run_once` + 真实 API + 真实 DB，只 mock 不可达的 LLM/CLI**——实机联调曾发现 mock 掩盖的正文丢失与审批门禁缺陷 |
 
-相关端到端覆盖见 `backend/tests/test_log_monitor_e2e.py`、`test_log_monitor_approval.py`、`test_log_monitor_p0.py`、`test_github_cli.py` 等；设计与实机记录见 `docs/linux-log-monitor-integration.md`、`docs/github-source-plan.md`。
+相关端到端覆盖见 `backend/tests/test_log_monitor_e2e.py`、`test_log_monitor_approval.py`、`test_log_monitor_p0.py`、`test_github_cli.py`、`test_dingtalk_chat_binding*.py` 等；设计与实机记录见 `docs/linux-log-monitor-integration.md`、`docs/github-source-plan.md`、`docs/dingtalk-chat-session-binding-plan.md`。
 
 ---
 
@@ -183,9 +206,12 @@ python -m logwatch.run --service nginx --source journal --unit nginx \
 
 | 主题 | 文档 |
 | --- | --- |
-| 需求规格 | `docs/prd.md` |
-| 设计 / 交互 | `docs/design.md` |
-| 现行架构（v2.0） | `docs/arch.md` |
+| 需求规格（v1 冻结基线 + v3 补记） | `docs/prd.md` |
+| 设计 / 交互（v1 冻结 Token + v3 补记） | `docs/design.md` |
+| 现行架构（v3.0 event-centric） | `docs/arch.md` |
+| 聊天 session 绑定钉钉会话方案 | `docs/dingtalk-chat-session-binding-plan.md` |
+| 权限控制方案 | `docs/permission-control-plan.md` |
+| 钉钉通道设计 | `docs/dingtalk-channel-plan-b.md` |
 | 立项与实施计划 | `docs/A-PLAN.md`、`docs/signoff-v2-initiation.md` |
 | 工作流编排 ADR | `docs/ADR-workflow-orchestration.md` |
 | 主 Agent 对话编排 | `docs/design-main-agent-chat-orchestration.md`、`docs/feasibility-main-agent-chat-orchestration.md` |

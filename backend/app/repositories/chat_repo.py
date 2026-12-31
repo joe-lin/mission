@@ -824,9 +824,15 @@ async def insert_app_config(
     })
 
 
-async def get_dreaming_watermark(session: AsyncSession) -> int:
-    """Dreaming 已处理的最后一条会话 audit id；缺省 0。"""
-    row = await latest_app_config(session, "memory_dreaming_watermark")
+async def get_dreaming_watermark(
+    session: AsyncSession, actor_ref: str | None = None,
+) -> int:
+    """Dreaming 已处理的最后一条会话 audit id（按 owner 隔离）；缺省 0。
+
+    水位行 target_id 携带 actor_ref，禁止全局单条水位——否则多用户会互相推进水位、串读他人会话行。
+    """
+    target = f"memory_dreaming:{_scope(actor_ref) if actor_ref else 'legacy'}"
+    row = await latest_app_config(session, target, actor_ref=actor_ref)
     if row is None:
         return 0
     try:
@@ -838,9 +844,10 @@ async def get_dreaming_watermark(session: AsyncSession) -> int:
 async def save_dreaming_watermark(
     session: AsyncSession, audit_id: int, *, actor_ref: str = "", request_id: str = "",
 ) -> None:
-    """推进水位（append-only）；调用方须保证抽取成功后才调用。"""
+    """推进水位（append-only，按 owner 隔离）；调用方须保证抽取成功后才调用。"""
+    owner = _scope(actor_ref) if actor_ref else "legacy"
     await insert_app_config(
-        session, "memory_dreaming_watermark",
+        session, f"memory_dreaming:{owner}",
         {"action": "dreaming_state", "audit_id": int(audit_id or 0), "at": _now()},
         actor_ref=actor_ref, request_id=request_id,
     )

@@ -1,7 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# 解析脚本真实路径：跟随符号链接（如把 mission.sh 链到 ~/bin 调用），
+# 保证 ROOT_DIR 始终指向仓库根而非链接所在目录。
+SOURCE="${BASH_SOURCE[0]}"
+while [[ -L "$SOURCE" ]]; do
+  _link_dir="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+  SOURCE="$(readlink "$SOURCE")"
+  [[ "$SOURCE" != /* ]] && SOURCE="$_link_dir/$SOURCE"
+done
+ROOT_DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
 BACKEND_DIR="$ROOT_DIR/backend"
 FRONTEND_DIR="$ROOT_DIR/frontend"
 RUN_DIR="$ROOT_DIR/.mission"
@@ -13,13 +21,21 @@ MISSION_PORT="${MISSION_PORT:-8003}"
 FRONTEND_PORT="${FRONTEND_PORT:-5173}"
 
 # 优先使用显式指定的解释器；否则自动选择已安装 uvicorn 的解释器。
-# 系统 python3 可能没有后端依赖，直接启动 main.py 会 ModuleNotFoundError。
+# 不认固定环境名/安装路径，只认「能否 import uvicorn」：
+# 依次尝试 PATH 上的 python3、仓库/后端 venv、常见 conda/mamba 安装布局下的任意环境。
 if [[ -z "$PYTHON_BIN" ]]; then
-  for candidate in python3 \
-    /opt/miniconda3/envs/agentenv/bin/python \
-    "$HOME/miniconda3/envs/agentenv/bin/python" \
-    "$HOME/anaconda3/envs/agentenv/bin/python"; do
-    if { command -v "$candidate" >/dev/null 2>&1 || [[ -x "$candidate" ]]; } &&
+  for candidate in \
+    "$(command -v python3 2>/dev/null || true)" \
+    "$ROOT_DIR/.venv/bin/python" \
+    "$BACKEND_DIR/.venv/bin/python" \
+    /opt/miniconda3/envs/*/bin/python \
+    /opt/miniforge3/envs/*/bin/python \
+    "$HOME"/miniconda3/envs/*/bin/python \
+    "$HOME"/miniforge3/envs/*/bin/python \
+    "$HOME"/miniconda/envs/*/bin/python \
+    "$HOME"/anaconda3/envs/*/bin/python \
+    "$HOME"/mambaforge/envs/*/bin/python; do
+    if [[ -n "$candidate" && -x "$candidate" ]] &&
        "$candidate" -c 'import uvicorn' >/dev/null 2>&1; then
       PYTHON_BIN="$candidate"
       break
@@ -81,13 +97,12 @@ node_supported() {
 resolve_node() {
   local nvmrc candidate
   nvmrc="$(tr -d '[:space:]' < "$FRONTEND_DIR/.nvmrc" 2>/dev/null || true)"
+  # PATH 上的 node（含 Homebrew/系统包管理器链接）、.nvmrc 指定版本、nvm 已装版本。
   for candidate in \
     "${NODE_BIN:-}" \
     "$(command -v node 2>/dev/null || true)" \
     "$HOME/.nvm/versions/node/v${nvmrc}/bin/node" \
-    "$HOME"/.nvm/versions/node/*/bin/node \
-    /opt/homebrew/bin/node \
-    /usr/local/bin/node; do
+    "$HOME"/.nvm/versions/node/*/bin/node; do
     if node_supported "$candidate"; then
       NODE_BIN="$candidate"
       return 0
