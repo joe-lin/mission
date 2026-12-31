@@ -73,6 +73,34 @@
           </div>
         </header>
 
+        <section class="cx-group my-channels" aria-label="我的通知渠道">
+          <h3 class="cx-group-title">我的通知渠道 · {{ myChannels.length }}</h3>
+          <p class="cx-channel-hint">删除文件、支付、人工决策等会按你设置的渠道发「要我定什么」小卡；密钥请用 <code>${ENV_VAR}</code> 引用环境变量。未配置时默认站内小卡。</p>
+          <div class="cx-channel-list">
+            <div v-for="c in myChannels" :key="c.channel_id" class="cx-channel-row">
+              <span class="cx-channel-name">{{ c.target || c.channel_id }}</span>
+              <span class="cx-channel-type">{{ c.type }}</span>
+              <span class="cx-channel-status">{{ c.enabled ? '启用' : '停用' }}</span>
+              <AppButton variant="ghost" size="sm" @click="toggleChannel(c)">{{ c.enabled ? '停用' : '启用' }}</AppButton>
+              <AppButton variant="primary" size="sm" @click="removeChannel(c.channel_id)">删除</AppButton>
+            </div>
+            <p v-if="!myChannels.length" class="cx-empty-inline">尚未自定义通知渠道，默认使用站内小卡</p>
+          </div>
+          <div class="cx-channel-form">
+            <input v-model="channelForm.channel_id" class="cx-channel-input" placeholder="渠道标识，如 my-dingtalk" aria-label="渠道标识" />
+            <select v-model="channelForm.type" class="cx-channel-input" aria-label="渠道类型">
+              <option value="local_event">站内小卡</option>
+              <option value="webhook">Webhook</option>
+              <option value="dingtalk">钉钉群机器人</option>
+            </select>
+            <input v-model="channelForm.target" class="cx-channel-input" placeholder="备注名称" aria-label="备注名称" />
+            <input v-if="channelForm.type !== 'local_event'" v-model="channelForm.url" class="cx-channel-input" placeholder="Webhook URL" aria-label="Webhook URL" />
+            <input v-if="channelForm.type !== 'local_event'" v-model="channelForm.token" class="cx-channel-input" placeholder="令牌 ${ENV_VAR}" aria-label="令牌环境变量" />
+            <AppButton variant="accent" size="sm" :disabled="savingChannel" @click="saveChannel">{{ savingChannel ? '保存中…' : '保存渠道' }}</AppButton>
+          </div>
+          <p v-if="channelError" class="cx-channel-error" role="alert">{{ channelError }}</p>
+        </section>
+
         <p v-if="store.connectorsError" class="cx-error" role="alert">{{ store.connectorsError }}</p>
         <p v-else-if="store.connectorsLoading && !total" class="cx-empty">正在加载连接器…</p>
 
@@ -153,6 +181,7 @@
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useMissionStore } from '@/stores/mission.js'
+import { MissionRepository } from '@/services/repository.js'
 import AppButton from '@/components/common/AppButton.vue'
 import StatusBadge from '@/components/common/StatusBadge.vue'
 
@@ -165,6 +194,59 @@ const mcpTest = ref(null)
 const mcpTesting = ref(false)
 const mcpForm = reactive({ name: '', transport: 'stdio', description: '', configText: '{}' })
 const configTouched = ref(false)
+
+// 用户自建通知渠道（C 端：每个登录用户自主配置）
+const myChannels = ref([])
+const channelError = ref('')
+const savingChannel = ref(false)
+const channelForm = reactive({
+  channel_id: '', type: 'local_event', target: '', url: '', token: '',
+})
+async function loadMyChannels() {
+  if (store.authBlocked) return
+  try { myChannels.value = await MissionRepository.listNotificationChannels() }
+  catch (e) { channelError.value = e.message }
+}
+async function saveChannel() {
+  if (!channelForm.channel_id.trim()) { channelError.value = '请填写渠道标识'; return }
+  channelError.value = ''
+  savingChannel.value = true
+  try {
+    const options = {}
+    if (channelForm.type === 'webhook' || channelForm.type === 'dingtalk') {
+      if (channelForm.url.trim()) {
+        options[channelForm.type === 'dingtalk' ? 'webhook' : 'url'] = channelForm.url.trim()
+      }
+      if (channelForm.token.trim()) options.token = channelForm.token.trim()
+    }
+    await MissionRepository.saveNotificationChannel(channelForm.channel_id.trim(), {
+      type: channelForm.type, enabled: true, target: channelForm.target.trim(), options,
+    })
+    await loadMyChannels()
+    channelForm.channel_id = ''
+    channelForm.target = ''
+    channelForm.url = ''
+    channelForm.token = ''
+  } catch (e) { channelError.value = e.message }
+  finally { savingChannel.value = false }
+}
+async function toggleChannel(c) {
+  channelError.value = ''
+  try {
+    await MissionRepository.saveNotificationChannel(c.channel_id, {
+      type: c.type, enabled: !c.enabled, target: c.target, options: c.options || {},
+      events: c.events || [],
+    })
+    await loadMyChannels()
+  } catch (e) { channelError.value = e.message }
+}
+async function removeChannel(channelId) {
+  channelError.value = ''
+  try {
+    await MissionRepository.deleteNotificationChannel(channelId)
+    await loadMyChannels()
+  } catch (e) { channelError.value = e.message }
+}
 
 // 两种传输模式的默认填写示例；用户未手动改配置时，切换传输方式会自动切换示例。
 const CONFIG_EXAMPLES = {
@@ -246,7 +328,10 @@ async function onTestMcp(c) {
   }
 }
 
-onMounted(() => { if (!store.authBlocked && !store.connectors.builtins.length) store.loadConnectors() })
+onMounted(() => {
+  if (!store.authBlocked && !store.connectors.builtins.length) store.loadConnectors()
+  loadMyChannels()
+})
 </script>
 
 <style scoped>
@@ -302,4 +387,14 @@ onMounted(() => { if (!store.authBlocked && !store.connectors.builtins.length) s
 .cx-field > span { font-size: var(--fs-11); color: var(--muted); }
 .cx-field input, .cx-field select, .cx-field textarea { padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; font-size: var(--fs-12); font-family: var(--sans); color: var(--ink); background: #fff; resize: vertical; }
 .cx-modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.my-channels { padding: 14px 16px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); margin-bottom: 18px; }
+.cx-channel-hint { font-size: var(--fs-11); color: var(--muted); margin: 0 0 10px; line-height: 1.5; }
+.cx-channel-hint code { font-family: var(--mono, monospace); background: var(--bg); padding: 1px 4px; border-radius: 3px; }
+.cx-channel-list { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
+.cx-channel-row { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); }
+.cx-channel-name { flex: 1; font-size: var(--fs-12); color: var(--ink); }
+.cx-channel-type, .cx-channel-status { font-size: var(--fs-11); color: var(--muted); }
+.cx-channel-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.cx-channel-input { min-width: 150px; flex: 1; padding: 7px 10px; border: 1px solid var(--line); border-radius: 6px; font-size: var(--fs-12); color: var(--ink); background: #fff; }
+.cx-channel-error { font-size: var(--fs-11); color: #B42318; margin: 8px 0 0; }
 </style>

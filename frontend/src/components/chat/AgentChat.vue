@@ -44,7 +44,7 @@
                 <span>{{ m.role === 'user' ? '我' : (displayAgentName(m.agentName || '') || agentName) }}</span>
                 <time v-if="m.at" class="msg-time">{{ formatTime(m.at) }}</time>
               </div>
-              <div class="bubble left-bubble" :class="{ 'has-card': !!(m.workflow_card || m.approval_card) }">
+              <div class="bubble left-bubble" :class="{ 'has-card': !!(m.workflow_card || m.approval_card || m.decision_card) }">
                 <div v-if="m.workflow_card" class="wf-card">
                   <div class="wf-card-head">
                     <button type="button" class="wf-card-title wf-card-link"
@@ -109,12 +109,33 @@
                     <button type="button" class="wf-card-btn is-reject" :disabled="toolBusy === i" @click="decideToolCard(i, 'reject')">拒绝</button>
                   </div>
                 </div>
-                <template v-if="!m.workflow_card && !m.approval_card">
+                <div v-if="m.decision_card" class="wf-card approval-card decision-card">
+                  <div class="wf-card-head">
+                    <span class="wf-card-title">要我定什么</span>
+                    <span class="wf-card-status" :class="'is-' + m.decision_card.status">{{ decisionStatus(m.decision_card.status) }}</span>
+                  </div>
+                  <div class="wf-card-summary">{{ m.decision_card.question }}</div>
+                  <div v-if="m.decision_card.context" class="wf-card-summary">怎么了：{{ m.decision_card.context }}</div>
+                  <div v-if="m.decision_card.suggestion" class="wf-card-summary">建议：{{ m.decision_card.suggestion }}</div>
+                  <div v-if="m.decision_card.status === 'decided'" class="wf-card-summary">
+                    已选：{{ m.decision_card.option_label || m.decision_card.option }}
+                  </div>
+                  <div v-else-if="m.decision_card.status === 'waiting'" class="wf-card-actions">
+                    <button
+                      v-for="opt in (m.decision_card.options || [])" :key="opt.id"
+                      type="button" class="wf-card-btn"
+                      :class="opt.recommended ? 'is-approve' : 'is-reject'"
+                      :disabled="decisionBusy === i"
+                      @click="respondDecisionCard(i, opt.id)"
+                    >{{ opt.id }}. {{ opt.label }}</button>
+                  </div>
+                </div>
+                <template v-if="!m.workflow_card && !m.approval_card && !m.decision_card">
                   <img v-if="m.image" :src="m.image" class="msg-image" alt="AI 返回图片" @click="previewSrc = m.image" />
                   <a v-if="m.file" :href="m.file.url" :download="m.file.name" class="msg-file">📎 {{ m.file.name }} <small v-if="m.file.size">{{ formatSize(m.file.size) }}</small></a>
                 </template>
                 <!-- 终态结论消息（workflow_result_for）也要显示正文；进度卡只显示卡片，不重复状态文本 -->
-                <div v-if="m.text && (!m.workflow_card && !m.approval_card || m.workflow_result_for)" class="md-content">
+                <div v-if="m.text && (!m.workflow_card && !m.approval_card && !m.decision_card || m.workflow_result_for)" class="md-content">
                     <template v-for="(b, bi) in view(m).blocks" :key="bi">
                       <h4 v-if="b.type === 'h'" class="md-h">
                         <span v-for="(seg, si) in b.segments" :key="si" :class="{ 'is-bold': seg.bold }">{{ seg.text }}</span>
@@ -295,6 +316,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { answerView } from '@/domain/flowArtifact.js'
 import { useMissionStore } from '@/stores/mission.js'
+import { MissionRepository } from '@/services/repository.js'
 import { useSkillEditor } from '@/composables/useSkillEditor.js'
 import CaseAnalysisView from '@/components/chat/CaseAnalysisView.vue'
 
@@ -318,6 +340,7 @@ const previewSrc = ref('')
 const cardBusy = ref(-1)
 const cardReasons = ref({})
 const toolBusy = ref(-1)
+const decisionBusy = ref(-1)
 const toolReasons = ref({})
 const toolScopes = ref({})
 let cardTimer = null
@@ -355,6 +378,31 @@ async function decideToolCard(index, decision) {
     await store.decideToolApprovalCard(index, decision, reason, scope)
     toolReasons.value[index] = ''
   } finally { toolBusy.value = -1 }
+}
+
+function decisionStatus(status) {
+  return ({ waiting: '待你决定', decided: '已决定' })[status] || status || ''
+}
+
+async function respondDecisionCard(index, option) {
+  const card = store.chatMessages[index]?.decision_card
+  if (!card?.decision_id) return
+  decisionBusy.value = index
+  try {
+    const out = await MissionRepository.respondDecision(card.decision_id, {
+      option, token: card.confirm_token || '',
+    })
+    if (out?.status === 'decided') {
+      store.chatMessages[index].decision_card = {
+        ...card, status: 'decided', option,
+        option_label: out.decision?.option_label || option,
+      }
+    } else {
+      store.showToast(`决定未记录：${out?.reason || '请重新登录后再试'}`, 'error')
+    }
+  } catch (e) {
+    store.showToast(`决定提交失败：${e.message}`, 'error')
+  } finally { decisionBusy.value = -1 }
 }
 
 const TERMINAL_RUN_STATUSES = new Set(['succeeded', 'failed', 'cancelled', 'rejected'])

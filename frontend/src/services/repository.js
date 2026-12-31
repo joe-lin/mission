@@ -175,6 +175,15 @@ export const MissionRepository = {
     { decision, reason, scope },
   ),
 
+  // C 端决策通知流：用户自建通知渠道 + 一句话小卡确认
+  listNotificationChannels: () => list('/decisions/notification-channels'),
+  saveNotificationChannel: (channelId, body) => put(`/decisions/notification-channels/${encodeURIComponent(channelId)}`, body),
+  deleteNotificationChannel: (channelId) => del(`/decisions/notification-channels/${encodeURIComponent(channelId)}`),
+  requestDecision: (body) => post('/decisions', body),
+  getDecision: (decisionId) => list(`/decisions/${encodeURIComponent(decisionId)}`),
+  respondDecision: (decisionId, body) => post(`/decisions/${encodeURIComponent(decisionId)}/respond`, body),
+  revokeStandingDecision: (boundHash) => post('/decisions/revoke', { bound_hash: boundHash }),
+
   // 定时器
   listTimers: () => list('/timers'),
   createTimer: (timer) => post('/timers', timer),

@@ -113,6 +113,21 @@ audit_retention:
   heartbeat_retention_days: 7
   alert_rules_file: "logwatch/alert_rules.yaml"
 
+# C 端决策通知流（先问清单 → 定过了 → 问过了 → 一句话小卡 → 本人确认 → 决定记录 → 新事件）
+# 角色 member/operator/admin 只决定 Mission 管理按钮与全局配置权限，
+# 普通登录用户可自主确认自己的高风险动作与设置自己的通知渠道。
+decision_flow:
+  ask_categories:
+    - "data:delete"        # 删文件/删除数据
+    - "outbound:send"      # 支付/外发/发布
+    - "payment"            # 支付语义分类（复用现有 scope，不新增 Logto scope）
+    - "human_gate"         # 工作流人工决策节点
+    - "config:global"      # 全局管理动作（仍需 admin 执行）
+  ttl_s: 1800
+  standing_rule_ttl_s: 2592000
+  admin_only_scopes: [config:global, script:net_whitelist, approval:grant_always, approval:revoke]
+  notify_events: [decision_request, attention, consecutive_failure, disconnect, timer, source_alert]
+
 # 外发通道策略（default_effect: deny；正文/标题参与审批 hash）
 outbound:
   default_effect: deny

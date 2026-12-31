@@ -207,6 +207,13 @@ def _check_approver(*, scope: str, owner_ref: str, actor_ref: str) -> None:
         raise PermissionError("不允许自批 scope=always 授权（含 admin）")
     principal = principal_scope.current()
     if principal is not None:
+        # C 端语义：member/operator/admin 只决定 Mission 管理按钮与全局配置权限；
+        # 登录用户可自主确认自己发起的 once/session 风险操作，always 仍禁自批。
+        if (
+            scope in ("once", "session") and actor_ref and actor_ref == owner_ref
+            and principal.owner_ref == actor_ref
+        ):
+            return
         required = "approval:grant_always" if scope == "always" else "approval:decide"
         if required not in principal.scopes:
             raise PermissionError(f"审批人缺少 {required} scope")

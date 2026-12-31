@@ -30,7 +30,7 @@ from sqlalchemy import text
 
 from app.api.v1 import (
     approvals, auth, memory, agents, workflow, runtime_ops, timers, sources,
-    agent_adapters, connectors, event_inbox, chat, cli, trace, privacy,
+    agent_adapters, connectors, event_inbox, chat, cli, trace, privacy, decisions,
 )
 from agent.runtime.contracts import AgentRateLimitError, AgentRunError
 from dependencies import get_current_user, require_agent_token
@@ -241,6 +241,7 @@ app.include_router(agent_adapters.router, prefix="/api/v1", dependencies=_auth_d
 app.include_router(connectors.router, prefix="/api/v1", dependencies=_auth_deps)
 app.include_router(event_inbox.router, prefix="/api/v1", dependencies=_auth_deps)
 app.include_router(approvals.router, prefix="/api/v1", dependencies=_auth_deps)
+app.include_router(decisions.router, prefix="/api/v1", dependencies=_auth_deps)
 # CLI/脚本：只用 X-Agent-Token 鉴权（配置时），不要求浏览器 BFF 会话。
 app.include_router(cli.router, prefix="/api/v1", dependencies=[Depends(require_agent_token)])
 

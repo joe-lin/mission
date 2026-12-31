@@ -117,14 +117,21 @@ async def deliver(
     message: ChannelMessage,
     *,
     channel: str = "",
+    targets: list[tuple[str, dict[str, Any]]] | None = None,
+    approval_exempt: bool = False,
     session: AsyncSession | None = None,
     actor_ref: str = "",
     request_id: str = "",
 ) -> list[DeliveryResult]:
-    """按配置分发通知；channel 指定时只投递该通道（仍需在注册表内）。"""
+    """按配置分发通知；targets 可指定用户级渠道，channel 指定时只投递该通道。
+
+    approval_exempt 仅用于系统向已登录本人发起的「决策确认小卡」：
+    这类消息不是业务外发，不以 OutboundPolicy 的 always 正文审批为前提（否则死锁），
+    但仍是用户显式绑定渠道 + 一次性签名确认 + 全量 outbound_delivery 审计。
+    """
     if not _registry:
         _load_builtins()
-    targets = configured()
+    targets = list(targets) if targets is not None else configured()
     if channel:
         targets = [(n, o) for n, o in targets if n == channel]
         if not targets and channel == "local_event":
@@ -140,7 +147,7 @@ async def deliver(
         # P2 ①：外发通道必须先过 OutboundPolicy（正文绑定审批 + scope 校验）
         context_id = ""
         approval_id = ""
-        if name != "local_event":
+        if name != "local_event" and not approval_exempt:
             from app.core.outbound_policy import authorize as authorize_outbound, check as check_outbound
             from app.core.principal import principal_scope
 

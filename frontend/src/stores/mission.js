@@ -589,6 +589,8 @@ export const useMissionStore = defineStore('mission', {
           ...(m.image ? { image: m.image } : {}),
           ...(m.file ? { file: m.file } : {}),
           ...(m.workflow_card ? { workflow_card: m.workflow_card } : {}),
+          ...(m.approval_card ? { approval_card: m.approval_card } : {}),
+          ...(m.decision_card ? { decision_card: m.decision_card } : {}),
           ...(m.workflow_result_for ? { workflow_result_for: m.workflow_result_for } : {}),
         }))
         const g = this.groupSessions.find(x => x.id === gid)
@@ -628,10 +630,25 @@ export const useMissionStore = defineStore('mission', {
         let added = 0
         for (const m of incoming) {
           // 只补带卡片/结论的助手消息；普通 user/assistant 文本一律以本地为准。
-          const isCard = !!m?.workflow_card || !!m?.approval_card || !!m?.workflow_result_for
+          const isCard = !!m?.workflow_card || !!m?.approval_card || !!m?.decision_card || !!m?.workflow_result_for
           if (!isCard) continue
-          const key = String(m.workflow_result_for || m?.workflow_card?.run_id || '')
+          const key = String(m.workflow_result_for || m?.decision_card?.decision_id || m?.workflow_card?.run_id || '')
           const runId = String(m?.workflow_card?.run_id || '')
+          // 决策小卡按 decision_id 原地更新（waiting → decided），避免重复卡片
+          if (m?.decision_card?.decision_id) {
+            const idx = this.chatMessages.findIndex(
+              x => String(x?.decision_card?.decision_id || '') === m.decision_card.decision_id
+            )
+            if (idx >= 0) {
+              this.chatMessages.splice(idx, 1, {
+                ...this.chatMessages[idx],
+                decision_card: m.decision_card,
+                text: m.text || this.chatMessages[idx].text,
+              })
+              have.add(key)
+              continue
+            }
+          }
           // 先按 run_id 判定同 run 状态更新，再按 workflow_result_for 去重：
           // 否则终态结果卡先写入后，同一 run 的后续卡片会被 have 命中跳过而残留旧状态。
           if (runId && haveRun.has(runId)) {
@@ -655,6 +672,7 @@ export const useMissionStore = defineStore('mission', {
             name: m.agent_name || 'Mission',
             ...(m.workflow_card ? { workflow_card: m.workflow_card } : {}),
             ...(m.approval_card ? { approval_card: m.approval_card } : {}),
+            ...(m.decision_card ? { decision_card: m.decision_card } : {}),
             ...(m.workflow_result_for ? { workflow_result_for: m.workflow_result_for } : {}),
           })
           if (key) have.add(key)
