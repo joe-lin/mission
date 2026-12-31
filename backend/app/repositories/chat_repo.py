@@ -1293,7 +1293,11 @@ async def delete_chat_session(
 async def list_chat_sessions(
     session: AsyncSession, actor_ref: str | None = None, *, limit: int = 200,
 ) -> list[dict]:
-    """列出本人的 active 会话目录（每个 session_id 取最新一行，墓碑跳过）。"""
+    """列出本人的 active 会话目录（每个 session_id 取最新一行，墓碑跳过）。
+
+    会话目录是个人对话元数据：严格按 owner 隔离，不走 _scoped_stmt 的
+    admin 全量旁路（否则 admin 登录会在聊天窗口看到所有用户的会话）。
+    """
     actor = _scope(actor_ref)
     stmt = (
         select(AuditLog)
@@ -1306,7 +1310,11 @@ async def list_chat_sessions(
         .order_by(AuditLog.id.desc())
         .limit(max(1, min(int(limit or 200), 1000)))
     )
-    rows = (await session.execute(_scoped_stmt(stmt, actor))).scalars().all()
+    stmt = stmt.where(or_(
+        AuditLog.owner_ref == actor,
+        and_(AuditLog.owner_ref.is_(None), AuditLog.actor_ref == actor),
+    ))
+    rows = (await session.execute(stmt)).scalars().all()
     seen: set[str] = set()
     out: list[dict] = []
     for row in rows:

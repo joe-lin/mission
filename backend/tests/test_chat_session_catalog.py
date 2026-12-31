@@ -65,6 +65,27 @@ async def test_catalog_owner_isolation(db_session):
 
 
 @pytest.mark.asyncio
+async def test_admin_principal_cannot_see_others_catalog(db_session):
+    """回归：会话目录是个人对话元数据，config:global 不得走 _scoped_stmt 的 admin 全量旁路。"""
+    from app.core.principal import Principal, principal_scope
+
+    await chat_repo.save_chat_session(
+        db_session, session_id="chat-a", name="A 的会话", actor_ref="user-a"
+    )
+    admin = Principal(
+        kind="user", id="admin-sub", actor_ref="user:admin-sub",
+        scopes=frozenset({"config:global"}),
+    )
+    token = principal_scope.bind(admin)
+    try:
+        assert await chat_repo.list_chat_sessions(db_session, "user:admin-sub") == []
+    finally:
+        principal_scope.reset(token)
+    # 本人仍可见
+    assert [s["session_id"] for s in await chat_repo.list_chat_sessions(db_session, "user-a")] == ["chat-a"]
+
+
+@pytest.mark.asyncio
 async def test_api_crud_and_owner_guard(app_client, db_session, monkeypatch):
     import app.api.v1.agents as agents_api
 
