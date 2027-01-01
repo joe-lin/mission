@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from datetime import datetime
 
 from agent.llm.service import llm_service
 from agent.runtime.contracts import RunMode
@@ -84,6 +85,7 @@ def build_plain_chat_prompt(
         else "你未登记具体模型代号，不要编造代号，可说明自己是 Mission 的智能助手。"
     )
     lines = [
+        f"当前日期：{datetime.now().strftime('%Y-%m-%d')}。涉及今天的实时信息（如天气、行情、新闻）请调用检索工具后再回答，不要凭训练记忆判断日期先后。",
         "你是 Mission 的智能助手，现在处于普通聊天模式。",
         f"身份口径：{identity}",
         "要求：",
@@ -121,6 +123,7 @@ def build_agent_chat_prompt(
     if not (persona_prompt or "").strip():
         return build_plain_chat_prompt(user_message, "", transcript, global_memory)
     lines = [
+        f"当前日期：{datetime.now().strftime('%Y-%m-%d')}。",
         f"【你的角色与人设】\n{persona_prompt.strip()}",
         "",
         f"现在你以「{agent_name}」的身份在群里被点名发言。要求：",
