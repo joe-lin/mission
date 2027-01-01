@@ -255,6 +255,20 @@ async def refresh(request: Request):
     return response
 
 
+async def _invalidate_current_principal(request: Request) -> None:
+    """显式撤销当前 Principal（共享存储，多副本立即生效）。"""
+    principal = getattr(request.state, "principal", None)
+    if principal is None:
+        return
+    try:
+        from models import AsyncSessionFactory
+        from app.core.principal_invalidation import invalidate
+        async with AsyncSessionFactory() as s:
+            await invalidate(s, principal=principal, reason="sign_out", actor_ref=principal.actor_ref)
+    except Exception:
+        logger.exception("[auth] principal invalidate failed")
+
+
 @router.get("/sign-out")
 async def sign_out(request: Request):
     sid = sid_from_request(request)
@@ -263,16 +277,31 @@ async def sign_out(request: Request):
     except Exception:
         logger.exception("[auth] sign_out failed")
         url = LOGTO_POST_LOGOUT_REDIRECT_URI
-    # 显式撤销当前 Principal（共享存储，多副本立即生效）
-    principal = getattr(request.state, "principal", None)
-    if principal is not None:
-        try:
-            from models import AsyncSessionFactory
-            from app.core.principal_invalidation import invalidate
-            async with AsyncSessionFactory() as s:
-                await invalidate(s, principal=principal, reason="sign_out", actor_ref=principal.actor_ref)
-        except Exception:
-            logger.exception("[auth] sign_out invalidate failed")
+    await _invalidate_current_principal(request)
+    clear_session(request)
+    response = RedirectResponse(url, status_code=302)
+    delete_cookie(response)
+    return response
+
+
+@router.get("/switch-account")
+async def switch_account(request: Request):
+    """切换账户：撤销当前会话并结束 Logto SSO 会话，回跳后直接进入登录页。
+
+    与 sign_out 的差异仅在最终回跳：post_logout 回调到 /auth/sign-in，
+    形成「登出 → 登录页」闭环，无需落地后再手动点登录。Logto 控制台
+    需把 <站点>/api/v1/auth/sign-in 加入应用的「登出后重定向 URI」；
+    未配置时 Logto 会拒绝该回跳，走 fallback 仍落到登录页（此时 SSO
+    会话可能未注销，Logto 侧或需二次确认账户）。
+    """
+    sid = sid_from_request(request)
+    sign_in_url = LOGTO_BASE_URL + "/api/v1/auth/sign-in"
+    try:
+        url = await _client(sid or "anonymous").signOut(sign_in_url)
+    except Exception:
+        logger.exception("[auth] switch_account signOut failed")
+        url = sign_in_url
+    await _invalidate_current_principal(request)
     clear_session(request)
     response = RedirectResponse(url, status_code=302)
     delete_cookie(response)

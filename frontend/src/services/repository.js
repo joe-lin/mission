@@ -58,6 +58,7 @@ export const MissionRepository = {
   authRefresh: () => post('/auth/refresh', {}),
   signInUrl: () => `${API_BASE}/auth/sign-in`,
   signOutUrl: () => `${API_BASE}/auth/sign-out`,
+  switchAccountUrl: () => `${API_BASE}/auth/switch-account`,
   // 事件收件箱
   async listEvents(params = {}) {
     const q = new URLSearchParams()

@@ -220,3 +220,57 @@ async def test_get_current_user_compat_and_guard(monkeypatch):
     with pytest.raises(AppError) as exc:
         await get_current_user(req)
     assert exc.value.http_status == 401
+
+
+@pytest.mark.asyncio
+async def test_switch_account_redirects_to_sign_in(monkeypatch):
+    """切换账户：撤销会话并回跳登录页，而不是落回应用首页。"""
+
+    class _FakeSwitchClient:
+        def __init__(self):
+            self.signed_out_url = ""
+
+        async def signOut(self, url):
+            self.signed_out_url = url
+            return "https://auth.example.com/oidc/session/end?post_logout_redirect_uri=x"
+
+    client = _FakeSwitchClient()
+    monkeypatch.setattr(auth_module, "_client", lambda _sid: client)
+    monkeypatch.setattr(auth_module, "LOGTO_BASE_URL", "https://auth.example.com")
+
+    class _State:
+        principal = None
+
+    class _Request:
+        cookies = {}
+        state = _State()
+
+    response = await auth_module.switch_account(_Request())
+    assert response.status_code == 302
+    # 302 落点是 Logto end-session 页；post_logout 回跳参数指向登录页。
+    assert "session/end" in response.headers["location"]
+    assert client.signed_out_url.endswith("/api/v1/auth/sign-in")
+
+
+@pytest.mark.asyncio
+async def test_switch_account_falls_back_to_sign_in_on_error(monkeypatch):
+    """Logto signOut 异常时仍应回跳登录页，保证切换链路不断。"""
+    from fastapi import HTTPException
+
+    class _BrokenClient:
+        async def signOut(self, url):
+            raise RuntimeError("logto unreachable")
+
+    monkeypatch.setattr(auth_module, "_client", lambda _sid: _BrokenClient())
+    monkeypatch.setattr(auth_module, "LOGTO_BASE_URL", "https://auth.example.com")
+
+    class _State:
+        principal = None
+
+    class _Request:
+        cookies = {}
+        state = _State()
+
+    response = await auth_module.switch_account(_Request())
+    assert response.status_code == 302
+    assert response.headers["location"] == "https://auth.example.com/api/v1/auth/sign-in"

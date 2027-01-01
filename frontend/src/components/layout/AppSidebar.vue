@@ -18,6 +18,7 @@ function toggleUserMenu() { userMenuOpen.value = !userMenuOpen.value }
 function closeUserMenu() { userMenuOpen.value = false }
 function signIn() { closeUserMenu(); window.location.assign(MissionRepository.signInUrl()) }
 function signOut() { closeUserMenu(); window.location.assign(MissionRepository.signOutUrl()) }
+function switchAccount() { closeUserMenu(); window.location.assign(MissionRepository.switchAccountUrl()) }
 function changePassword() { closeUserMenu(); if (store.accountPasswordUrl) window.location.assign(store.accountPasswordUrl) }
 function forgotPassword() { closeUserMenu(); if (store.forgotPasswordUrl) window.location.assign(store.forgotPasswordUrl) }
 function onBrandClick() { if (collapsed.value) collapsed.value = false }
@@ -86,6 +87,9 @@ const items = [
           <div class="pop-actions">
             <button v-if="store.authUser && store.accountPasswordUrl" type="button" class="pop-item" @click="changePassword">
               <span class="pop-ico" aria-hidden="true">🔑</span><span class="pop-text">修改密码</span><span class="pop-arrow" aria-hidden="true">›</span>
+            </button>
+            <button v-if="store.authUser" type="button" class="pop-item" @click="switchAccount">
+              <span class="pop-ico" aria-hidden="true">🔄</span><span class="pop-text">切换账户</span><span class="pop-arrow" aria-hidden="true">›</span>
             </button>
             <button v-if="store.authUser" type="button" class="pop-item is-danger" @click="signOut">
               <span class="pop-ico" aria-hidden="true">↪</span><span class="pop-text">退出登录</span>
