@@ -74,7 +74,10 @@ describe('聊天窗口 session 绑定钉钉会话', () => {
     vi.spyOn(store, 'loadChatHistory').mockResolvedValue()
     vi.spyOn(MissionRepository, 'getDingtalkChatBinding').mockResolvedValue({ binding: null })
     vi.spyOn(MissionRepository, 'listDingtalkRecentChannels').mockResolvedValue({
-      channels: [{ conversation_id: 'cidA', channel: 'dingtalk:cidA', bound: false }],
+      channels: [{
+        conversation_id: 'cidA', channel: 'dingtalk:cidA', bound: false,
+        title: '产品讨论群', chat_type: '2', last_sender: '乔', last_text: '帮我总结一下',
+      }],
     })
     const bind = vi.spyOn(store, 'bindDingtalkChatSession').mockResolvedValue({
       session_id: session.id, conversation_id: 'cidA', channel: 'dingtalk:cidA', mode: 'relay',
@@ -87,10 +90,19 @@ describe('聊天窗口 session 绑定钉钉会话', () => {
     await w.find('.dt-bind-btn').trigger('click')
     await flushPromises()
     expect(w.find('.dt-bind-box').exists()).toBe(true)
-    expect(w.findAll('#dt-recent option').length).toBeGreaterThan(1)
 
-    await w.find('#dt-recent').setValue('cidA')
-    await w.find('#dt-recent').trigger('change')
+    // 联想列表：聚焦输入框即弹最近会话，显示群名与最后消息（openworker ChannelPicker 式）
+    await w.find('#dt-cid').trigger('focus')
+    await flushPromises()
+    const suggestions = w.findAll('.dt-suggest-item')
+    expect(suggestions.length).toBe(1)
+    expect(suggestions[0].text()).toContain('产品讨论群')
+    expect(suggestions[0].text()).toContain('帮我总结一下')
+
+    // 点选联想项回填 cid，绑定提交携带所选会话
+    await suggestions[0].trigger('mousedown', { preventDefault: () => {} })
+    await flushPromises()
+    expect(w.find('#dt-cid').element.value).toBe('产品讨论群') // 失焦态显示群名而非裸 cid
     await w.find('.dt-bind-box .rename-ok').trigger('click')
     await flushPromises()
     expect(bind).toHaveBeenCalledWith(expect.objectContaining({

@@ -887,21 +887,52 @@ async def get_dingtalk_session_webhooks(session: AsyncSession) -> dict[str, str]
     raw = data.get("webhooks")
     if not isinstance(raw, dict):
         return {}
-    return {str(k): str(v) for k, v in raw.items() if k and v}
+    # 兼容历史 str 值与增强后的 dict 值（dict 里 webhook 字段才是地址）。
+    out: dict[str, str] = {}
+    for k, v in raw.items():
+        if isinstance(v, dict):
+            v = v.get("webhook")
+        if k and v:
+            out[str(k)] = str(v)
+    return out
+
+
+async def get_dingtalk_channel_meta(session: AsyncSession) -> dict[str, dict]:
+    """读取钉钉会话元信息（群名/单聊标记/最近发送者与消息，来自入站消息）。"""
+    row = await latest_app_config(session, "dingtalk_session_webhooks")
+    if row is None:
+        return {}
+    raw = payload(row).get("meta")
+    return {str(k): dict(v) for k, v in raw.items() if isinstance(v, dict)} if isinstance(raw, dict) else {}
 
 
 async def save_dingtalk_session_webhook(
     session: AsyncSession, chat_id: str, webhook: str, *,
-    actor_ref: str = "", request_id: str = "",
+    meta: dict | None = None, actor_ref: str = "", request_id: str = "",
 ) -> None:
-    """持久化单条会话 webhook（读最新→合并→append 新行），不改历史。"""
+    """持久化单条会话 webhook（读最新→合并→append 新行），不改历史。
+
+    meta 是入站消息携带的会话元信息（title/chat_type/last_sender/last_text），
+    用于前端绑定弹窗的「群名联想」；缺省时仅更新 webhook、保留已有 meta。
+    """
     if not chat_id or not webhook:
         return
-    current = await get_dingtalk_session_webhooks(session)
-    current[str(chat_id)] = str(webhook)
+    row = await latest_app_config(session, "dingtalk_session_webhooks")
+    data = payload(row) if row is not None else {}
+    webhooks = dict(data.get("webhooks") or {})
+    # 兼容历史 str 值：统一收敛为 dict 存储（webhook + meta）。
+    for k, v in list(webhooks.items()):
+        if not isinstance(v, dict):
+            webhooks[k] = {"webhook": str(v)}
+    metas = dict(data.get("meta") or {})
+    cid = str(chat_id)
+    webhooks[cid] = {"webhook": str(webhook)}
+    if meta:
+        prev = metas.get(cid) if isinstance(metas.get(cid), dict) else {}
+        metas[cid] = {**prev, **{k: str(v or "") for k, v in meta.items()}, "at": _now()}
     await insert_app_config(
         session, "dingtalk_session_webhooks",
-        {"action": "dingtalk_state", "webhooks": current, "at": _now()},
+        {"action": "dingtalk_state", "webhooks": webhooks, "meta": metas, "at": _now()},
         actor_ref=actor_ref, request_id=request_id,
     )
     await session.commit()
@@ -1165,8 +1196,13 @@ async def list_dingtalk_chat_bindings(
 async def list_recent_dingtalk_channels(
     session: AsyncSession, *, limit: int = 20,
 ) -> list[dict]:
-    """基于已见过的 sessionWebhook 返回候选钉钉会话（脱敏，不返回 webhook URL）。"""
+    """基于已见过的 sessionWebhook 返回候选钉钉会话（脱敏，不返回 webhook URL）。
+
+    附带入站消息记录的元信息（群名/单聊标记/最近发送者与消息），
+    前端绑定弹窗据此做「群名联想」，用户无需手动找 conversationId。
+    """
     webhooks = await get_dingtalk_session_webhooks(session)
+    metas = await get_dingtalk_channel_meta(session)
     cap = max(1, min(int(limit or 20), 50))
     bindings = await list_dingtalk_chat_bindings(session, actor_ref=None, limit=500)
     by_cid = {b["conversation_id"]: b for b in bindings}
@@ -1174,10 +1210,15 @@ async def list_recent_dingtalk_channels(
     out: list[dict] = []
     for cid in list(reversed(list(webhooks.keys())))[:cap]:
         binding = by_cid.get(cid)
+        meta = metas.get(cid) or {}
         out.append({
             "conversation_id": cid,
             "channel": f"dingtalk:{cid}",
-            "last_seen_at": "",
+            "title": str(meta.get("title") or ""),
+            "chat_type": str(meta.get("chat_type") or ""),
+            "last_sender": str(meta.get("last_sender") or ""),
+            "last_text": str(meta.get("last_text") or "")[:80],
+            "last_seen_at": str(meta.get("at") or ""),
             "bound": binding is not None,
             "bound_session_id": binding["session_id"] if binding else "",
         })

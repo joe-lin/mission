@@ -31,17 +31,46 @@
           </div>
           <template v-if="!binding">
             <div class="dt-field">
-              <label for="dt-recent">最近钉钉会话</label>
-              <select id="dt-recent" v-model="selectedChannel" class="dt-input" @change="onSelectChannel">
-                <option value="">手动输入会话 ID</option>
-                <option v-for="c in store.dingtalkRecentChannels" :key="c.conversation_id" :value="c.conversation_id">
-                  {{ c.conversation_id }}{{ c.bound ? '（已绑定）' : '' }}
-                </option>
-              </select>
-            </div>
-            <div class="dt-field">
-              <label for="dt-cid">conversationId</label>
-              <input id="dt-cid" v-model.trim="conversationId" class="dt-input" placeholder="例如 cidXXXXXX" maxlength="160" />
+              <label for="dt-cid">钉钉会话</label>
+              <div class="dt-picker" ref="pickerWrap">
+                <input
+                  id="dt-cid"
+                  class="dt-input"
+                  :value="cidDisplay"
+                  :title="conversationId"
+                  placeholder="搜索最近会话，或粘贴 cid 开头的会话 ID"
+                  autocomplete="off"
+                  maxlength="160"
+                  @focus="onCidFocus"
+                  @input="onCidInput"
+                  @blur="pickerFocused = false"
+                  @keydown.esc="pickerOpen = false"
+                />
+                <div v-if="pickerOpen && filteredChannels.length" class="dt-suggest" role="listbox">
+                  <button
+                    v-for="c in filteredChannels" :key="c.conversation_id"
+                    type="button" class="dt-suggest-item" role="option"
+                    @mousedown.prevent="pickChannel(c)"
+                  >
+                    <span class="dt-suggest-row">
+                      <span class="dt-suggest-name">{{ channelLabel(c) }}</span>
+                      <span
+                        v-if="c.bound"
+                        class="dt-bound-badge"
+                        :title="boundTip(c)"
+                      >{{ boundLabel(c) }}</span>
+                      <span class="dt-suggest-cid">{{ c.conversation_id }}</span>
+                    </span>
+                    <span v-if="c.last_text" class="dt-suggest-text">
+                      {{ c.last_sender ? `${c.last_sender}：` : '' }}{{ c.last_text }}
+                    </span>
+                  </button>
+                </div>
+              </div>
+              <p class="dt-help">
+                不用找 ID：在钉钉群或单聊里 @机器人 发一条消息，几秒后这里就会出现该会话；
+                也可以直接粘贴 cid 开头的会话 ID。
+              </p>
             </div>
             <div class="dt-field">
               <label for="dt-bot">Bot 标识（可选）</label>
@@ -73,7 +102,7 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import AgentChat from '@/components/chat/AgentChat.vue'
 import ConversationList from '@/components/chat/ConversationList.vue'
 import { useMissionStore } from '@/stores/mission.js'
@@ -89,10 +118,71 @@ const currentSessionName = computed(() => (
 ))
 const binding = computed(() => store.dingtalkBinding)
 const bindOpen = ref(false)
-const selectedChannel = ref('')
 const conversationId = ref('')
 const botId = ref('')
 const mode = ref('relay')
+
+// —— 会话联想（参考 openworker ChannelPicker：单一输入框 + 聚焦弹最近会话）——
+const pickerWrap = ref(null)
+const pickerOpen = ref(false)
+const pickerFocused = ref(false)
+const pickedNames = ref({}) // cid -> 展示名（选中或回显时记忆，失焦显示名而非 cid）
+
+const filteredChannels = computed(() => {
+  const q = conversationId.value.trim().toLowerCase()
+  const rows = store.dingtalkRecentChannels || []
+  if (!q) return rows
+  return rows.filter((c) =>
+    (c.conversation_id || '').toLowerCase().includes(q)
+    || (c.title || '').toLowerCase().includes(q)
+    || (c.last_sender || '').toLowerCase().includes(q)
+    || (c.last_text || '').toLowerCase().includes(q)
+  )
+})
+
+function channelLabel(c) {
+  if (c.title) return c.title
+  if (c.chat_type === '1') return `单聊 · ${c.last_sender || '私聊'}`
+  return c.conversation_id
+}
+
+function boundLabel(c) {
+  const sid = c.bound_session_id || ''
+  if (sid && sid === store.currentChatSessionId) return '本会话'
+  const s = store.aiSessions.find((x) => x.id === sid)
+  return s ? `已绑定：${s.name}` : '已绑定其他会话'
+}
+function boundTip(c) {
+  return boundLabel(c) === '本会话' ? '当前聊天窗口已绑定该会话' : '该钉钉会话已绑定其他聊天窗口，再次绑定将转移'
+}
+
+const cidDisplay = computed(() => {
+  if (pickerFocused.value) return conversationId.value
+  const known = pickedNames.value[conversationId.value]
+    || (store.dingtalkRecentChannels || []).find((c) => c.conversation_id === conversationId.value)
+  return known ? (typeof known === 'string' ? known : channelLabel(known)) : conversationId.value
+})
+
+function onCidFocus() { pickerFocused.value = true; pickerOpen.value = true }
+function onCidInput(e) {
+  conversationId.value = String(e.target.value || '').trim()
+  pickerOpen.value = true
+}
+function pickChannel(c) {
+  conversationId.value = c.conversation_id
+  pickedNames.value = { ...pickedNames.value, [c.conversation_id]: channelLabel(c) }
+  pickerOpen.value = false
+  pickerFocused.value = false
+}
+// 点击弹窗其它区域时收起联想列表（mousedown + wrap 判定，避免先于选项触发）
+function _onDocMouseDown(e) {
+  if (pickerWrap.value && !pickerWrap.value.contains(e.target)) pickerOpen.value = false
+}
+watch(pickerOpen, (open) => {
+  if (open) document.addEventListener('mousedown', _onDocMouseDown)
+  else document.removeEventListener('mousedown', _onDocMouseDown)
+})
+onBeforeUnmount(() => document.removeEventListener('mousedown', _onDocMouseDown))
 
 watch(() => store.currentChatSessionId, () => { bindOpen.value = false })
 
@@ -114,7 +204,6 @@ onMounted(async () => {
 async function openBind() {
   bindOpen.value = true
   store.dingtalkBindingError = ''
-  selectedChannel.value = ''
   conversationId.value = binding.value?.conversation_id || ''
   botId.value = binding.value?.bot_id || ''
   mode.value = binding.value?.mode || 'relay'
@@ -127,7 +216,6 @@ async function openBind() {
   }
 }
 function closeBind() { bindOpen.value = false; store.dingtalkBindingError = '' }
-function onSelectChannel() { if (selectedChannel.value) conversationId.value = selectedChannel.value }
 async function submitBind() {
   try {
     await store.bindDingtalkChatSession({
@@ -287,4 +375,21 @@ function focusInput() {
 .dt-input:focus { outline: none; border-color: var(--chat-brand); }
 .dt-modes { display: flex; flex-direction: column; gap: 6px; }
 .dt-current { margin-top: 10px; font-size: 12px; line-height: 1.6; color: var(--muted); word-break: break-all; }
+.dt-picker { position: relative; }
+.dt-suggest {
+  position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 40;
+  max-height: 220px; overflow-y: auto; border-radius: 8px;
+  border: 1px solid var(--line); background: #fff; box-shadow: 0 8px 24px rgba(15, 23, 42, .12);
+}
+.dt-suggest-item { display: block; width: 100%; text-align: left; border: 0; background: transparent; cursor: pointer; padding: 7px 10px; }
+.dt-suggest-item:hover { background: var(--chat-bg, #F5F7FA); }
+.dt-suggest-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.dt-suggest-name { font-size: 12px; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dt-suggest-cid { margin-left: auto; font-size: 10px; color: var(--muted); flex-shrink: 0; }
+.dt-suggest-text { display: block; margin-top: 2px; font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dt-bound-badge {
+  flex-shrink: 0; font-style: normal; font-size: 10px; line-height: 1;
+  padding: 3px 5px; border-radius: 4px; background: #EEF2F7; color: var(--muted);
+}
+.dt-help { margin: 6px 0 0; font-size: 11px; line-height: 1.5; color: var(--muted); }
 </style>

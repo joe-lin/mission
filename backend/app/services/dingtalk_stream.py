@@ -64,6 +64,8 @@ class InboundEvent:
     message_id: str
     session_webhook: str
     mentions_me: bool = False
+    chat_title: str = ""   # 群名；单聊通常为空
+    chat_type: str = ""    # 1=单聊 2=群聊（钉钉 conversationType）
 
 
 class DingtalkStreamClient:
@@ -238,6 +240,8 @@ class DingtalkStreamClient:
                 message_id=str(getattr(msg, "message_id", "") or ""),
                 session_webhook=str(getattr(msg, "session_webhook", "") or ""),
                 mentions_me=bool(getattr(msg, "is_in_at_list", False)),
+                chat_title=str(getattr(msg, "conversation_title", "") or ""),
+                chat_type=str(getattr(msg, "conversation_type", "") or ""),
             )
             self._inbound_count += 1
             self._last_inbound_at = time.time()
@@ -278,6 +282,12 @@ class DingtalkStreamClient:
             async with AsyncSessionFactory() as s:
                 await chat_repo.save_dingtalk_session_webhook(
                     s, event.chat_id, event.session_webhook,
+                    meta={
+                        "title": event.chat_title,
+                        "chat_type": event.chat_type,
+                        "last_sender": event.user_name,
+                        "last_text": event.text[:80],
+                    },
                     actor_ref="dingtalk-stream", request_id=event.message_id,
                 )
 

@@ -97,6 +97,7 @@ async def test_api_bind_list_unbind_and_recent_channels(app_client, db_session, 
     monkeypatch.setattr(runtime_ops, "server_actor_ref", lambda _req: "user-a")
     await chat_repo.save_dingtalk_session_webhook(
         db_session, "cidA", "https://oapi.dingtalk.com/robot/send?access_token=SECRET",
+        meta={"title": "产品讨论群", "chat_type": "2", "last_sender": "乔", "last_text": "帮我总结一下"},
         actor_ref="dingtalk-stream",
     )
 
@@ -119,6 +120,10 @@ async def test_api_bind_list_unbind_and_recent_channels(app_client, db_session, 
     channels = r.json()["data"]["channels"]
     assert channels[0]["conversation_id"] == "cidA"
     assert channels[0]["bound"] is True
+    # 入站元信息透出，供前端「群名联想」（openworker ChannelPicker 式体验）
+    assert channels[0]["title"] == "产品讨论群"
+    assert channels[0]["chat_type"] == "2"
+    assert channels[0]["last_text"] == "帮我总结一下"
     assert "SECRET" not in r.text
 
     r = await app_client.get("/api/v1/runtime/dingtalk/status")
