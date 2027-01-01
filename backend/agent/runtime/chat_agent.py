@@ -11,6 +11,31 @@ import re
 
 from agent.llm.service import llm_service
 from agent.runtime.contracts import RunMode
+
+
+def resolve_chat_tool_manifest(name: str):
+    """工具 callable 函数名 / 别名 → manifest 登记名。
+
+    LLM 按 callable 的 python 函数名发起调用（如 web_search 工具的函数名
+    是 search_web），门禁若只认登记名会把合法调用 fail-closed 拒掉。
+    """
+    from agent.runtime import tool_registry
+
+    manifest = tool_registry.resolve_approvable(str(name or ""))
+    if manifest is not None:
+        return manifest
+    aliases = {
+        "memory_write": ("remember", "write_memory", "memory_write_tool"),
+        "start_workflow": ("launch_workflow", "run_workflow"),
+        "timer_create": ("create_automation", "create_timer"),
+        "web_search": ("search_web", "tavily_search", "web_search_tool"),
+        "stock_data_search": ("search_stock_data", "get_stock_data"),
+    }
+    for canonical, names in aliases.items():
+        if str(name or "") in names:
+            return tool_registry.get_manifest(canonical, "tool")
+    return None
+
 from app.schemas.chat import TopicBrief
 from tools.grill_me import load_grill_me_skill
 
@@ -512,14 +537,8 @@ async def run(
 
         def _guard(tool_name: str, _arguments: dict) -> bool:
             name = str(tool_name)
-            # 统一可审批实体 resolver（tool / skill 共用，别名以 permissions.yaml 为准）
-            manifest = tool_registry.resolve_approvable(name)
-            if manifest is None and name in ("remember", "write_memory", "memory_write_tool"):
-                manifest = tool_registry.get_manifest("memory_write", "tool")
-            if manifest is None and name in ("launch_workflow", "run_workflow"):
-                manifest = tool_registry.get_manifest("start_workflow", "tool")
-            if manifest is None and name in ("create_automation", "create_timer"):
-                manifest = tool_registry.get_manifest("timer_create", "tool")
+            # 统一可审批实体 resolver：登记名/别名统一收敛（别名以 permissions.yaml 为准）。
+            manifest = resolve_chat_tool_manifest(name)
             approval_granted: bool | None = None
             if (
                 manifest is not None and manifest.approval_required
