@@ -129,7 +129,7 @@ export const MissionRepository = {
   unbindDingtalkChatSession: (sessionId) => del(`/runtime/dingtalk/chat-bindings/${encodeURIComponent(sessionId)}`),
 
   // 群聊会话列表（本地状态）
-  listGroupSessions: async () => [],
+  listGroupSessions: () => list('/agents/chat/groups').then(r => r?.groups || []),
 
   // 智能体目录
   listAgents: () => list('/agents'),

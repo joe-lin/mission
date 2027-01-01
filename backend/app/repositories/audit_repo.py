@@ -117,6 +117,45 @@ async def list_group_chat_history(
     return list(reversed(rows))
 
 
+async def list_group_conversations(
+    session: AsyncSession, *, prefix: str = "dingtalk:", limit: int = 50,
+) -> list[dict]:
+    """按 target_id 聚合群聊会话（action=group_chat_turn），返回最新消息预览。
+
+    群聊共享语义（与 list_group_chat_history 口径一致）：不按 owner 过滤。
+    用于前端「群聊」列表：未绑定 chat session 的钉钉对话也在这里回查。
+    """
+    stmt = (
+        select(AuditLog)
+        .where(AuditLog.action == "group_chat_turn")
+        .where(AuditLog.target_type == "group_chat")
+        .where(AuditLog.target_id.like(f"{prefix}%"))
+        .order_by(AuditLog.id.desc())
+        .limit(max(1, min(int(limit or 50), 200)) * 20)
+    )
+    rows = (await session.execute(stmt)).scalars().all()
+    agg: dict[str, dict] = {}
+    for row in rows:  # id 倒序：每组首次出现即最新一条
+        gid = str(row.target_id or "")
+        g = agg.setdefault(gid, {
+            "id": gid, "preview": "", "last_user_text": "", "last_at": "", "messages": 0,
+        })
+        g["messages"] += 1
+        if not g["last_at"]:
+            g["last_at"] = str(row.occurred_at or "")
+        data = _payload(row)
+        text = str(data.get("text") or "")
+        if not g["preview"]:
+            g["preview"] = text[:120]
+        if data.get("role") == "user" and not g["last_user_text"]:
+            g["last_user_text"] = text[:120]
+    out = sorted(agg.values(), key=lambda x: str(x["last_at"]), reverse=True)
+    for g in out:
+        if g["last_user_text"]:
+            g["preview"] = g["last_user_text"]
+    return out[:max(1, min(int(limit or 50), 200))]
+
+
 def chat_message_payload(row: AuditLog) -> dict:
     """解析聊天审计行的 after_json 载荷，供历史读回复用。"""
     return _payload(row)

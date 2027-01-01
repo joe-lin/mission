@@ -60,7 +60,7 @@
               <div class="gl-item-top">
                 <span class="gl-avatar">👥</span>
                 <span class="gl-name">{{ g.teamName }}</span>
-                <button type="button" class="gl-del" title="删除群聊" @click.stop="store.deleteGroup(g.id)">×</button>
+                <button v-if="!isDingtalkGroup(g)" type="button" class="gl-del" title="删除群聊" @click.stop="store.deleteGroup(g.id)">×</button>
               </div>
               <div class="gl-preview">{{ g.preview || '开始聊天吧' }}</div>
             </li>
@@ -140,6 +140,8 @@ const props = defineProps({
 })
 const emit = defineEmits(['update:collapsed', 'new', 'switch'])
 const store = useMissionStore()
+
+const isDingtalkGroup = (g) => String(g?.id || '').startsWith('dingtalk:')
 
 const GROUP_KEY = 'mission_group_list_collapsed'
 const isCollapsed = ref(props.collapsed)

@@ -84,6 +84,32 @@ async def list_chat_sessions(
     return success({"sessions": sessions})
 
 
+@router.get("/chat/groups")
+async def list_chat_groups(
+    request: Request, session: AsyncSession = Depends(get_session)
+):
+    """列出钉钉群聊会话（含未绑定 chat session 的对话；消息事实源仍为 audit_log）。
+
+    群聊共享语义，不按 owner 过滤；名称优先取入站消息记录的群名。
+    """
+    from app.repositories import audit_repo, chat_repo
+
+    rows = await audit_repo.list_group_conversations(session)
+    metas = await chat_repo.get_dingtalk_channel_meta(session)
+    groups = []
+    for r in rows:
+        cid = str(r["id"] or "").removeprefix("dingtalk:")
+        meta = metas.get(cid) or {}
+        if meta.get("title"):
+            name = str(meta["title"])
+        elif meta.get("chat_type") == "1" and meta.get("last_sender"):
+            name = f"单聊 · {meta['last_sender']}"
+        else:
+            name = f"钉钉会话 {cid[:12]}…"
+        groups.append({**r, "teamName": name})
+    return success({"groups": groups})
+
+
 @router.post("/chat/sessions")
 async def create_chat_session(
     body: ChatSessionIn,

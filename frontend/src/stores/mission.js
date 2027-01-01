@@ -756,7 +756,12 @@ export const useMissionStore = defineStore('mission', {
 
     // ===== 群聊 =====
     async loadGroupSessions() {
-      try { this.groupSessions = await MissionRepository.listGroupSessions() }
+      try {
+        const remote = await MissionRepository.listGroupSessions()
+        // 保留本地在途群（AI 团队创建、尚未有服务端事实），钉钉群 id 以 dingtalk: 开头
+        const local = this.groupSessions.filter(g => !String(g.id || '').startsWith('dingtalk:'))
+        this.groupSessions = [...remote, ...local]
+      }
       catch (e) { this.groupSpeakingName = '' }
     },
     async loadChatHistory(groupId = 'ungrouped', sessionId = '') {

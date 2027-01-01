@@ -160,3 +160,36 @@ async def test_api_rejects_invalid_mode(app_client, db_session, monkeypatch):
         "session_id": "chat-a", "conversation_id": "cidA", "mode": "broadcast",
     })
     assert r.status_code == 422, r.text
+
+
+@pytest.mark.asyncio
+async def test_group_conversations_list_dingtalk_unbound(app_client, db_session):
+    """未绑定 chat session 的钉钉对话也要在「群聊」列表可见（含群名与预览）。"""
+    from app.services import chat_core
+
+    await chat_repo.save_dingtalk_session_webhook(
+        db_session, "cidGroup", "https://oapi.dingtalk.com/robot/send?access_token=SECRET2",
+        meta={"title": "产品讨论群", "chat_type": "2", "last_sender": "乔", "last_text": "新消息"},
+        actor_ref="dingtalk-stream",
+    )
+    await chat_core.record_turns(
+        db_session, group_id="dingtalk:cidGroup", event_id=None,
+        actor_ref="dingtalk-stream", request_id="req-g1",
+        user_text="帮我总结一下", reply_text="好的，总结如下…",
+    )
+    await chat_core.record_turns(
+        db_session, group_id="dingtalk:cidGroup", event_id=None,
+        actor_ref="dingtalk-stream", request_id="req-g2",
+        user_text="再看看股票", reply_text="收到",
+    )
+    await db_session.commit()
+
+    r = await app_client.get("/api/v1/agents/chat/groups")
+    assert r.status_code == 200, r.text
+    groups = r.json()["data"]["groups"]
+    g = next((x for x in groups if x["id"] == "dingtalk:cidGroup"), None)
+    assert g is not None
+    assert g["teamName"] == "产品讨论群"           # 群名来自入站元信息
+    assert g["preview"] == "再看看股票"             # 预览取最近一条用户消息
+    assert g["messages"] == 4                       # 两轮 user+assistant 共 4 行
+    assert "SECRET" not in r.text                   # webhook 仍不外泄
