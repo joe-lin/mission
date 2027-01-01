@@ -535,11 +535,20 @@ async def run(
                     group_id=str(approval_context.get("group_id") or ""),
                     chat_session_id=str(approval_context.get("chat_session_id") or ""),
                 )
-            return bool(get_permission_provider().check_capability(
+            verdict = get_permission_provider().check_capability(
                 manifest, declared, mode=mode,
                 principal=principal_scope.current(), policy=perms,
                 approval_granted=approval_granted,
-            ).allowed)
+            )
+            if not verdict.allowed:
+                # 拒绝原因必须可观测：LLM 只会转述「未获得授权」，真实原因在此。
+                from app.core.logging import get_logger
+                get_logger().warning(
+                    "tool denied: tool=%s actor=%s reason=%s",
+                    name, str(getattr(principal_scope.current(), "actor_ref", "") or "anon"),
+                    verdict.reason,
+                )
+            return bool(verdict.allowed)
 
         tool_callables = [callable_by_name[n] for n in declared if n in callable_by_name]
 
