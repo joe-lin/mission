@@ -170,3 +170,25 @@ async def test_allowlist_empty_denies_even_bound_conversation(db_session, monkey
         db_session, "ungrouped", chat_session_id="chat-a", actor_ref="user-a"
     )
     assert out.messages == []
+
+
+def test_dingtalk_worker_principal_grants_tool_call():
+    """回归：dingtalk 入站链路绑定 worker Principal 后，对话工具门禁不再 fail-closed。"""
+    from agent.runtime import tool_registry
+    from app.contracts import get_permission_provider
+    from app.core.principal import principal_scope
+    from app.services.dingtalk_stream import DingtalkStreamClient
+
+    assert principal_scope.current() is None
+    token = DingtalkStreamClient._bind_worker_principal()
+    try:
+        p = principal_scope.current()
+        assert p is not None
+        assert p.has_scope("tool:call") and p.has_scope("workflow:dry_run")
+        manifest = tool_registry.get_manifest("web_search", "tool")
+        verdict = get_permission_provider().check_capability(
+            manifest, ["web_search"], mode="live", principal=p,
+        )
+        assert verdict.allowed, verdict.reason
+    finally:
+        principal_scope.reset(token)

@@ -294,9 +294,29 @@ class DingtalkStreamClient:
         request_id = event.message_id or f"dt-{int(time.time() * 1000)}"
         # 借本次入站拿到的一次性 sessionWebhook，补发此前因 session 过期未送达的 ask 问句。
         await self._replay_pending_ask(event, request_id)
-        reply = await self._route(event, request_id)
+        # 入站处理在 worker 链路执行，没有 HTTP 中间件绑定的 Principal；
+        # 不绑定则 manifest 门禁在 fail-closed 下拒绝全部工具调用
+        #（表现为「web 检索工具未获得授权」）。scope 按 permissions.yaml
+        # 的对话工具需求授予（tool:call / workflow:dry_run），不含敏感 scope。
+        p_token = self._bind_worker_principal()
+        try:
+            reply = await self._route(event, request_id)
+        finally:
+            from app.core.principal import principal_scope
+            principal_scope.reset(p_token)
         if reply:
             await self._reply(event, reply, request_id)
+
+    @staticmethod
+    def _bind_worker_principal():
+        """为 dingtalk 入站链路绑定 sys worker Principal（范式同 event_worker）。"""
+        from app.core.principal import Principal, principal_scope
+
+        principal = Principal(
+            kind="sys", id="dingtalk-worker", actor_ref="sys:dingtalk-worker",
+            scopes=frozenset({"tool:call", "workflow:dry_run"}),
+        )
+        return principal_scope.bind(principal)
 
     async def _replay_pending_ask(self, event: InboundEvent, request_id: str) -> None:
         """最近一条 ask 若尚未成功通知，用当前会话地址补发一次（幂等）。"""
