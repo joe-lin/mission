@@ -461,6 +461,9 @@ export const useMissionStore = defineStore('mission', {
     // ===== 聊天 =====
     _persistChatSession(session) {
       if (!session?.id) return Promise.resolve()
+      // 已删除的会话不再持久化：sendChat 持有会话引用，LLM 回复在途时用户删除会话，
+      // 回复完成后的预览 upsert 会把墓碑复活（刷新后「已删除会话又出现」）。
+      if (!this.aiSessions.some(x => x.id === session.id)) return Promise.resolve()
       return MissionRepository.createChatSession({
         session_id: session.id,
         name: session.name || '新会话',

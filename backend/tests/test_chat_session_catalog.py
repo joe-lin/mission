@@ -131,3 +131,17 @@ async def test_api_rejects_invalid_payload(app_client, db_session, monkeypatch):
         "session_id": "chat-a", "unknown_field": 1,
     })
     assert r.status_code == 422, r.text
+
+
+@pytest.mark.asyncio
+async def test_deleted_session_cannot_be_resurrected_by_upsert(db_session):
+    """回归：墓碑不可被普通 upsert 复活（在途回复的预览持久化曾把已删会话写回目录）。"""
+    await chat_repo.save_chat_session(db_session, session_id="chat-a", name="A", actor_ref="user-a")
+    assert await chat_repo.delete_chat_session(db_session, "chat-a", actor_ref="user-a") is True
+
+    out = await chat_repo.save_chat_session(
+        db_session, session_id="chat-a", name="A", preview="迟到的回复预览", actor_ref="user-a",
+    )
+    assert out["status"] == "deleted"                          # 返回墓碑视图，不写新 active 行
+    assert await chat_repo.get_chat_session(db_session, "chat-a", actor_ref="user-a") is None
+    assert await chat_repo.list_chat_sessions(db_session, "user-a") == []

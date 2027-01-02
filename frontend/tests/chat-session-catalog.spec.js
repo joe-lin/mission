@@ -74,4 +74,25 @@ describe('聊天窗口会话目录持久化', () => {
     expect(unbind).toHaveBeenCalledWith(session.id)
     expect(store.aiSessions.find(s => s.id === session.id)).toBeUndefined()
   })
+
+  it('回复在途时删除会话，完成后的预览持久化不会复活它', async () => {
+    const store = useMissionStore()
+    const session = await store.newChatSession()
+    await flushPromises()
+    const create = vi.spyOn(MissionRepository, 'createChatSession').mockResolvedValue({})
+    vi.spyOn(MissionRepository, 'deleteChatSession').mockResolvedValue({})
+    let resolveChat
+    vi.spyOn(MissionRepository, 'agentChat').mockReturnValue(new Promise((r) => { resolveChat = r }))
+
+    const sending = store.sendChat('查下杭州天气')
+    await flushPromises()
+    expect(create).toHaveBeenCalled()               // 发送时持久化预览
+
+    await store.deleteChatSession(session.id)       // LLM 仍在途时用户删除
+    create.mockClear()
+    resolveChat({ reply: '杭州今天晴' })
+    await sending
+    await flushPromises()
+    expect(create).not.toHaveBeenCalled()           // 回复完成后不再 upsert 墓碑
+  })
 })

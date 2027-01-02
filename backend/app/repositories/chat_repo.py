@@ -1283,6 +1283,11 @@ async def save_chat_session(
     sid = str(session_id or "").strip()
     if not sid or len(sid) > 128:
         raise ValueError("invalid_chat_session_id")
+    # 墓碑不可被普通 upsert 复活：会话 id 不复用，避免在途持久化（如 LLM 回复
+    # 完成后的预览更新）把用户已删除的会话重新写回目录。
+    latest = await latest_app_config(session, _chat_session_target(sid), actor_ref=actor_ref)
+    if latest is not None and payload(latest).get("status") == "deleted":
+        return _session_view(payload(latest), str(latest.owner_ref or ""))
     now_ms = int(time.time() * 1000)
     record = {
         "action": "chat_session_catalog",
